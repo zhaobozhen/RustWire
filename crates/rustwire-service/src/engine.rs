@@ -13,7 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+enum Command {
+    Configure(rustwire_core::Policy, std::sync::mpsc::SyncSender<bool>),
+    Manage(rustwire_core::Operation),
+}
 pub struct Shared {
+    next: Mutex<Option<Command>>,
+    cancel: Arc<AtomicBool>,
     status: Mutex<Status>,
     rates: Mutex<Vec<rustwire_core::WireRate>>,
     wake: Condvar,
@@ -24,6 +30,8 @@ impl Shared {
         Self {
             root,
             rates: Default::default(),
+            next: Default::default(),
+            cancel: Default::default(),
             status: Mutex::new(Status {
                 version: env!("CARGO_PKG_VERSION").into(),
                 service_started: now(),
@@ -61,6 +69,50 @@ impl Shared {
                     rows: all[after..end].to_vec(),
                 })
             }
+            Request::Alerts { before, kind } => Ok(Reply::Events(
+                Reader::open(&self.root)?.alerts(before, kind, now())?,
+            )),
+            Request::Vault => Ok(Reply::Vault(rustwire_storage::backups(&self.root)?)),
+            Request::Manage(op) => {
+                let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+                let mut pending = self.next.lock().unwrap_or_else(|p| p.into_inner());
+                if pending.is_some() || s.maintenance.as_ref().is_some_and(|j| !j.finished) {
+                    return Ok(Reply::Error("已有维护任务正在运行".into()));
+                }
+                self.cancel.store(false, Ordering::Release);
+                let job = rustwire_core::Job::begin(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_micros() as u64,
+                    op,
+                );
+                s.maintenance = Some(job.clone());
+                *pending = Some(Command::Manage(op));
+                Ok(Reply::Job(job))
+            }
+            Request::CancelJob { job } => {
+                let s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+                let current = s.maintenance.as_ref().context("任务不存在")?;
+                anyhow::ensure!(
+                    current.id == job && !current.finished && current.percent < 95,
+                    "任务已完成"
+                );
+                self.cancel.store(true, Ordering::Release);
+                Ok(Reply::Job(current.clone()))
+            }
+            Request::Settings(policy) => {
+                let (send, recv) = sync_channel(1);
+                {
+                    let s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut pending = self.next.lock().unwrap_or_else(|p| p.into_inner());
+                    if pending.is_some() || s.maintenance.as_ref().is_some_and(|j| !j.finished) {
+                        return Ok(Reply::Error("请等待正在进行的数据操作完成".into()));
+                    }
+                    *pending = Some(Command::Configure(policy.clone(), send));
+                }
+                anyhow::ensure!(recv.recv_timeout(Duration::from_secs(6))?, "设置未保存");
+                Ok(Reply::Settings(policy))
+            }
             Request::History(f) => Ok(Reply::History(Reader::open(&self.root)?.query(&f)?)),
             Request::Coverage => Ok(Reply::Coverage(Reader::open(&self.root)?.coverage()?)),
             Request::Detail { filter, app, host } => Ok(Reply::Detail(
@@ -72,6 +124,42 @@ impl Shared {
         self.handle(q).unwrap_or_else(|_| {
             Reply::Error("服务查询未完成，请核对范围或缩短时间后重试".to_owned())
         })
+    }
+    fn commands(&self, store: &mut Store) {
+        let command = self.next.lock().unwrap_or_else(|p| p.into_inner()).take();
+        match command {
+            Some(Command::Configure(p, sender)) => {
+                let _ = sender.send(store.configure(&p).is_ok());
+            }
+            Some(Command::Manage(op)) => {
+                let result = store.maintain(op, &self.cancel, |n| {
+                    let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(j) = s.maintenance.as_mut() {
+                        j.percent = n;
+                        j.message = if n < 75 {
+                            "校验和复制数据"
+                        } else {
+                            "正在提交"
+                        }
+                        .into();
+                    }
+                });
+                let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(j) = s.maintenance.as_mut() {
+                    j.finished = true;
+                    j.success = result.is_ok();
+                    j.message = if j.success {
+                        format!("{}完成", op.name())
+                    } else if self.cancel.load(Ordering::Relaxed) {
+                        "任务已取消".into()
+                    } else {
+                        "操作未完成，请检查可用空间、完整性或备份数量（上限 12）".into()
+                    }
+                }
+                s.bounds = store.bounds().unwrap_or_default();
+            }
+            None => (),
+        }
     }
     fn update(&self, tick: &Tick, store: &mut Store, result: bool) {
         let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
@@ -97,6 +185,9 @@ impl Shared {
         s.dropped = s.dropped.saturating_add(tick.dropped);
         s.store_error = !result;
         s.stored_rows = store.count();
+        if let Ok(id) = store.last_event() {
+            s.recent_event = id;
+        }
         if let Ok(bounds) = store.bounds() {
             s.bounds = bounds
         }
@@ -115,6 +206,7 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
         s.stored_rows = store.count();
     }
     let (send, recv) = sync_channel::<Tick>(8);
+    let cancel = shared.cancel.clone();
     let worker = thread::Builder::new()
         .name("rustwire-writer".into())
         .spawn(move || {
@@ -134,6 +226,7 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
                         Instant::now() + Duration::from_secs(if maintenance { 3600 } else { 60 });
                 }
                 shared.update(&tick, &mut store, saved && maintenance);
+                shared.commands(&mut store);
             }
         })?;
     ready();
@@ -153,8 +246,93 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
             due = Instant::now() + Duration::from_secs(1)
         }
     }
+    cancel.store(true, Ordering::Release);
     drop(collector);
     drop(send);
     worker.join().ok().context("后台写入线程停止")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustwire_core::{Bytes, CaptureState, Endpoints, Filter, Flow, Operation, Policy, Process};
+    #[test]
+    fn complete_local_protocol_against_temporary_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        let shared = Arc::new(Shared::new(root.clone()));
+        let mut store = Store::open(&root).unwrap();
+        let now = now();
+        let tick = Tick {
+            state: CaptureState::Active,
+            at: now,
+            flows: vec![Flow {
+                at: now,
+                app: Process {
+                    pid: 1234,
+                    created: 788,
+                    path: "unit-test.exe".into(),
+                },
+                endpoints: Endpoints {
+                    local: "192.0.2.1:54400".parse().unwrap(),
+                    remote: "203.0.113.18:443".parse().unwrap(),
+                    protocol: 6,
+                },
+                bytes: Bytes { rx: 17, tx: 8 },
+            }],
+            ..Default::default()
+        };
+        store.record(&tick).unwrap();
+        shared.update(&tick, &mut store, true);
+        let worker = shared.clone();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let thread = thread::spawn(move || {
+            while !flag.load(Ordering::Acquire) {
+                worker.commands(&mut store);
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let policy = Policy {
+            monthly_bytes: 7_000_000,
+            ..Default::default()
+        };
+        let requests = vec![
+            Request::Status,
+            Request::History(Filter {
+                width: 800,
+                ..Default::default()
+            }),
+            Request::Settings(policy.clone()),
+            Request::Alerts {
+                before: 0,
+                kind: None,
+            },
+            Request::Rates {
+                after: 0,
+                revision: 1,
+            },
+            Request::Manage(Operation::Backup),
+        ];
+        let h = shared.clone();
+        let replies = rustwire_ipc::roundtrip(Arc::new(move |r| h.reply(r)), requests);
+        done.store(true, Ordering::Release);
+        thread.join().unwrap();
+        let replies = replies.unwrap();
+        assert!(matches!(&replies[0],Reply::Status(s) if s.generation==1));
+        assert!(matches!(&replies[1],Reply::History(v) if v.rx==17&&v.rows.len()==1));
+        assert!(matches!(&replies[2],Reply::Settings(p) if p==&policy));
+        assert!(matches!(&replies[3],Reply::Events(f) if f.items.len()==2&&f.policy==policy));
+        assert!(matches!(&replies[4],Reply::Rates{rows,..} if rows.len()==1&&rows[0].bytes.tx==8));
+        assert!(matches!(&replies[5], Reply::Job(_)));
+        assert!(matches!(shared.reply(Request::Vault),Reply::Vault(v) if v.len()==1));
+        assert!(matches!(
+            shared.reply(Request::Rates {
+                after: 0,
+                revision: 2
+            }),
+            Reply::Error(_)
+        ));
+    }
 }

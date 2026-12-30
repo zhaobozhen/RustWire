@@ -11,6 +11,8 @@ pub struct Settings {
     pub side: bool,
     pub library_key: String,
     pub archive: bool,
+    pub notifications: bool,
+    pub policy: rustwire_core::Policy,
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +64,13 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                 match line.split_once('=') {
                     Some(("appearance", v)) => {
                         settings.theme = v.parse::<usize>().unwrap_or(0).min(2)
+                    }
+                    Some(("notify", "1")) => settings.notifications = true,
+                    Some(("policy", v)) => {
+                        settings.policy = serde_json::from_str::<rustwire_core::Policy>(v)
+                            .ok()
+                            .filter(|p| p.validate().is_ok())
+                            .unwrap_or_default()
                     }
                     Some(("side", "1")) => settings.side = true,
                     Some(("archive", "1")) => settings.archive = true,
@@ -117,11 +126,13 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     let path = root.join("rustwire.ini");
     ensure!(!path.is_symlink(), "设置文件不可为链接");
     let text = format!(
-        "appearance={}\nside={}\narchive={}\nsource={}\n",
+        "appearance={}\nside={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
         prefs.theme,
         usize::from(prefs.side),
         usize::from(prefs.archive),
-        prefs.library_key
+        prefs.library_key,
+        usize::from(prefs.notifications),
+        serde_json::to_string(&prefs.policy)?
     );
     use std::io::Write;
     let mut tmp = tempfile::NamedTempFile::new_in(root)?;
@@ -166,6 +177,7 @@ mod tests {
             side: true,
             library_key: "b".repeat(64),
             archive: true,
+            ..Default::default()
         };
         save(&root, &s).unwrap();
         let path = root.join("not-a-rustwire-file.sqlite");

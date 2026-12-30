@@ -28,6 +28,16 @@ impl Progress {
 }
 
 impl Desktop {
+    pub fn choose_data(&mut self, path: PathBuf, w: &Window, cx: &mut Context<Self>) {
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("sqlite"))
+        {
+            self.load_archive(path, w, cx)
+        } else {
+            self.preflight(path, cx)
+        }
+    }
     pub fn choose(&mut self, directory: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.transfer.working() || self.loading {
             return;
@@ -44,13 +54,13 @@ impl Desktop {
                 "选择 GlassWire 数据库".into()
             }),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             let result = prompt.await;
-            let _ = this.update(cx, |s, cx| {
+            let _ = this.update_in(cx, |s, w, cx| {
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            s.preflight(path, cx)
+                            s.choose_data(path, w, cx)
                         }
                     }
                     Ok(Err(e)) => {
@@ -436,7 +446,10 @@ impl Desktop {
                     .on_click(cx.listener(|s, _, w, cx| s.choose(false, w, cx))),
             )
             .when(width > 770., |s| {
-                s.child(label("或将目录、主库、单个统计分片拖入窗口", p.muted))
+                s.child(label(
+                    "支持拖入目录、统计分片或 RustWire .sqlite 副本",
+                    p.muted,
+                ))
             });
         let mut source = p
             .panel()
@@ -510,6 +523,21 @@ impl Desktop {
                     })
                     .child(fill_space())
                     .when(!b.withdrawn, |s| {
+                        let s = if let crate::monitor::Origin::Archive(file) = b.origin.clone() {
+                            s.child(
+                                p.glyph(
+                                    ("copy-archive", i),
+                                    I::Download,
+                                    "保存独立历史副本",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| s.export_archive(file.clone(), cx),
+                                )),
+                            )
+                        } else {
+                            s
+                        };
                         s.child(
                             p.button(("use", i), selected)
                                 .child(if selected { "查看" } else { "打开" })
@@ -632,7 +660,7 @@ impl Desktop {
             });
         let content=col().w_full().max_w(px(920.)).px(px(8.)).py(px(15.))
             .gap(px(14.)).flex_shrink_0().child(heading)
-            .child(source).child(self.service_line(p,width,cx)).child(list).child(display)
+            .child(source).child(self.service_line(p,width,cx)).child(list).child(self.data_panel(p,width,cx)).child(display)
             .child(div().text_size(px(12.)).text_color(p.muted)
                 .child("Ctrl+F 搜索 · Ctrl+O 导入 · Ctrl+I 详情 · Ctrl+B 导航 · Ctrl+L 聚焦图表 · Esc 返回"));
         div()

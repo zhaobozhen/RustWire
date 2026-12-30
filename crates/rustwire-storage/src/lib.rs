@@ -1,7 +1,9 @@
 //! Native history. The capture service is the sole writer; UI clients only
 //! receive bounded typed query results. Imported files are never attached.
+mod events;
 mod read;
 mod rollup;
+mod vault;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike};
 pub use read::Reader;
@@ -13,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+pub use vault::backups;
 
 const INDEX:&str="
 CREATE TABLE IF NOT EXISTS apps(
@@ -59,6 +62,7 @@ PRAGMA shard.user_version=1;
 ";
 
 pub struct Store {
+    base: PathBuf,
     root: PathBuf,
     index: Connection,
     attached: Vec<i32>,
@@ -105,6 +109,12 @@ fn gap(db: &Connection, a: i64, z: i64, reason: &str) -> Result<()> {
 }
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
+        let dir = vault::active(root)?;
+        let mut store = Self::open_at(&dir)?;
+        store.base = root.to_owned();
+        Ok(store)
+    }
+    fn open_at(root: &Path) -> Result<Self> {
         ensure!(!root.is_symlink(), "历史目录不可重定向");
         fs::create_dir_all(root)?;
         let index = Connection::open(regular(root, "index.sqlite")?)?;
@@ -119,14 +129,17 @@ impl Store {
             index.query_row("SELECT last,rows FROM service WHERE id=1", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
-        Ok(Self {
+        let mut store = Self {
+            base: root.to_owned(),
             root: root.to_owned(),
             index,
             previous,
             rows,
             attached: Vec::new(),
             cache: Default::default(),
-        })
+        };
+        store.setup_events()?;
+        Ok(store)
     }
     pub fn count(&self) -> u64 {
         self.rows
@@ -248,6 +261,7 @@ impl Store {
         if self.cache.len() > 8192 {
             self.cache.clear()
         }
+        let mut tracker = events::Tracker::new(&tx)?;
         let mut added = 0u64;
         for (i, (ym, flows)) in parts.into_iter().enumerate() {
             let name = alias(i);
@@ -302,6 +316,15 @@ impl Store {
                 };
                 let remote = flow.endpoints.remote;
                 let b = flow.bytes;
+                tracker.volume(flow.at, b.total())?;
+                tracker.observe(
+                    &tx,
+                    flow.at,
+                    id,
+                    &ip_blob(remote.ip()),
+                    b.total(),
+                    !proc.path.is_empty() || proc.pid == 4,
+                )?;
                 let at = flow.at;
                 coverage.execute([at])?;
                 append.execute(params![
@@ -318,8 +341,10 @@ impl Store {
                 lo = lo.min(at);
                 hi = hi.max(at + 1)
             }
+            tx.execute("INSERT OR IGNORE INTO migrated VALUES(?)", [ym])?;
             tx.execute("INSERT INTO months(ym,start,end) VALUES(?,?,?) ON CONFLICT DO UPDATE SET start=MIN(start,excluded.start),end=MAX(end,excluded.end)",params![ym,lo,hi])?;
         }
+        tracker.finish(&tx, now)?;
         let count = self.rows.checked_add(added).context("采样数溢出")?;
         tx.execute(
             "UPDATE service SET last=?, rows=? WHERE id=1",

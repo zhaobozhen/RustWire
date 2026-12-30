@@ -205,6 +205,8 @@ impl Desktop {
         if self.loading {
             return;
         }
+        self.on_live_alerts(cx);
+        self.update_job(w, cx);
         if !self.monitor.started {
             self.monitor.started = true;
             if self.monitor.ok()

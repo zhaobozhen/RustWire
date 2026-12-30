@@ -207,3 +207,159 @@ fn time_scoped_dns_is_a_candidate_not_a_replacement_for_an_ip() {
         .unwrap();
     assert!(bare.rows[0].detail.is_empty());
 }
+
+#[test]
+fn event_dedup_suppression_and_local_month_boundary() {
+    use chrono::{Local, TimeZone};
+    use rustwire_core::{Kind, Policy};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    let mut p = Policy {
+        quota: true,
+        bytes_per_second: 1000,
+        monthly_bytes: 1_000_000,
+        ..Default::default()
+    };
+    store.configure(&p).unwrap();
+    let start = Local
+        .with_ymd_and_hms(2024, 2, 1, 0, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    for sec in [-2, -1, 0, 1] {
+        let mut sample = tick(start + sec);
+        sample.flows[0].bytes.rx = 1_300_000;
+        store.record(&sample).unwrap();
+    }
+    let r = Reader::open(tmp.path()).unwrap();
+    let feed = r.alerts(0, None, start + 1).unwrap();
+    assert_eq!(feed.month_start, start);
+    assert_eq!(feed.month_bytes, 2_600_006);
+    assert_eq!(feed.items.len(), 5);
+    assert_eq!(
+        feed.items.iter().filter(|a| a.kind == Kind::Quota).count(),
+        2
+    );
+    assert_eq!(
+        feed.items.iter().filter(|a| a.kind == Kind::Spike).count(),
+        1
+    );
+    p.hosts = false;
+    store.configure(&p).unwrap();
+    let mut another = tick(start + 4);
+    another.flows[0].endpoints.remote = "203.0.113.10:443".parse().unwrap();
+    store.record(&another).unwrap();
+    p.hosts = true;
+    store.configure(&p).unwrap();
+    store.record(&another).unwrap();
+    assert_eq!(
+        r.alerts(0, Some(Kind::Host), start + 5)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .configure(&Policy {
+                bytes_per_second: 0,
+                ..p
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn backup_clear_restore_and_switch_are_isolated() {
+    use rustwire_core::Operation::*;
+    use rustwire_storage::backups;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    for t in [T - 1, T, T + 1] {
+        store.record(&tick(t)).unwrap();
+    }
+    let cancel = std::sync::Arc::default();
+    let totals = || {
+        Reader::open(tmp.path())
+            .unwrap()
+            .query(&filter())
+            .unwrap()
+            .rx
+    };
+    store.maintain(Backup, &cancel, |_| {}).unwrap();
+    let id = backups(tmp.path()).unwrap()[0].slot;
+    store
+        .maintain(
+            Clear {
+                start: T - 1,
+                end: T + 1,
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(totals(), 10);
+    store.record(&tick(T + 20)).unwrap();
+    assert_eq!(totals(), 20);
+    store
+        .maintain(Restore { slot: id }, &cancel, |_| {})
+        .unwrap();
+    assert_eq!(totals(), 30);
+    drop(store);
+    let mut store = Store::open(tmp.path()).unwrap();
+    assert_eq!(totals(), 30);
+    let former = backups(tmp.path())
+        .unwrap()
+        .into_iter()
+        .find(|b| b.reason == "恢复")
+        .unwrap();
+    store
+        .maintain(Restore { slot: former.slot }, &cancel, |_| {})
+        .unwrap();
+    assert_eq!(totals(), 20);
+    store
+        .maintain(Forget { slot: id }, &cancel, |_| {})
+        .unwrap();
+    assert!(
+        store
+            .maintain(Restore { slot: id }, &cancel, |_| {})
+            .is_err()
+    );
+    assert_eq!(totals(), 20);
+}
+
+#[test]
+fn cancelled_and_corrupt_snapshots_do_not_replace_history() {
+    use rustwire_core::Operation::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    assert!(
+        store
+            .maintain(
+                Clear {
+                    start: T,
+                    end: T + 1
+                },
+                &stop,
+                |n| if n == 45 {
+                    stop.store(true, Ordering::Release)
+                }
+            )
+            .is_err()
+    );
+    assert!(rustwire_storage::backups(tmp.path()).unwrap().is_empty());
+    stop.store(false, Ordering::Release);
+    store.maintain(Backup, &stop, |_| {}).unwrap();
+    let id = rustwire_storage::backups(tmp.path()).unwrap()[0].slot;
+    let broken = tmp.path().join(format!("set-{id}/traffic-202401.sqlite"));
+    std::fs::write(broken, b"corrupt").unwrap();
+    assert!(store.maintain(Restore { slot: id }, &stop, |_| {}).is_err());
+    let v = Reader::open(tmp.path()).unwrap().query(&filter()).unwrap();
+    assert_eq!((v.rx, v.tx), (10, 3));
+}

@@ -537,6 +537,17 @@ impl Desktop {
             toolbar = toolbar.child(label("单击详情 · 双击反查", p.muted).mr(px(7.)));
         }
         toolbar = toolbar.child(self.page_buttons(p, cx));
+        if space > 435. || !self.view.more && self.filter.page == 0 {
+            toolbar = toolbar.child(
+                p.glyph(
+                    "export-usage",
+                    I::Download,
+                    "将当前筛选的所有页导出为 CSV",
+                    false,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.export_csv(w, cx))),
+            );
+        }
         let mut main = col()
             .flex_1()
             .min_w_0()

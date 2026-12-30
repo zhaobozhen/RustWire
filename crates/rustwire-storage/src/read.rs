@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn open(file: &Path) -> Result<Connection> {
+pub(crate) fn open(file: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         file,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -24,7 +24,7 @@ fn open(file: &Path) -> Result<Connection> {
 }
 pub struct Reader {
     root: PathBuf,
-    db: Connection,
+    pub(crate) db: Connection,
 }
 #[derive(PartialEq, Eq, Hash)]
 enum Key {
@@ -62,6 +62,8 @@ fn conditions(f: &Filter, span: (i64, i64)) -> (String, Vec<Value>) {
 
 impl Reader {
     pub fn open(root: &Path) -> Result<Self> {
+        let active = crate::vault::active(root)?;
+        let root = active.as_path();
         Ok(Self {
             root: root.to_owned(),
             db: open(&regular(root, "index.sqlite")?)?,

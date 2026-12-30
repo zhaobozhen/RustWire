@@ -7,12 +7,13 @@ use crate::{
 use gpui_component::{ActiveTheme, Sizable, input::Input, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
 
-const TABS: [(Page, &str, I); 6] = [
+const TABS: [(Page, &str, I); 7] = [
     (Page::History, "历史", I::ChartSpline),
     (Page::Apps, "应用", I::AppWindow),
     (Page::Hosts, "主机", I::Globe),
     (Page::Connections, "连接", I::ArrowLeftRight),
     (Page::Adapters, "网卡", I::Network),
+    (Page::Events, "事件", I::Bell),
     (Page::Settings, "设置", I::Settings),
 ];
 
@@ -37,7 +38,7 @@ impl Desktop {
                     ),
             )
             .when(
-                !matches!(self.page, Page::Settings | Page::Adapters),
+                !matches!(self.page, Page::Settings | Page::Events | Page::Adapters),
                 |bar| {
                     bar.child(
                         div().w(px(search_width)).child(
@@ -74,8 +75,16 @@ impl Desktop {
         };
         for (id, (page, name, ico)) in TABS.into_iter().enumerate() {
             let active = self.page == page;
+            let name = if page == Page::Events && self.alerts.unread {
+                "事件 •"
+            } else {
+                name
+            };
             let disabled = self.current.is_none()
-                && !matches!(page, Page::Settings | Page::Adapters | Page::Connections);
+                && !matches!(
+                    page,
+                    Page::Settings | Page::Events | Page::Adapters | Page::Connections
+                );
             let name = if page == Page::History && self.is_native() {
                 "流量"
             } else {
@@ -131,7 +140,7 @@ impl Desktop {
     fn toolbar(&self, p: Skin, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
         let reading = !matches!(
             self.page,
-            Page::Settings | Page::Adapters | Page::Connections
+            Page::Settings | Page::Events | Page::Adapters | Page::Connections
         ) && self.current.is_some();
         row()
             .h(px(40.))
@@ -194,7 +203,7 @@ impl Desktop {
                         .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
                 )
             })
-            .when(reading, |bar| {
+            .when(reading && (width > 800. || self.scope.is_none()), |bar| {
                 bar.child(
                     p.glyph("panel", I::PanelRight, "详情面板   Ctrl+I", self.panel)
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
@@ -510,6 +519,8 @@ impl Render for Desktop {
             .child(self.toolbar(p, width, side, cx));
         if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
+        } else if self.page == Page::Events {
+            main = main.child(self.event_page(p, work, cx));
         } else if self.page == Page::Connections {
             main = main.child(self.connections_page(p, work, cx));
         } else if self.page == Page::Adapters {
@@ -548,7 +559,7 @@ impl Render for Desktop {
                 s.change_page(Page::Settings, w, cx);
                 s.clear_job(cx);
                 if let [source] = paths.paths() {
-                    s.preflight(source.clone(), cx);
+                    s.choose_data(source.clone(), w, cx);
                 } else {
                     s.transfer = crate::state::Transfer::Problem(
                         "一次请选择一个 GlassWire 备份目录或数据库文件。".into(),
@@ -562,7 +573,7 @@ impl Render for Desktop {
                     s.connection_search.update(cx, |v, cx| v.focus(w, cx));
                     cx.notify()
                 } else if s.current.is_some() {
-                    if matches!(s.page, Page::Adapters | Page::Settings) {
+                    if matches!(s.page, Page::Adapters | Page::Settings | Page::Events) {
                         s.page = Page::History
                     }
                     s.search.update(cx, |v, cx| v.focus(w, cx));
@@ -570,6 +581,7 @@ impl Render for Desktop {
                 }
             }))
             .on_action(cx.listener(|s, _: &Back, w, cx| s.back(w, cx)))
+            .on_action(cx.listener(|s, _: &ShowEvents, w, cx| s.change_page(Page::Events, w, cx)))
             .on_action(
                 cx.listener(|s, _: &Preferences, w, cx| s.change_page(Page::Settings, w, cx)),
             )

@@ -1,0 +1,386 @@
+//! Privileged data management never accepts paths or SQLite contents over IPC.
+//! A cleanup or restore works on a verified copy. Commit is one atomic change
+//! to the registry; the old database set is an independently restorable backup.
+use crate::{Store, range, read, regular, shard_path};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params};
+use rustwire_core::{Backup, Operation, now};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Path, PathBuf},
+    ptr::null_mut,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW};
+
+const DB: &str = "vault.sqlite";
+const MAX_SNAPSHOTS: usize = 12;
+fn checked_dir(p: &Path) -> Result<()> {
+    let m = fs::symlink_metadata(p)?;
+    ensure!(
+        m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "不支持链接目录"
+    );
+    Ok(())
+}
+fn dir(base: &Path, id: u64) -> Result<PathBuf> {
+    if id == 0 {
+        return Ok(base.to_path_buf());
+    }
+    let folder = base.join(format!("set-{id}"));
+    checked_dir(&folder)?;
+    Ok(folder)
+}
+fn registry(base: &Path) -> Result<Connection> {
+    let db = Connection::open(regular(base, DB)?)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS chosen(id INTEGER PRIMARY KEY CHECK(id=1),slot INTEGER NOT NULL) STRICT;
+        INSERT OR IGNORE INTO chosen VALUES(1,0);
+        CREATE TABLE IF NOT EXISTS copies(slot INTEGER PRIMARY KEY,created INTEGER,bytes INTEGER,
+          start INTEGER,end INTEGER,reason TEXT,digest BLOB) STRICT;COMMIT;")?;
+    Ok(db)
+}
+pub(crate) fn active(base: &Path) -> Result<PathBuf> {
+    let file = regular(base, DB)?;
+    if !file.try_exists()? {
+        return Ok(base.to_owned());
+    }
+    let db = read::open(&file)?;
+    dir(
+        base,
+        db.query_row("SELECT slot FROM chosen", [], |r| r.get(0))?,
+    )
+}
+
+pub fn backups(base: &Path) -> Result<Vec<Backup>> {
+    let file = regular(base, DB)?;
+    if !file.try_exists()? {
+        return Ok(vec![]);
+    }
+    let db = read::open(&file)?;
+    let mut stmt = db.prepare(
+        "SELECT slot,created,bytes,start,end,reason FROM copies ORDER BY created DESC,slot DESC",
+    )?;
+    Ok(stmt
+        .query_map([], |r| {
+            Ok(Backup {
+                slot: r.get(0)?,
+                created: r.get(1)?,
+                bytes: r.get(2)?,
+                start: r.get(3)?,
+                end: r.get(4)?,
+                reason: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn files(root: &Path) -> Result<Vec<PathBuf>> {
+    checked_dir(root)?;
+    let index = regular(root, "index.sqlite")?;
+    let db = read::open(&index)?;
+    let mut all = vec![index];
+    for month in db
+        .prepare("SELECT ym FROM months ORDER BY ym")?
+        .query_map([], |r| r.get::<_, i32>(0))?
+    {
+        all.push(shard_path(root, month?)?);
+    }
+    for path in &all {
+        ensure!(path.is_file(), "分片丢失");
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            ensure!(!Path::new(&name).try_exists()?, "未完成的数据库事务");
+        }
+    }
+    Ok(all)
+}
+fn check(cancel: &AtomicBool) -> Result<()> {
+    ensure!(!cancel.load(Ordering::Relaxed), "操作已取消");
+    Ok(())
+}
+struct Fingerprint {
+    size: u64,
+    sum: Vec<u8>,
+}
+fn copy_digest(paths: &[PathBuf], to: Option<&Path>, cancel: &AtomicBool) -> Result<Fingerprint> {
+    let mut digest = Sha256::new();
+    let mut size = 0;
+    let mut buf = vec![0; 512 * 1024];
+    for path in paths {
+        let name = path.file_name().context("无效文件名")?;
+        let mut src = fs::File::open(path)?;
+        digest.update(name.as_encoded_bytes());
+        digest.update(src.metadata()?.len().to_le_bytes());
+        let mut dst = to.map(|d| fs::File::create_new(d.join(name))).transpose()?;
+        loop {
+            check(cancel)?;
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n]);
+            size += n as u64;
+            if let Some(f) = dst.as_mut() {
+                f.write_all(&buf[..n])?;
+            }
+        }
+        if let Some(dst) = dst {
+            dst.sync_all()?;
+        }
+    }
+    Ok(Fingerprint {
+        size,
+        sum: digest.finalize().to_vec(),
+    })
+}
+fn space(dir: &Path) -> Result<u64> {
+    let path: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: path is NUL-terminated and free is an output u64.
+    ensure!(
+        unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) } != 0,
+        "无法查询剩余空间"
+    );
+    Ok(free)
+}
+fn verify(root: &Path, cancel: &AtomicBool) -> Result<()> {
+    for file in files(root)? {
+        check(cancel)?;
+        let db = read::open(&file)?;
+        ensure!(
+            db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok",
+            "备份完整性检查失败"
+        );
+    }
+    Ok(())
+}
+
+fn clear_copy(root: &Path, lo: i64, hi: i64, cancel: &Arc<AtomicBool>) -> Result<()> {
+    let mut store = Store::open_at(root)?;
+    let flag = cancel.clone();
+    store
+        .index
+        .progress_handler(10000, Some(move || flag.load(Ordering::Relaxed)));
+    let months = store
+        .index
+        .prepare("SELECT ym FROM months")?
+        .query_map([], |r| r.get::<_, i32>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    store.index.execute_batch("DELETE FROM days;DELETE FROM minute;DELETE FROM billing;DELETE FROM seen;DELETE FROM migrated;
+        DELETE FROM cooldown;")?;
+    let mut changed = 0;
+    let mut rows = 0i64;
+    for ym in months {
+        check(cancel)?;
+        store.attach(&[ym])?;
+        let tx = store.index.transaction()?;
+        let before: i64 =
+            tx.query_row("SELECT coalesce(sum(rx+tx),0) FROM shard.flow", [], |r| {
+                r.get(0)
+            })?;
+        let removed: i64 = tx.query_row(
+            "SELECT coalesce(sum(rx+tx),0) FROM shard.flow WHERE t>=? AND t+step<=?",
+            [lo, hi],
+            |r| r.get(0),
+        )?;
+        for table in ["flow", "coverage", "adapters"] {
+            changed += tx.execute(
+                &format!("DELETE FROM shard.{table} WHERE t>=? AND t+step<=?"),
+                [lo, hi],
+            )?;
+        }
+        let (after, n): (i64, i64) = tx.query_row(
+            "SELECT coalesce(sum(rx+tx),0),count(*) FROM shard.flow",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        ensure!(before - removed == after, "清理校验失败");
+        rows += n;
+        tx.execute_batch("INSERT OR REPLACE INTO days SELECT t/86400*86400,sum(rx),sum(tx) FROM shard.flow GROUP BY 1;")?;
+        let span: (Option<i64>, Option<i64>) =
+            tx.query_row("SELECT min(t),max(t+step) FROM shard.coverage", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        if let (Some(a), Some(z)) = span {
+            tx.execute(
+                "UPDATE months SET start=?,end=? WHERE ym=?",
+                params![a, z, ym],
+            )?;
+        } else {
+            tx.execute("DELETE FROM months WHERE ym=?", [ym])?;
+        }
+        tx.commit()?;
+        store.detach()?;
+        let path = shard_path(root, ym)?;
+        if span.0.is_none() {
+            fs::remove_file(path)?;
+        } else {
+            Connection::open(path)?.execute_batch("VACUUM;")?;
+        }
+    }
+    ensure!(changed > 0, "区间没有完整的时间桶，未清理任何记录");
+    store
+        .index
+        .execute("DELETE FROM alerts WHERE at>=? AND at<?", [lo, hi])?;
+    store
+        .index
+        .execute("DELETE FROM aliases WHERE seen>=? AND seen<?", [lo, hi])?;
+    store
+        .index
+        .execute("DELETE FROM gaps WHERE start>=? AND end<=?", [lo, hi])?;
+    store.index.execute("UPDATE service SET rows=?", [rows])?;
+    store.setup_events()?;
+    store.detach()?;
+    store.index.execute_batch("DELETE FROM apps WHERE id NOT IN (SELECT app FROM seen) AND id NOT IN (SELECT app FROM alerts WHERE app IS NOT NULL);VACUUM")?;
+    Ok(())
+}
+
+impl Store {
+    pub fn maintain(
+        &mut self,
+        op: Operation,
+        cancel: &Arc<AtomicBool>,
+        progress: impl Fn(u8),
+    ) -> Result<()> {
+        let free = space(&self.base)?;
+        self.maintain_inner(op, cancel, progress, free)
+    }
+    fn maintain_inner(
+        &mut self,
+        op: Operation,
+        cancel: &Arc<AtomicBool>,
+        progress: impl Fn(u8),
+        space: u64,
+    ) -> Result<()> {
+        op.validate()?;
+        check(cancel)?;
+        self.detach()?;
+        let mut catalog = registry(&self.base)?;
+        let current: u64 = catalog.query_row("SELECT slot FROM chosen", [], |r| r.get(0))?;
+        ensure!(self.root == dir(&self.base, current)?, "存储版本已改变");
+        let count: usize = catalog.query_row("SELECT count(*) FROM copies", [], |r| r.get(0))?;
+        let mut restore_hash = None;
+        let input = match op {
+            Operation::Restore { slot } | Operation::Forget { slot } => {
+                ensure!(slot != current, "不能操作当前数据集");
+                let expected: Vec<u8> =
+                    catalog.query_row("SELECT digest FROM copies WHERE slot=?", [slot], |r| {
+                        r.get(0)
+                    })?;
+                let root = dir(&self.base, slot)?;
+                if matches!(op, Operation::Forget { .. }) {
+                    ensure!(slot != 0, "保留最初的回退版本");
+                    let set = files(&root)?;
+                    ensure!(
+                        copy_digest(&set, None, cancel)?.sum == expected,
+                        "备份已变化"
+                    );
+                    check(cancel)?;
+                    catalog.execute("DELETE FROM copies WHERE slot=?", [slot])?;
+                    for file in set {
+                        fs::remove_file(file)?
+                    }
+                    fs::remove_dir(root)?;
+                    return Ok(());
+                }
+                restore_hash = Some(expected);
+                root
+            }
+            _ => self.root.clone(),
+        };
+        ensure!(
+            count < MAX_SNAPSHOTS,
+            "备份已达 12 份，请先移除不需要的备份"
+        );
+        let source = files(&input)?;
+        let bytes = source.iter().try_fold(0u64, |acc, path| {
+            std::io::Result::Ok(acc.saturating_add(path.metadata()?.len()))
+        })?;
+        let needed = bytes
+            .saturating_mul(if matches!(op, Operation::Clear { .. }) {
+                2
+            } else {
+                1
+            })
+            .saturating_add(16 * 1024 * 1024);
+        ensure!(space >= needed, "空间不足，未改变历史库");
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_micros() as u64;
+        let target = self.base.join(format!("set-{id}"));
+        let scratch = tempfile::Builder::new()
+            .prefix("building-")
+            .tempdir_in(&self.base)?;
+        progress(10);
+        let copied = copy_digest(&source, Some(scratch.path()), cancel)?;
+        progress(45);
+        if let Some(expected) = restore_hash {
+            ensure!(copied.sum == expected, "备份校验值不匹配")
+        }
+        ensure!(
+            copied.sum == copy_digest(&files(scratch.path())?, None, cancel)?.sum,
+            "备份内容不一致"
+        );
+        if let Operation::Clear { start, end } = op {
+            clear_copy(scratch.path(), start, end, cancel)?;
+        }
+        verify(scratch.path(), cancel)?;
+        progress(75);
+        let switch = op != Operation::Backup;
+        let frozen = if switch { current } else { id };
+        let seal = if matches!(op, Operation::Restore { .. }) {
+            copy_digest(&files(&self.root)?, None, cancel)?
+        } else {
+            copied
+        };
+        let (a, z) = range(&self.index)?.unwrap_or_default();
+        check(cancel)?;
+        fs::rename(scratch.path(), &target)?;
+        let mut replacement = if switch {
+            let mut next = Self::open_at(&target)?;
+            next.base = self.base.clone();
+            Some(next)
+        } else {
+            None
+        };
+        progress(95);
+        let tx = catalog.transaction()?;
+        tx.execute(
+            "INSERT INTO copies VALUES(?,?,?,?,?,?,?)",
+            params![frozen, now(), seal.size, a, z, op.name(), seal.sum],
+        )?;
+        if switch {
+            tx.execute("UPDATE chosen SET slot=?", [id])?;
+        }
+        tx.commit()?;
+        if let Some(next) = replacement.take() {
+            *self = next;
+        }
+        progress(100);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn insufficient_space_does_not_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        let err = s
+            .maintain_inner(Operation::Backup, &Arc::default(), |_| {}, 0)
+            .unwrap_err();
+        assert!(err.to_string().contains("空间不足"));
+        assert!(backups(dir.path()).unwrap().is_empty());
+    }
+}

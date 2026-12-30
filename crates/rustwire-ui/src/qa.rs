@@ -47,6 +47,67 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     s.prefs.theme = theme;
                     s.apply_theme(window, cx);
                     match scene.as_str() {
+                        "events" | "rules" | "event-small" | "vault" => {
+                            use rustwire_core::{Alert, Backup, Kind, Policy};
+                            s.monitor.available = true;
+                            s.monitor.started = true;
+                            s.monitor.status.version = env!("CARGO_PKG_VERSION").into();
+                            s.monitor.status.state = rustwire_core::CaptureState::Active;
+                            s.monitor.status.at = rustwire_core::now();
+                            s.monitor.status.service_started = s.monitor.status.at - 8392;
+                            if let Some(b) = s.current.as_mut() {
+                                b.origin = crate::monitor::Origin::Native;
+                            }
+                            s.alerts.feed.policy = Policy {
+                                quota: true,
+                                ..Default::default()
+                            };
+                            s.alerts.feed.month_bytes = 67_342_326_140;
+                            s.alerts.draft = s.alerts.feed.policy.clone();
+                            s.alerts.editing = scene == "rules";
+                            for i in 0..35 {
+                                let kind = [
+                                    Kind::Host,
+                                    Kind::App,
+                                    Kind::Spike,
+                                    Kind::Host,
+                                    Kind::App,
+                                    Kind::Quota,
+                                ][i % 6];
+                                let title = match kind {
+                                    Kind::Quota => "本月合计",
+                                    Kind::App => "飞帆云盘.exe",
+                                    Kind::Host => "Orbit Browser.exe",
+                                    _ => "Mosaic Studio.exe",
+                                };
+                                let value = match kind {
+                                    Kind::Quota => 102_864_234_033,
+                                    Kind::Spike => 72_105_507,
+                                    _ => 12475 + i as u64 * 33,
+                                };
+                                s.alerts.feed.items.push(Alert {
+                                    id: i as i64,
+                                    at: rustwire_core::now() - (i as i64 + 1) * 135,
+                                    kind,
+                                    title: title.into(),
+                                    host: (kind == Kind::Host)
+                                        .then(|| format!("203.0.113.{}", i + 1)),
+                                    value,
+                                });
+                            }
+                            s.page = Page::Events;
+                            if scene == "vault" {
+                                s.page = Page::Settings;
+                                s.management.backups = vec![Backup {
+                                    slot: 1,
+                                    created: rustwire_core::now(),
+                                    bytes: 58844362,
+                                    start: 1739544000,
+                                    end: 1739844000,
+                                    reason: "备份".to_string(),
+                                }];
+                            }
+                        }
                         "connections" | "conn-detail" => {
                             use rustwire_collector::connections::{
                                 Connection, Snapshot, SocketKey,
@@ -401,6 +462,11 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         key!("escape");
         key!("ctrl-1");
         verify!("exit connection page", |s| s.page == Page::History);
+        key!("ctrl-5");
+        settle(cx, entity).await;
+        verify!("open network events", |s| s.page == Page::Events);
+        verify!("quota usage available", |s| s.alerts.feed.month_bytes > 0);
+        key!("ctrl-1");
         return trace;
     }
     if scene == "drop" {
@@ -751,7 +817,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         .update(|w, cx| {
             let b = entity.read(cx).chart_rect.get();
             (
-                f32::from(w.viewport_size().width) - 42.,
+                f32::from(w.viewport_size().width) - 77.,
                 f32::from(b.origin.y + b.size.height) + 96.,
             )
         })

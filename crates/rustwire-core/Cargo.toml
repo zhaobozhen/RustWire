@@ -6,4 +6,5 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+chrono.workspace = true
 anyhow.workspace = true

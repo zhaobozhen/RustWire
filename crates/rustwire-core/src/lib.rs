@@ -1,5 +1,7 @@
 //! Shared, serializable domain types. No Win32, SQL or UI dependencies.
+mod events;
 use anyhow::{Result, ensure};
+pub use events::*;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -86,6 +88,10 @@ pub struct Status {
     #[serde(default)]
     pub dns_available: bool,
     pub version: String,
+    #[serde(default)]
+    pub recent_event: i64,
+    #[serde(default)]
+    pub maintenance: Option<Job>,
 }
 /// Requests never carry file paths, free-form expressions, or column names.
 #[derive(Serialize, Deserialize, Debug)]
@@ -102,6 +108,16 @@ pub enum Request {
         host: Option<Vec<u8>>,
     },
     Coverage,
+    Alerts {
+        before: i64,
+        kind: Option<Kind>,
+    },
+    Settings(Policy),
+    Vault,
+    Manage(Operation),
+    CancelJob {
+        job: u64,
+    },
     Rates {
         after: usize,
         revision: u64,
@@ -113,6 +129,10 @@ pub enum Reply {
     History(View),
     Detail(Detail),
     Coverage(Vec<(i64, i64)>),
+    Events(Feed),
+    Settings(Policy),
+    Vault(Vec<Backup>),
+    Job(Job),
     Rates {
         at: i64,
         revision: u64,
@@ -153,6 +173,9 @@ impl Request {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::History(f) => f.validate()?,
+            Self::Alerts { before, .. } => ensure!(*before >= 0, "事件游标无效"),
+            Self::Settings(p) => p.validate()?,
+            Self::Manage(op) => op.validate()?,
             Self::Rates { after, .. } => ensure!(*after <= 65536, "连接分页越界"),
             Self::Detail { filter, app, host } => {
                 filter.validate()?;

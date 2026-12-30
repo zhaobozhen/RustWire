@@ -30,6 +30,7 @@ pub enum Page {
     Hosts,
     Adapters,
     Connections,
+    Events,
     Settings,
 }
 
@@ -74,6 +75,8 @@ pub enum NavigatorDrag {
 
 pub struct Desktop {
     pub page: Page,
+    pub alerts: crate::alerts::Alerts,
+    pub management: crate::manage::Management,
     pub monitor: crate::monitor::Monitor,
     pub focus: FocusHandle,
     pub search: Entity<InputState>,
@@ -170,6 +173,8 @@ impl Desktop {
 
         let mut s = Self {
             page: Page::History,
+            alerts: Default::default(),
+            management: Default::default(),
             monitor: Default::default(),
             focus,
             search,
@@ -545,7 +550,10 @@ impl Desktop {
     }
     pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         if self.current.is_none()
-            && !matches!(page, Page::Settings | Page::Adapters | Page::Connections)
+            && !matches!(
+                page,
+                Page::Settings | Page::Adapters | Page::Connections | Page::Events
+            )
         {
             return;
         }
@@ -556,6 +564,13 @@ impl Desktop {
             self.connections.cancel()
         }
         self.page = page;
+        if page == Page::Settings {
+            self.load_vault(cx)
+        }
+        if page == Page::Events {
+            self.alerts.unread = false;
+            self.refresh_alerts(cx)
+        }
         if page == Page::Connections {
             self.refresh_connections(true, cx)
         }
@@ -751,6 +766,15 @@ impl Desktop {
         self.request(cx, false);
     }
     pub fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Events {
+            if self.alerts.editing {
+                self.alerts.editing = false;
+                cx.notify()
+            } else if self.current.is_some() {
+                self.change_page(Page::History, w, cx)
+            }
+            return;
+        }
         if self.page == Page::Connections {
             self.connection_back(w, cx);
             return;

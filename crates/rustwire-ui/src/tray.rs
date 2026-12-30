@@ -110,6 +110,24 @@ impl Tray {
         info.uFlags = NIF_TIP;
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &info) != 0 }
     }
+    pub fn alert(&self) {
+        let mut info = data(self.0, "");
+        info.uFlags = NIF_INFO;
+        info.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        for (a, b) in info.szInfoTitle.iter_mut().zip("RustWire".encode_utf16()) {
+            *a = b
+        }
+        for (a, b) in info
+            .szInfo
+            .iter_mut()
+            .zip("检测到新的网络事件，打开事件页查看。".encode_utf16())
+        {
+            *a = b
+        }
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &info);
+        }
+    }
     pub fn hide(&self) {
         if self.update("RustWire · 单击恢复窗口") {
             unsafe {

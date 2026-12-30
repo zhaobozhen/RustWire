@@ -1,0 +1,232 @@
+use crate::{Reader, Store};
+use anyhow::{Context, Result};
+use rusqlite::{Connection, params};
+use rustwire_core::{Alert, Feed, Kind, Policy, blob_ip, local_month};
+use std::collections::HashMap;
+
+pub(crate) const SCHEMA:&str="
+CREATE TABLE IF NOT EXISTS policy(
+ id INTEGER PRIMARY KEY, first INTEGER, hosts INTEGER, spike INTEGER, quota INTEGER,
+ rate INTEGER, allowance INTEGER
+) STRICT;
+INSERT OR IGNORE INTO policy VALUES(1,1,1,1,0,50000000,100000000000);
+CREATE TABLE IF NOT EXISTS seen(app INTEGER NOT NULL,ip BLOB NOT NULL,PRIMARY KEY(app,ip)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS alerts(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,kind INTEGER NOT NULL,app INTEGER,host BLOB,amount INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS by_kind ON alerts(kind,id);
+CREATE TABLE IF NOT EXISTS cooldown(app INTEGER PRIMARY KEY,at INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS minute(t INTEGER PRIMARY KEY,bytes INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS billing(id INTEGER PRIMARY KEY,month INTEGER NOT NULL,total INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS notified(month INTEGER PRIMARY KEY) STRICT;
+CREATE TABLE IF NOT EXISTS migrated(ym INTEGER PRIMARY KEY) STRICT;
+";
+
+fn policy(db: &Connection) -> Result<Policy> {
+    Ok(db.query_row(
+        "SELECT first,hosts,spike,quota,rate,allowance FROM policy WHERE id=1",
+        [],
+        |r| {
+            Ok(Policy {
+                first: r.get(0)?,
+                hosts: r.get(1)?,
+                spike: r.get(2)?,
+                quota: r.get(3)?,
+                bytes_per_second: r.get(4)?,
+                monthly_bytes: r.get(5)?,
+            })
+        },
+    )?)
+}
+
+pub(crate) struct Tracker {
+    rules: Policy,
+    totals: HashMap<(i64, i64), u64>,
+    rate: HashMap<(i64, i64), u64>,
+}
+impl Tracker {
+    pub fn new(db: &Connection) -> Result<Self> {
+        Ok(Self {
+            rules: policy(db)?,
+            totals: Default::default(),
+            rate: Default::default(),
+        })
+    }
+    pub fn observe(
+        &mut self,
+        db: &Connection,
+        at: i64,
+        id: i64,
+        address: &[u8],
+        amount: u64,
+        known: bool,
+    ) -> Result<()> {
+        if !known || amount == 0 {
+            return Ok(());
+        }
+        let mut seen = db.prepare_cached("INSERT OR IGNORE INTO seen(app,ip) VALUES(?,?)")?;
+        if seen.execute(params![id, &[] as &[u8]])? > 0 && self.rules.first {
+            emit(db, at, Kind::App, Some(id), None, amount)?;
+        }
+        if seen.execute(params![id, address])? > 0 && self.rules.hosts {
+            emit(db, at, Kind::Host, Some(id), Some(address), amount)?;
+        }
+        if self.rules.spike {
+            let n = self.rate.entry((id, at)).or_default();
+            *n = n.checked_add(amount).context("速率溢出")?;
+        }
+        Ok(())
+    }
+    pub fn volume(&mut self, at: i64, amount: u64) -> Result<()> {
+        let key = (at / 60 * 60, local_month(at)?);
+        let n = self.totals.entry(key).or_default();
+        *n = n.checked_add(amount).context("用量溢出")?;
+        Ok(())
+    }
+    pub fn finish(self, db: &Connection, now: i64) -> Result<()> {
+        let month = local_month(now)?;
+        let mut current = 0u64;
+        let mut minute=db.prepare_cached("INSERT INTO minute VALUES(?,?) ON CONFLICT(t) DO UPDATE SET bytes=bytes+excluded.bytes")?;
+        for ((t, m), bytes) in self.totals {
+            minute.execute(params![t, bytes])?;
+            if m == month {
+                current = current.checked_add(bytes).context("配额统计溢出")?
+            }
+        }
+        if db.execute(
+            "UPDATE billing SET total=total+? WHERE id=1 AND month=?",
+            params![current, month],
+        )? == 0
+        {
+            let amount = monthly(db, month)?;
+            db.execute(
+                "INSERT OR REPLACE INTO billing VALUES(1,?,?)",
+                params![month, amount],
+            )?;
+        }
+        if self.rules.quota {
+            let used: u64 =
+                db.query_row("SELECT total FROM billing WHERE id=1", [], |r| r.get(0))?;
+            if used >= self.rules.monthly_bytes
+                && db.execute("INSERT OR IGNORE INTO notified VALUES(?)", [month])? == 1
+            {
+                emit(db, now, Kind::Quota, None, None, used)?
+            }
+        }
+        for ((id, at), bytes) in self.rate {
+            // Accumulate delayed pieces of the same second across ETW batches.
+            db.execute("INSERT INTO burst VALUES(?,?,?) ON CONFLICT(app,t) DO UPDATE SET bytes=bytes+excluded.bytes",params![id,at,bytes])?;
+            let total: u64 = db.query_row(
+                "SELECT bytes FROM burst WHERE app=? AND t=?",
+                params![id, at],
+                |r| r.get(0),
+            )?;
+            if total>=self.rules.bytes_per_second && db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(app) DO UPDATE SET at=excluded.at WHERE excluded.at>=at+600",params![id,at])?==1{
+                emit(db,at,Kind::Spike,Some(id),None,total)?;
+            }
+        }
+        db.execute("DELETE FROM burst WHERE t<?", [now - 60])?;
+        Ok(())
+    }
+}
+fn emit(
+    db: &Connection,
+    at: i64,
+    kind: Kind,
+    app: Option<i64>,
+    ip: Option<&[u8]>,
+    amount: u64,
+) -> Result<()> {
+    db.prepare_cached("INSERT INTO alerts(at,kind,app,host,amount) VALUES(?,?,?,?,?)")?
+        .execute(params![at, kind as i64, app, ip, amount])?;
+    Ok(())
+}
+fn monthly(db: &Connection, month: i64) -> Result<u64> {
+    let end = local_month(month + 32 * 86400)?;
+    Ok(db.query_row(
+        "SELECT coalesce(sum(bytes),0) FROM minute WHERE t>=? AND t<?",
+        params![month, end],
+        |r| r.get(0),
+    )?)
+}
+impl Store {
+    pub fn configure(&mut self, p: &Policy) -> Result<()> {
+        p.validate()?;
+        self.index.execute(
+            "UPDATE policy SET first=?,hosts=?,spike=?,quota=?,rate=?,allowance=? WHERE id=1",
+            params![
+                p.first,
+                p.hosts,
+                p.spike,
+                p.quota,
+                p.bytes_per_second,
+                p.monthly_bytes
+            ],
+        )?;
+        Ok(())
+    }
+    pub fn last_event(&self) -> Result<i64> {
+        Ok(self
+            .index
+            .query_row("SELECT coalesce(max(id),0) FROM alerts", [], |r| r.get(0))?)
+    }
+
+    pub(crate) fn setup_events(&mut self) -> Result<()> {
+        self.index.execute_batch(SCHEMA)?;
+        // A session-only scratch table is intentionally not backed up.
+        self.index.execute_batch("CREATE TEMP TABLE IF NOT EXISTS burst(app INTEGER,t INTEGER,bytes INTEGER,PRIMARY KEY(app,t)) WITHOUT ROWID")?;
+        let list = self
+            .index
+            .prepare("SELECT ym FROM months WHERE ym NOT IN (SELECT ym FROM migrated)")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i32>>>()?;
+        for ym in list {
+            self.attach(&[ym])?;
+            let tx = self.index.transaction()?;
+            tx.execute_batch("INSERT OR IGNORE INTO seen SELECT DISTINCT app,X'' FROM shard.flow;
+                INSERT OR IGNORE INTO seen SELECT DISTINCT app,host FROM shard.flow
+                    WHERE proto!=6 OR tx>0 OR t>=(SELECT legacy_before FROM capture_meta);
+                INSERT OR REPLACE INTO minute SELECT t/60*60,sum(rx)+sum(tx) FROM shard.flow GROUP BY 1;
+                DELETE FROM billing;")?;
+            tx.execute("INSERT INTO migrated VALUES(?)", [ym])?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+}
+
+impl Reader {
+    pub fn alerts(&self, before: i64, kind: Option<Kind>, at: i64) -> Result<Feed> {
+        let month = local_month(at)?;
+        let mut list = self.db.prepare(
+            "SELECT e.id,e.at,e.kind,coalesce(a.name,''),e.host,e.amount
+            FROM alerts e LEFT JOIN apps a ON a.id=e.app
+            WHERE (?1=0 OR e.id<?1) AND (?2 IS NULL OR e.kind=?2) ORDER BY e.id DESC LIMIT 101",
+        )?;
+        let mut rows = list.query(params![before, kind.map(|k| k as i64)])?;
+        let mut items = Vec::new();
+        while let Some(r) = rows.next()? {
+            let host = r
+                .get::<_, Option<Vec<u8>>>(4)?
+                .and_then(|b| blob_ip(&b))
+                .map(|ip| ip.to_string());
+            items.push(Alert {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                kind: Kind::from_id(r.get(2)?).context("未知事件类型")?,
+                title: r.get(3)?,
+                host,
+                value: r.get(5)?,
+            })
+        }
+        let more = items.len() > 100;
+        items.truncate(100);
+        Ok(Feed {
+            items,
+            month_bytes: monthly(&self.db, month)?,
+            month_start: month,
+            policy: policy(&self.db)?,
+            more,
+        })
+    }
+}

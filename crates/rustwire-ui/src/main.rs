@@ -1,9 +1,11 @@
 #![windows_subsystem = "windows"]
+mod alerts;
 mod calendar;
 mod chart;
 mod connections;
 mod format;
 mod library;
+mod manage;
 mod monitor;
 #[cfg(feature = "ui-qa")]
 mod qa;
@@ -33,7 +35,8 @@ actions!(
         ShowApps,
         ShowHosts,
         ShowHistory,
-        ShowConnections
+        ShowConnections,
+        ShowEvents
     ]
 );
 
@@ -60,6 +63,7 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("ctrl-2", ShowApps, None),
             KeyBinding::new("ctrl-3", ShowHosts, None),
             KeyBinding::new("ctrl-4", ShowConnections, None),
+            KeyBinding::new("ctrl-5", ShowEvents, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
