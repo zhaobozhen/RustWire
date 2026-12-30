@@ -277,7 +277,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.date_error = "起点应早于终点".into()
                         }
                         "custom" => s.begin_custom(window, cx),
-                        "hover" => s.hover = Some(0.42),
+                        "hover-wide" => s.preset(0, cx),
                         "all" => s.preset(0, cx),
                         "drill" => {
                             let entry = s.view.rows.first().cloned();
@@ -313,6 +313,8 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             if matches!(
                 scene.as_str(),
                 "inputs"
+                    | "hover"
+                    | "hover-wide"
                     | "drop"
                     | "live"
                     | "selection"
@@ -334,6 +336,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             }
             let capture = cx.update(|w, cx| {
                 use image::GenericImageView;
+                // A delayed WM_DPICHANGED can arrive during the input workflow.
+                w.set_scale_factor(scale);
+                w.refresh();
+                w.draw(cx).clear(cx);
                 let s = entity.read(cx);
                 let msg = format!(
                     "viewport={:?} scale={} plot={:?} rows={} covered={} loading={} error={}",
@@ -499,6 +505,19 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         key!("escape");
         key!("end");
         verify!("resume timeline", |s| s.monitor.follow);
+        key!("=");
+        verify!("zoom around live edge", |s| s.monitor.follow
+            && s.preset == 150
+            && s.view.range.1 - s.view.range.0 == 150);
+        key!("right");
+        verify!("pin stops live advance", |s| !s.monitor.follow
+            && s.pinned.is_some());
+        key!("escape");
+        verify!("clear pin without moving time", |s| !s.monitor.follow
+            && s.pinned.is_none()
+            && s.view.range.1 - s.view.range.0 == 150);
+        key!("end");
+        settle(cx, entity).await;
         key!("ctrl-3");
         verify!("native host totals protected", |s| s.view.matches > 0
             && (!s.monitor.legacy()
@@ -773,6 +792,51 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         verify!("latest", |s| s.preset == 300 && s.view.covered > 0);
         return trace;
     }
+    if matches!(scene, "inputs" | "hover" | "hover-wide") {
+        cx.update(|w, cx| {
+            let s = entity.read(cx);
+            let plot = s.plot();
+            let bounds = s.chart_rect.get();
+            let x = if scene == "hover-wide" {
+                let point = plot
+                    .points
+                    .iter()
+                    .filter(|p| p.intervals > 1)
+                    .max_by_key(|p| p.bytes_in)
+                    .unwrap();
+                ((point.time - plot.range.0) as f64 / (plot.range.1 - plot.range.0) as f64) as f32
+                    + 0.000001
+            } else {
+                0.422
+            };
+            for xpos in [0.8, 0.05, x] {
+                w.simulate_mouse_move(bounds.origin + point(bounds.size.width * xpos, px(24.)), cx);
+            }
+        })
+        .unwrap();
+        for _ in 0..40 {
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+            if cx
+                .update(|_, cx| !entity.read(cx).probe.rows.is_empty())
+                .unwrap()
+            {
+                break;
+            }
+        }
+        verify!("hover leaders match chosen point", |s| {
+            let rows = &s.probe.rows;
+            rows.len() == 5
+                && rows.windows(2).all(|pair| pair[0].1 >= pair[1].1)
+                && s.hover_sample().is_some_and(|p| {
+                    rows.iter().map(|r| r.1).sum::<f64>() <= p.bytes_in as f64 + p.bytes_out as f64
+                })
+        });
+        if scene != "inputs" {
+            return trace;
+        }
+    }
     cx.update(|w, cx| {
         let b = entity.read(cx).chart_rect.get();
         left(
@@ -785,6 +849,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
     })
     .unwrap();
     verify!("drag to select", |s| s.pinned.is_some()
+        && s.probe.rows.is_empty()
         && (109..=113).contains(&s.view.covered)
         && s.plot().covered == 300);
     if scene == "selection" {

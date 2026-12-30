@@ -107,6 +107,7 @@ pub struct Desktop {
     pub scroll: UniformListScrollHandle,
     pub settings_scroll: ScrollHandle,
     pub hover: Option<f32>,
+    pub probe: crate::hover::Probe,
     pub drag: Option<Drag>,
     pub chart_rect: Rc<Cell<Bounds<Pixels>>>,
     pub overview_rect: Rc<Cell<Bounds<Pixels>>>,
@@ -130,6 +131,7 @@ impl Drop for Desktop {
     fn drop(&mut self) {
         self.query_stop.store(true, Ordering::Relaxed);
         self.detail_stop.store(true, Ordering::Relaxed);
+        self.probe.clear();
         self.transfer.stop()
     }
 }
@@ -213,6 +215,7 @@ impl Desktop {
             scroll: UniformListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             hover: None,
+            probe: Default::default(),
             drag: None,
             chart_rect: Rc::default(),
             overview_rect: Rc::default(),
@@ -361,6 +364,8 @@ impl Desktop {
             width: self.plot_width(w),
             ..Default::default()
         };
+        self.probe.clear();
+        self.hover = None;
         self.overview = Arc::default();
         self.view = Arc::default();
         let path = b.origin.clone();
@@ -493,6 +498,7 @@ impl Desktop {
         self.sequence += 1;
         let seq = self.sequence;
         if !self.monitor.follow {
+            self.probe.clear();
             self.hover = None
         }
         self.drag = None;
@@ -531,11 +537,13 @@ impl Desktop {
                             }
                         }
                         s.view = Arc::new(view);
+                        s.refresh_probe(cx);
                         if !s.monitor.follow {
                             s.scroll = UniformListScrollHandle::new()
                         }
                     }
                     Err(e) => {
+                        s.probe.clear();
                         s.error = format!("无法查询：{e}");
                         s.view = Arc::default()
                     }
@@ -569,6 +577,10 @@ impl Desktop {
         }
         if page != Page::Settings {
             self.service.confirm = None;
+        }
+        if page != self.page {
+            self.probe.clear();
+            self.hover = None;
         }
         self.page = page;
         if page == Page::Settings {
@@ -606,7 +618,7 @@ impl Desktop {
     }
     pub fn preset(&mut self, seconds: i64, cx: &mut Context<Self>) {
         if let Some(b) = &self.current {
-            self.monitor.follow = self.is_native() && seconds > 0 && seconds <= 3600;
+            self.monitor.follow = self.is_native() && seconds > 0 && seconds <= 21_600;
             self.preset = seconds;
             let (a, z) = b.bounds;
             self.span(
@@ -636,6 +648,7 @@ impl Desktop {
         if self.plot().range.1 <= self.plot().range.0 {
             return;
         }
+        self.monitor.follow = false;
         self.pinned.get_or_insert_with(|| self.view.clone());
         self.custom = false;
         self.filter.start = r.0;
@@ -700,7 +713,17 @@ impl Desktop {
             let (a, z) = self.viewport();
             let span = z - a;
             let r = fit(a + (fraction * span as f64) as i64, span, b.bounds);
-            self.span(r, true, cx)
+            if r != (a, z) {
+                self.span(r, true, cx)
+            }
+        }
+    }
+    pub fn zoom_step(&mut self, factor: f64, cx: &mut Context<Self>) {
+        if self.monitor.follow && self.is_native() && self.pinned.is_none() {
+            let next = ((self.preset as f64 * factor).round() as i64).max(5);
+            self.preset(next, cx)
+        } else {
+            self.zoom(0.5, factor, cx)
         }
     }
     pub fn zoom(&mut self, center: f64, factor: f64, cx: &mut Context<Self>) {

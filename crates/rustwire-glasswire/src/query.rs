@@ -114,13 +114,25 @@ pub fn overview(path: &Path, width: usize) -> Result<Vec<Sample>> {
         width,
         ..Default::default()
     };
-    Ok(load(path, &selected, &Cancel::default(), true)?.points)
+    Ok(load(path, &selected, &Cancel::default(), Projection::Timeline)?.points)
 }
 pub fn query(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
-    load(path, f, cancel, false)
+    load(path, f, cancel, Projection::Full)
 }
 
-fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<View> {
+/// Tooltip reads need neither the other 145 rows nor their decoded icons.
+pub fn leaders(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
+    load(path, f, cancel, Projection::Leaders)
+}
+
+#[derive(PartialEq)]
+enum Projection {
+    Timeline,
+    Full,
+    Leaders,
+}
+
+fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Result<View> {
     let bounds = bounds(path)?;
     let db = open(path)?;
     watch(&db, cancel);
@@ -178,7 +190,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
         view.rx = view.rx.checked_add(rx).context("接收溢出")?;
         view.tx = view.tx.checked_add(tx).context("发送溢出")?;
     }
-    if only_chart {
+    if projection == Projection::Timeline {
         return Ok(view);
     }
     let key = if f.hosts { "remote_host" } else { "app_id" };
@@ -293,8 +305,11 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
             continue;
         }
         view.rows.push(entry);
+        if projection == Projection::Leaders && view.rows.len() == 5 {
+            break;
+        }
     }
-    if !f.hosts && db.table_exists(None, "icons")? {
+    if projection == Projection::Full && !f.hosts && db.table_exists(None, "icons")? {
         let mut icons=db.prepare("SELECT side,bgra FROM icons WHERE id=? AND side BETWEEN 12 AND 64 AND length(bgra)=side*side*4")?;
         for id in view.rows.iter().filter_map(|e| e.app) {
             if let Some(r) = icons.query([id])?.next()? {

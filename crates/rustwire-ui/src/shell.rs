@@ -256,6 +256,8 @@ impl Desktop {
     fn metrics(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.view;
         let mut strip = row().h(px(40.)).gap(px(4.)).flex_shrink_0();
+        let cursor = self.hover.is_some() && self.drag.is_none();
+        let reading = self.hover_sample();
         let live = self.is_native()
             && self.monitor.ok()
             && self.monitor.follow
@@ -281,10 +283,14 @@ impl Desktop {
                     .child(title)
                     .child(
                         div()
-                            .min_w(px(68.))
+                            .w(px(78.))
                             .text_right()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(if live {
+                            .child(if cursor {
+                                reading
+                                    .map(|p| rate(if idx == 0 { p.rx } else { p.tx }))
+                                    .unwrap_or_else(|| "—".into())
+                            } else if live {
                                 let b = self.monitor.status.totals;
                                 rate(if idx == 0 { b.rx as f64 } else { b.tx as f64 })
                             } else {
@@ -306,21 +312,18 @@ impl Desktop {
                                 s.show_down = true
                             }
                         }
+                        s.refresh_probe(cx);
                         cx.notify()
                     })),
             );
         }
         strip
             .child(
-                row()
-                    .gap(px(9.))
-                    .px(px(10.))
-                    .child(if live { "区间合计" } else { "合计" })
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(amount(v.rx as f64 + v.tx as f64)),
-                    ),
+                row().gap(px(9.)).px(px(10.)).child("区间合计").child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(amount(v.rx as f64 + v.tx as f64)),
+                ),
             )
             .child(fill_space())
             .when(width > 990., |s| {
@@ -481,7 +484,11 @@ impl Desktop {
             self.connection_key(&e.keystroke.key, w, cx);
             return;
         }
-        if !self.focus.is_focused(w) || self.page == Page::Settings || self.current.is_none() {
+        if !self.focus.is_focused(w)
+            || !matches!(self.page, Page::History | Page::Apps | Page::Hosts)
+            || self.current.is_none()
+            || self.custom
+        {
             return;
         }
         match e.keystroke.key.as_str() {
@@ -489,8 +496,8 @@ impl Desktop {
                 let dir = if e.keystroke.key == "left" { -1 } else { 1 };
                 self.move_point(dir * if e.keystroke.modifiers.shift { 10 } else { 1 }, cx)
             }
-            "+" | "=" => self.zoom(0.5, 0.5, cx),
-            "-" => self.zoom(0.5, 2., cx),
+            "+" | "=" => self.zoom_step(0.5, cx),
+            "-" => self.zoom_step(2., cx),
             "home" => self.move_point(0, cx),
             "0" => self.preset(0, cx),
             "end" => self.preset(300, cx),

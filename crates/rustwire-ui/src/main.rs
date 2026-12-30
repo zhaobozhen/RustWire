@@ -4,6 +4,7 @@ mod calendar;
 mod chart;
 mod connections;
 mod format;
+mod hover;
 mod legacy;
 mod library;
 mod manage;

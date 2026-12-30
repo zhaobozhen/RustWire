@@ -47,6 +47,25 @@ fn sample(points: &[Sample], t: i64) -> Option<Sample> {
     points.iter().find(|s| s.time <= t && t < s.end).copied()
 }
 
+fn point_caption(point: Option<Sample>, t: i64) -> String {
+    let Some(v) = point.filter(|p| p.end - p.time > 1) else {
+        return stamp(t);
+    };
+    if date(v.time) == date(v.end) {
+        format!(
+            "{} 至 {}",
+            time(v.time, "%m-%d %H:%M:%S"),
+            time(v.end, "%H:%M:%S")
+        )
+    } else {
+        format!(
+            "{} 至 {}",
+            time(v.time, "%m-%d %H:%M"),
+            time(v.end, "%m-%d %H:%M")
+        )
+    }
+}
+
 fn rect(w: &mut Window, b: Bounds<Pixels>, x: f32, y: f32, width: f32, height: f32, c: Hsla) {
     if width <= 0. || height <= 0. {
         return;
@@ -98,9 +117,16 @@ pub(crate) fn series(
 }
 
 impl Desktop {
+    pub fn hover_sample(&self) -> Option<Sample> {
+        let x = self.hover?;
+        let plot = self.plot();
+        let t = instant(x, plot.range).min(plot.range.1 - 1);
+        sample(&plot.points, t)
+    }
     pub(crate) fn graph_pointer(&mut self, x: f32, cx: &mut Context<Self>) {
         if self.hover != Some(x) {
             self.hover = Some(x);
+            self.refresh_probe(cx);
             cx.notify()
         }
     }
@@ -110,6 +136,7 @@ impl Desktop {
         let (a, z) = drag.initial;
         let d = x - drag.x;
         self.hover = None;
+        self.probe.clear();
         if drag.pan {
             self.pan(-f64::from(d), cx)
         } else if d.abs() * f32::from(self.chart_rect.get().size.width) > 4. {
@@ -307,6 +334,7 @@ impl Desktop {
             .on_hover(cx.listener(|s, over: &bool, _, cx| {
                 if !*over && s.drag.is_none() {
                     s.hover = None;
+                    s.probe.clear();
                     cx.notify()
                 }
             }))
@@ -326,6 +354,7 @@ impl Desktop {
                     if s.busy || s.plot().range.1 <= s.plot().range.0 {
                         return;
                     }
+                    s.probe.clear();
                     s.drag = Some(Drag {
                         x,
                         pan: e.modifiers.shift,
@@ -363,7 +392,7 @@ impl Desktop {
                         .child(label("所选区间无记录", p.muted).bg(p.panel).px(px(10.))),
                 )
             })
-            .when_some(cursor.filter(|_| height > 90.), |s, x| {
+            .when_some(cursor.filter(|_| height > 90. && drag.is_none()), |s, x| {
                 let t = instant(x, span).min(span.1 - 1);
                 let reading = sample(&self.plot().points, t);
                 let gap = self
@@ -372,40 +401,42 @@ impl Desktop {
                     .iter()
                     .find(|gap| gap.start <= t && t < gap.end);
                 let merged = reading.is_some_and(|s| s.intervals > 1);
+                let combined = reading.is_some_and(|s| s.end - s.time > 1);
+                let reserved = 100. + 19. * (u8::from(combined) + u8::from(gap.is_some())) as f32;
+                let slots = ((height - reserved).max(0.) / 19.) as usize;
+                let with_leaders = slots > 0 && !self.probe.rows.is_empty();
+                let tip_width = if with_leaders || combined {
+                    246_f32.min(area_width * 0.5 - 18.)
+                } else {
+                    178.
+                };
                 let mut tip = col()
                     .absolute()
                     .top(px(5.))
-                    .w(px(if merged { 214. } else { 172. }))
+                    .w(px(tip_width))
                     .px(px(10.))
                     .py(px(5.))
                     .border_1()
                     .border_color(p.stroke)
                     .bg(p.raised)
                     .rounded(px(6.))
-                    .when(x < 0.55, |s| s.left(relative(x)).ml(px(12.)))
-                    .when(x >= 0.55, |s| s.right(relative(1. - x)).mr(px(12.)))
-                    .child(label(
-                        if let Some(v) = reading.filter(|s| s.intervals > 1) {
-                            if date(v.time) == date(v.end) {
-                                format!("{} 至 {}", stamp(v.time), time(v.end, "%H:%M:%S"))
-                            } else {
-                                format!("{} 至 {}", date(v.time), date(v.end))
-                            }
-                        } else {
-                            stamp(t)
-                        },
-                        p.muted,
-                    ));
+                    .when(x < 0.5, |s| s.left(relative(x)).ml(px(12.)))
+                    .when(x >= 0.5, |s| s.right(relative(1. - x)).mr(px(12.)))
+                    .child(label(point_caption(reading, t), p.muted));
                 if let Some(v) = reading {
-                    if merged {
+                    if combined {
                         tip = tip.child(
                             row()
                                 .justify_between()
+                                .child(label(format!("有记录 {}", duration(v.observed)), p.muted))
                                 .child(label(
-                                    format!("{} 桶", count(i64::from(v.intervals))),
+                                    if merged {
+                                        "平均 / 峰值"
+                                    } else {
+                                        "桶平均"
+                                    },
                                     p.muted,
-                                ))
-                                .child(label("平均 / 峰值", p.muted)),
+                                )),
                         );
                     }
                     for (ink, name, val, sum) in [
@@ -431,6 +462,36 @@ impl Desktop {
                 }
                 if let Some(gap) = gap {
                     tip = tip.child(label(gap.reason.clone(), p.warning));
+                }
+                if with_leaders {
+                    let heading = if self.filter.app.is_some() {
+                        "主要主机"
+                    } else {
+                        "主要应用"
+                    };
+                    let measure = match (down, up) {
+                        (true, false) => "下载量",
+                        (false, true) => "上传量",
+                        _ => "收发合计",
+                    };
+                    tip = tip.child(
+                        row()
+                            .mt(px(4.))
+                            .border_t_1()
+                            .border_color(p.stroke)
+                            .justify_between()
+                            .child(label(heading, p.muted))
+                            .child(label(measure, p.muted)),
+                    );
+                    for (name, bytes) in self.probe.rows.iter().take(slots) {
+                        tip = tip.child(
+                            row()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                .child(div().flex_shrink_0().child(amount(*bytes))),
+                        );
+                    }
                 }
                 s.child(tip)
             });
@@ -579,12 +640,15 @@ impl Desktop {
                 );
         } else if let Some(x) = self.hover {
             let t = instant(x, self.plot().range).min(self.plot().range.1 - 1);
-            tools = tools.child(label(stamp(t), p.muted));
-            if let Some(point) = sample(&self.plot().points, t) {
-                tools = tools
-                    .child(label(format!("↓ {}", rate(point.rx)), p.down_text))
-                    .child(label(format!("↑ {}", rate(point.tx)), p.up_text));
-            }
+            let point = self.hover_sample();
+            tools = tools.child(label(point_caption(point, t), p.muted));
+            let origin = match point {
+                None => "无记录",
+                Some(v) if v.intervals > 1 => "各方向峰值",
+                Some(v) if v.end - v.time > 1 => "时间桶平均",
+                Some(_) => "每秒速率",
+            };
+            tools = tools.child(label(origin, p.accent));
         } else if width > 812. {
             tools = tools.child(label("滚轮缩放 · 拖选区间 · Shift 拖动平移", p.muted));
         }
@@ -600,11 +664,11 @@ impl Desktop {
             )
             .child(
                 p.glyph("zoom-out", I::ZoomOut, "缩小", false)
-                    .on_click(cx.listener(|s, _, _, cx| s.zoom(0.5, 2., cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom_step(2., cx))),
             )
             .child(
                 p.glyph("zoom-in", I::ZoomIn, "放大", false)
-                    .on_click(cx.listener(|s, _, _, cx| s.zoom(0.5, 0.5, cx))),
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom_step(0.5, cx))),
             );
         let mut ranges = row()
             .flex_shrink_0()
