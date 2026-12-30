@@ -165,17 +165,28 @@ impl Desktop {
         if conns.loading || (!force && conns.paused) {
             return;
         }
-        if cfg!(feature = "ui-qa")
-            && std::env::var_os("RUSTWIRE_QA_DIR").is_some()
-            && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|s| s.starts_with("live"))
-        {
-            return;
-        }
+        #[cfg(feature = "ui-qa")]
+        let simulated = if std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
+            match std::env::var("RUSTWIRE_QA_VIEW").as_deref() {
+                Ok("service-soak") => true,
+                Ok(v) if v.starts_with("live") => false,
+                _ => return,
+            }
+        } else {
+            false
+        };
         conns.loading = true;
         conns.seq += 1;
         let seq = conns.seq;
         let can_query = self.monitor.ok() && !self.monitor.status.version.starts_with("0.2.");
         let task = cx.background_spawn(async move {
+            #[cfg(feature = "ui-qa")]
+            let mut table = if simulated {
+                crate::qa_service::fixture_connections()
+            } else {
+                connections::snapshot()
+            };
+            #[cfg(not(feature = "ui-qa"))]
             let mut table = connections::snapshot();
             let rates = can_query && wire_rates(&mut table);
             (table, rates)

@@ -74,13 +74,23 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
     window.resize(desired);
     window
         .spawn(cx, async move |cx| {
-            if scene == "live-soak" {
+            if matches!(scene.as_str(), "live-soak" | "service-soak") {
                 let duration = std::env::var("RUSTWIRE_QA_DURATION")
                     .ok()
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(60)
                     .clamp(10, 259200);
                 soak(cx, &entity, &folder, duration).await;
+                if scene == "service-soak" {
+                    let ok = cx
+                        .background_spawn(async { crate::qa_service::shutdown().is_ok() })
+                        .await;
+                    std::fs::write(
+                        folder.join("shutdown.log"),
+                        if ok { "PASS" } else { "FAIL" },
+                    )
+                    .unwrap();
+                }
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
@@ -1231,7 +1241,7 @@ async fn soak(
         return;
     };
     if writeln!(
-        log, "seconds,page,service_generation,online,coverage,query_error,visible_rows,render_us,queue_drops"
+        log, "seconds,page,service_generation,online,coverage,query_error,visible_rows,render_us,queue_drops,lost,unsaved,pending,commit_lag_s,written"
     ).is_err() {
         return;
     }
@@ -1279,8 +1289,9 @@ async fn soak(
                 Page::Events => s.alerts.feed.items.len(),
                 _ => s.view.matches,
             };
+            let service = &s.monitor.status;
             format!(
-                "{:?},{},{},{},{},{},{},{}",
+                "{:?},{},{},{},{},{},{},{},{},{},{},{},{}",
                 s.page,
                 s.monitor.status.generation,
                 u8::from(s.monitor.ok()),
@@ -1288,7 +1299,15 @@ async fn soak(
                 u8::from(!s.error.is_empty()),
                 count,
                 elapsed,
-                s.monitor.status.dropped
+                service.dropped,
+                service.lost,
+                service.unsaved.map(|x| x.to_string()).unwrap_or_default(),
+                service.pending.map(|x| x.to_string()).unwrap_or_default(),
+                service
+                    .committed_at
+                    .map(|t| (service.at - t).to_string())
+                    .unwrap_or_default(),
+                service.stored_rows
             )
         });
         let Ok(data) = data else { break };

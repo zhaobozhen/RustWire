@@ -17,7 +17,10 @@ static BUS: OnceLock<Weak<Simulation>> = OnceLock::new();
 
 pub fn start() -> Result<Option<Arc<Simulation>>> {
     if env::var_os("RUSTWIRE_QA_DIR").is_some()
-        && env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-fixture")
+        && matches!(
+            env::var("RUSTWIRE_QA_VIEW").as_deref(),
+            Ok("service-fixture" | "service-soak")
+        )
     {
         let sim = Arc::new(Simulation::start()?);
         ensure!(BUS.set(Arc::downgrade(&sim)).is_ok(), "测试后端已初始化");
@@ -97,7 +100,7 @@ async fn wait(
     false
 }
 
-fn fixture_connections() -> rustwire_collector::connections::Snapshot {
+pub fn fixture_connections() -> rustwire_collector::connections::Snapshot {
     use rustwire_collector::connections::{Connection, Snapshot, SocketKey};
     let mut table = Snapshot::default();
     for birth in [133900000000000001, 133900000000000002] {

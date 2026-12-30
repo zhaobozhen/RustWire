@@ -162,7 +162,7 @@ fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
             at: rustwire_core::now(),
             interfaces: if cfg!(feature = "ui-qa")
                 && std::env::var_os("RUSTWIRE_QA_DIR").is_some()
-                && std::env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-fixture")
+                && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|s| s.starts_with("live"))
             {
                 Vec::new()
             } else {
@@ -185,8 +185,9 @@ impl Desktop {
     pub fn watch(&mut self, w: &Window, cx: &mut Context<Self>) {
         let qa = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
         if qa
-            && !std::env::var("RUSTWIRE_QA_VIEW")
-                .is_ok_and(|v| v.starts_with("live") || v == "service-fixture")
+            && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|v| {
+                v.starts_with("live") || matches!(v.as_str(), "service-fixture" | "service-soak")
+            })
         {
             return;
         }
