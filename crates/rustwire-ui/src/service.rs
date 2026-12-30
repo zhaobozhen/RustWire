@@ -202,7 +202,11 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
-            if !current && action == Action::Rollback {
+            if (!current && action == Action::Rollback)
+                || (action == Action::Remove
+                    && !current
+                    && (!self.monitor.started || self.monitor.fault == "服务未安装"))
+            {
                 continue;
             }
             buttons = buttons.child(

@@ -93,9 +93,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     .clamp(10, 259200);
                 soak(cx, &entity, &folder, duration).await;
                 if scene == "service-soak" {
-                    let ok = cx
-                        .background_spawn(async { crate::qa_service::shutdown().is_ok() })
-                        .await;
+                    let ok = close_fixture(cx, &entity).await;
                     std::fs::write(
                         folder.join("shutdown.log"),
                         if ok { "PASS" } else { "FAIL" },
@@ -238,7 +236,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.connections.replace(data, true);
                             s.page = Page::Connections;
                         }
-                        "dashboard" | "nics" => {
+                        "dashboard" | "nics" | "diagnostics" | "legacy-info" => {
                             let m = &mut s.monitor;
                             m.available = true;
                             m.follow = true;
@@ -282,6 +280,24 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             }
                             if scene == "nics" {
                                 s.page = Page::Adapters
+                            } else if matches!(scene.as_str(), "diagnostics" | "legacy-info") {
+                                let info = &mut s.monitor.status;
+                                info.version = if scene == "legacy-info" {
+                                    "0.2.0"
+                                } else {
+                                    env!("CARGO_PKG_VERSION")
+                                }
+                                .into();
+                                info.process_events = true;
+                                info.generation = 2357;
+                                if scene == "diagnostics" {
+                                    info.dns_available = true;
+                                    info.pending = Some(0);
+                                    info.unsaved = Some(0);
+                                    info.committed_at = Some(info.at - 1);
+                                }
+                                s.page = Page::Settings;
+                                s.monitor.diagnostics = true;
                             }
                         }
                         "details" => {
@@ -344,6 +360,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     w.draw(cx).clear(cx)
                 })
                 .unwrap();
+            }
+            if scene == "service-late" {
+                let report = crate::qa_service::late(cx, &entity).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             if scene == "service-fixture" {
                 let report = crate::qa_service::workflow(cx, &entity).await;
@@ -421,11 +441,9 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     std::fs::write(folder.join("error.log"), format!("{e:#}")).unwrap();
                 }
             }
-            if scene == "service-fixture" {
+            if matches!(scene.as_str(), "service-fixture" | "service-late") {
                 use std::io::Write;
-                let ok = cx
-                    .background_spawn(async { crate::qa_service::shutdown().is_ok() })
-                    .await;
+                let ok = close_fixture(cx, &entity).await;
                 let mut log = std::fs::OpenOptions::new()
                     .append(true)
                     .open(folder.join("tests.log"))
@@ -440,6 +458,19 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             let _ = cx.update(|w, _| w.remove_window());
         })
         .detach();
+}
+
+async fn close_fixture(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> bool {
+    // End polling before the test endpoint goes away. Otherwise its final
+    // wake-up can schedule a query against the intentionally closed pipe.
+    let _ = cx.update(|_, cx| {
+        entity.update(cx, |s, _| {
+            s.monitor.subscription = None;
+        })
+    });
+    settle(cx, entity).await;
+    cx.background_spawn(async { crate::qa_service::shutdown().is_ok() })
+        .await
 }
 
 async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
@@ -464,7 +495,13 @@ async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
     }
 }
 
-fn left(window: &mut Window, cx: &mut App, at: Point<Pixels>, to: Point<Pixels>, count: usize) {
+pub(crate) fn left(
+    window: &mut Window,
+    cx: &mut App,
+    at: Point<Pixels>,
+    to: Point<Pixels>,
+    count: usize,
+) {
     window.simulate_mouse_move(at, cx);
     window.dispatch_event(
         PlatformInput::MouseDown(MouseDownEvent {

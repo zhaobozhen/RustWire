@@ -4,6 +4,7 @@ mod calendar;
 mod chart;
 mod connection_history;
 mod connections;
+mod diagnostics;
 mod format;
 mod hover;
 mod legacy;

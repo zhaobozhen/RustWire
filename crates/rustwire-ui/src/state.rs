@@ -550,6 +550,24 @@ impl Desktop {
         .detach();
     }
     pub fn request(&mut self, cx: &mut Context<Self>, debounce: bool) {
+        self.monitor.delayed = false;
+        self.schedule_query(cx, debounce, None);
+    }
+
+    /// Only timer-driven refreshes can keep a previous result. A user
+    /// changing source, selection or scope must never see another result
+    /// under the new label.
+    pub(crate) fn advance_live(&mut self, next: (i64, i64), cx: &mut Context<Self>) {
+        let prior = (self.filter.start, self.filter.end);
+        (self.filter.start, self.filter.end) = next;
+        self.schedule_query(cx, false, Some(prior));
+    }
+    fn schedule_query(
+        &mut self,
+        cx: &mut Context<Self>,
+        debounce: bool,
+        prior: Option<(i64, i64)>,
+    ) {
         let Some(batch) = &self.current else { return };
         let path = batch.origin.clone();
         self.query_stop.store(true, Ordering::Relaxed);
@@ -587,6 +605,7 @@ impl Desktop {
                 s.busy = false;
                 match result {
                     Ok(mut view) => {
+                        s.monitor.delayed = false;
                         for (_, old) in s.icons.drain() {
                             cx.drop_image(old, None)
                         }
@@ -606,6 +625,15 @@ impl Desktop {
                         }
                     }
                     Err(e) => {
+                        if let Some(previous) = prior
+                            && s.is_native()
+                            && s.view.range.1 > s.view.range.0
+                        {
+                            (s.filter.start, s.filter.end) = previous;
+                            s.monitor.delayed = true;
+                            cx.notify();
+                            return;
+                        }
                         #[cfg(feature = "ui-qa")]
                         if std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
                             let os = e

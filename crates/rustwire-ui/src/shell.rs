@@ -115,7 +115,10 @@ impl Desktop {
             })
             .child(fill_space())
             .when(reading && self.is_native(), |bar| {
-                let live = self.monitor.follow && self.pinned.is_none() && self.monitor.ok();
+                let live = self.monitor.follow
+                    && self.pinned.is_none()
+                    && self.monitor.ok()
+                    && !self.monitor.delayed;
                 bar.child(
                     p.button("follow", live)
                         .child(sq(if live { p.teal } else { p.warning }))
@@ -123,6 +126,8 @@ impl Desktop {
                             "实时"
                         } else if !self.monitor.ok() {
                             "断开"
+                        } else if self.monitor.delayed {
+                            "重试"
                         } else {
                             "回到最新"
                         })
@@ -215,6 +220,7 @@ impl Desktop {
         let reading = self.hover_sample();
         let live = self.is_native()
             && self.monitor.ok()
+            && !self.monitor.delayed
             && self.monitor.follow
             && self.pinned.is_none()
             && self.scope.is_none()
@@ -302,7 +308,7 @@ impl Desktop {
             })
     }
 
-    fn status(&self, p: Skin, width: f32) -> Div {
+    fn status(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let mut line = row()
             .h(px(30.))
             .px(px(6.))
@@ -318,9 +324,21 @@ impl Desktop {
             line = line.child("正在处理备份…")
         } else if self.is_native() || matches!(self.page, Page::Adapters | Page::Connections) {
             let m = &self.monitor;
-            line = line
-                .child(sq(if m.ok() { p.teal } else { p.warning }))
-                .child(m.state());
+            line = line.child(
+                row()
+                    .id("health-indicator")
+                    .gap(px(7.))
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .hover(move |s| s.bg(p.hover))
+                    .child(sq(if m.ok() { p.teal } else { p.warning }))
+                    .child(m.state())
+                    .tooltip(|w, cx| Tooltip::new("查看本机监控诊断").build(w, cx))
+                    .on_click(cx.listener(|s, _, w, cx| s.show_health(w, cx))),
+            );
+            if m.delayed && self.is_native() {
+                line = line.child(label("刷新受阻 · 保留上次结果", p.warning));
+            }
             if m.available {
                 if width > 840. {
                     line = line.child(p.sep()).child(format!(
@@ -617,6 +635,6 @@ impl Render for Desktop {
                     .when(side, |s| s.child(self.sidebar(p, rail, cx)))
                     .child(main),
             )
-            .child(self.status(p, width).px(px(16.)))
+            .child(self.status(p, width, cx).px(px(16.)))
     }
 }

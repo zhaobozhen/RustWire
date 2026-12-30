@@ -111,6 +111,10 @@ pub struct Monitor {
     pub follow: bool,
     pub available: bool,
     pub started: bool,
+    pub offered: bool,
+    pub diagnostics: bool,
+    pub delayed: bool,
+    pub subscription: Option<Task<()>>,
     pub chosen: Option<u64>,
     pub samples: VecDeque<Status>,
     pub fault: String,
@@ -195,7 +199,11 @@ impl Desktop {
         let qa = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
         if qa
             && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|v| {
-                v.starts_with("live") || matches!(v.as_str(), "service-fixture" | "service-soak")
+                v.starts_with("live")
+                    || matches!(
+                        v.as_str(),
+                        "service-fixture" | "service-soak" | "service-late"
+                    )
             })
         {
             return;
@@ -203,7 +211,7 @@ impl Desktop {
         if !qa {
             self.monitor.tray = crate::tray::Tray::attach(w)
         }
-        cx.spawn_in(w, async move |this, cx| {
+        self.monitor.subscription = Some(cx.spawn_in(w, async move |this, cx| {
             let mut local = AdapterMonitor::default();
             let mut after = 0;
             loop {
@@ -225,8 +233,7 @@ impl Desktop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                 }
             }
-        })
-        .detach();
+        }));
     }
     fn refresh_monitor(
         &mut self,
@@ -276,12 +283,34 @@ impl Desktop {
         }
         self.on_live_alerts(cx);
         self.update_job(w, cx);
-        if !self.monitor.started {
-            self.monitor.started = true;
-            if self.monitor.ok()
-                && self.monitor.status.bounds.is_some()
-                && !self.transfer.working()
+        let first_status = !self.monitor.started;
+        self.monitor.started = true;
+        if !self.monitor.offered
+            && self.monitor.ok()
+            && self.monitor.status.bounds.is_some()
+            && !self.service.pending
+        {
+            self.monitor.offered = true;
+            // The first reply may precede the service's first disk commit,
+            // or the user may install the service from the empty window.
+            // A late connection must not steal an active archive or dialog.
+            let empty = self.current.is_none() && self.page == Page::Settings;
+            let initial = first_status
+                && self.page == Page::History
+                && self.preset == 300
+                && !self.is_native()
                 && !self.prefs.archive
+                && self.pinned.is_none()
+                && self.scope.is_none()
+                && self.selected.is_none()
+                && !self.custom
+                && self.filter.search.is_empty()
+                && self.filter.port.is_none()
+                && self.filter.protocol.is_none();
+            if (empty || initial)
+                && matches!(self.transfer, crate::state::Transfer::Idle)
+                && self.service.confirm.is_none()
+                && !self.monitor.diagnostics
             {
                 self.live(w, cx);
                 return;
@@ -324,9 +353,7 @@ impl Desktop {
                     cx.notify();
                     return;
                 };
-                self.filter.start = start;
-                self.filter.end = end;
-                self.request(cx, false);
+                self.advance_live((start, end), cx);
                 self.refresh_overview(false, cx);
             }
             cx.notify();
@@ -397,7 +424,25 @@ impl Desktop {
             .child(icon(I::Activity, 17.).text_color(p.accent))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("本机监控"))
             .child(sq(if monitor.ok() { p.teal } else { p.warning }))
-            .child(monitor.state())
+            .child(div().min_w_0().truncate().child(monitor.state()))
+            .child(
+                p.button("health-toggle", monitor.diagnostics)
+                    .h(px(25.))
+                    .text_size(px(12.))
+                    .child("诊断")
+                    .child(icon(
+                        if monitor.diagnostics {
+                            I::ChevronUp
+                        } else {
+                            I::ChevronDown
+                        },
+                        12.,
+                    ))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.monitor.diagnostics = !s.monitor.diagnostics;
+                        cx.notify();
+                    })),
+            )
             .child(fill_space());
         if monitor.available {
             if width > 755. {
@@ -443,7 +488,11 @@ impl Desktop {
                 "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。",
             ))
         }
-        body.child(p.line()).child(self.service_actions(p, cx))
+        body.when(monitor.diagnostics, |v| {
+            v.child(self.diagnostic_panel(p, cx))
+        })
+        .child(p.line())
+        .child(self.service_actions(p, cx))
     }
     pub fn adapters(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let status = &self.monitor.status;

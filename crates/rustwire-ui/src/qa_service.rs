@@ -19,10 +19,13 @@ pub fn start() -> Result<Option<Arc<Simulation>>> {
     if env::var_os("RUSTWIRE_QA_DIR").is_some()
         && matches!(
             env::var("RUSTWIRE_QA_VIEW").as_deref(),
-            Ok("service-fixture" | "service-soak")
+            Ok("service-fixture" | "service-soak" | "service-late")
         )
     {
         let sim = Arc::new(Simulation::start()?);
+        if env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-late") {
+            sim.disconnect();
+        }
         ensure!(BUS.set(Arc::downgrade(&sim)).is_ok(), "测试后端已初始化");
         Ok(Some(sim))
     } else {
@@ -98,6 +101,55 @@ async fn wait(
         }
     }
     false
+}
+
+pub fn late_status(s: &Desktop) -> bool {
+    s.monitor.started && !s.monitor.available && !s.loading
+}
+
+pub async fn late(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {
+    let mut out = String::new();
+    if !wait(cx, entity, late_status).await {
+        return "FAIL initial unavailable state".into();
+    }
+    let Some(sim) = BUS.get().and_then(Weak::upgrade) else {
+        return "FAIL no simulation".into();
+    };
+    let archive = cx
+        .update(|_, cx| entity.read(cx).current.is_some())
+        .unwrap();
+    if archive {
+        change(cx, entity, |s, w, cx| s.change_page(Page::Hosts, w, cx));
+    }
+    writeln!(out, "PASS start while backend unavailable").unwrap();
+    if !cx
+        .background_spawn(async move { sim.reconnect().is_ok() })
+        .await
+    {
+        return "FAIL simulated backend restart".into();
+    }
+    let ok = wait(cx, entity, |s| {
+        s.monitor.ok()
+            && !s.busy
+            && if archive {
+                !s.is_native() && s.page == Page::Hosts && s.view.covered > 0
+            } else {
+                s.is_native() && s.monitor.follow && s.view.covered == 300
+            }
+    })
+    .await;
+    writeln!(
+        out,
+        "{} {}",
+        if ok { "PASS" } else { "FAIL" },
+        if archive {
+            "leave active archive alone"
+        } else {
+            "open live view when first data becomes available"
+        }
+    )
+    .unwrap();
+    out
 }
 
 pub fn fixture_connections() -> rustwire_collector::connections::Snapshot {
@@ -320,6 +372,15 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
     let other = bus.clone();
     cx.background_spawn(async move { other.disconnect() }).await;
     expect!("broken subscription shown", |s| !s.monitor.available);
+    change(cx, entity, |s, _, cx| s.advance_live((a + 1, z + 1), cx));
+    expect!(
+        "interrupted refresh retains confirmed range and bytes",
+        |s| !s.busy
+            && s.monitor.delayed
+            && s.view.range == (a, z)
+            && (s.view.rx, s.view.tx) == bytes
+            && (s.filter.start, s.filter.end) == (a, z)
+    );
     expect!(
         "lost session invalidates confirmation and stale vault",
         |s| s.management.confirm.is_none() && s.management.backups.is_empty()
@@ -334,6 +395,10 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
         && s.management.backups.len() == 2
         && s.monitor.status.detailed_overview
         && s.monitor.status.generation > 320);
+    change(cx, entity, |s, _, cx| s.advance_live((a + 1, z + 1), cx));
+    expect!("retry replaces stale view and clears warning", |s| !s.busy
+        && !s.monitor.delayed
+        && s.view.range == (a + 1, z + 1));
     change(cx, entity, |s, w, cx| s.switch_source(w, cx));
     expect!("offline source independent", |s| !s.busy
         && !s.is_native()
@@ -372,6 +437,15 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
         && s.filter.port.is_none()
         && s.filter.protocol.is_none()
         && s.view.matches == 2);
+    cx.update(|w, cx| {
+        let pt = gpui::point(gpui::px(118.), w.viewport_size().height - gpui::px(15.));
+        crate::qa::left(w, cx, pt, pt, 1);
+    })
+    .unwrap();
+    expect!("status opens service diagnostics", |s| s.page
+        == Page::Settings
+        && s.monitor.diagnostics
+        && s.monitor.status.committed_at.is_some());
     report
 }
 
