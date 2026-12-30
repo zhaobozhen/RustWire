@@ -10,12 +10,13 @@ pub struct Settings {
     pub theme: usize,
     pub side: bool,
     pub library_key: String,
+    pub archive: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Batch {
     pub key: String,
-    pub path: PathBuf,
+    pub origin: crate::monitor::Origin,
     pub bounds: (i64, i64),
     pub size: u64,
     pub withdrawn: bool,
@@ -63,6 +64,7 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                         settings.theme = v.parse::<usize>().unwrap_or(0).min(2)
                     }
                     Some(("side", "1")) => settings.side = true,
+                    Some(("archive", "1")) => settings.archive = true,
                     Some(("source", v)) if valid_key(v) => settings.library_key = v.into(),
                     _ => (),
                 }
@@ -91,7 +93,7 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                 Ok((actual, bounds)) if actual == key => batches.push(Batch {
                     key: key.to_owned(),
                     size: file.metadata()?.len(),
-                    path,
+                    origin: crate::monitor::Origin::Archive(path),
                     bounds,
                     withdrawn,
                 }),
@@ -115,9 +117,10 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     let path = root.join("rustwire.ini");
     ensure!(!path.is_symlink(), "设置文件不可为链接");
     let text = format!(
-        "appearance={}\nside={}\nsource={}\n",
+        "appearance={}\nside={}\narchive={}\nsource={}\n",
         prefs.theme,
         usize::from(prefs.side),
+        usize::from(prefs.archive),
         prefs.library_key
     );
     use std::io::Write;
@@ -130,21 +133,24 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
 
 /// Withdraw without removing any records. Only a file owned by this library is eligible.
 pub fn toggle(batch: &Batch) -> Result<()> {
-    let new = batch.path.with_extension(if batch.withdrawn {
+    let crate::monitor::Origin::Archive(path) = &batch.origin else {
+        anyhow::bail!("不能撤销服务数据")
+    };
+    let new = path.with_extension(if batch.withdrawn {
         "sqlite"
     } else {
         "withdrawn"
     });
     ensure!(
-        batch.path.is_file() && !batch.path.is_symlink() && valid_key(&batch.key),
+        path.is_file() && !path.is_symlink() && valid_key(&batch.key),
         "批次已不可用"
     );
     ensure!(!new.try_exists()?, "已有同名批次");
     ensure!(
-        query::identity(&batch.path)? == (batch.key.clone(), batch.bounds),
+        query::identity(path)? == (batch.key.clone(), batch.bounds),
         "批次已发生变化，请先重新载入"
     );
-    fs::rename(&batch.path, new).context("无法切换批次，请先关闭其他占用该历史库的程序")?;
+    fs::rename(path, new).context("无法切换批次，请先关闭其他占用该历史库的程序")?;
     Ok(())
 }
 
@@ -159,6 +165,7 @@ mod tests {
             theme: 2,
             side: true,
             library_key: "b".repeat(64),
+            archive: true,
         };
         save(&root, &s).unwrap();
         let path = root.join("not-a-rustwire-file.sqlite");

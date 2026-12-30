@@ -4373,7 +4373,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rustwire-collector"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "rustwire-core",
@@ -4382,7 +4382,7 @@ dependencies = [
 
 [[package]]
 name = "rustwire-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -4390,7 +4390,7 @@ dependencies = [
 
 [[package]]
 name = "rustwire-glasswire"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "csv",
@@ -4402,7 +4402,7 @@ dependencies = [
 
 [[package]]
 name = "rustwire-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "rustwire-core",
@@ -4413,7 +4413,7 @@ dependencies = [
 
 [[package]]
 name = "rustwire-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "rustwire-collector",
@@ -4426,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "rustwire-storage"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4437,7 +4437,7 @@ dependencies = [
 
 [[package]]
 name = "rustwire-ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4447,8 +4447,13 @@ dependencies = [
  "gpui-kit-assets",
  "gpui_platform_windows",
  "image",
+ "raw-window-handle",
+ "rustwire-collector",
+ "rustwire-core",
  "rustwire-glasswire",
+ "rustwire-ipc",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

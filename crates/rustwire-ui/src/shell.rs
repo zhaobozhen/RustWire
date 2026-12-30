@@ -7,10 +7,11 @@ use crate::{
 use gpui_component::{ActiveTheme, Sizable, input::Input, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
 
-const TABS: [(Page, &str, I); 4] = [
+const TABS: [(Page, &str, I); 5] = [
     (Page::History, "历史", I::ChartSpline),
     (Page::Apps, "应用", I::AppWindow),
     (Page::Hosts, "主机", I::Globe),
+    (Page::Adapters, "网卡", I::Network),
     (Page::Settings, "设置", I::Settings),
 ];
 
@@ -34,26 +35,29 @@ impl Desktop {
                             .child("RustWire"),
                     ),
             )
-            .when(self.page != Page::Settings, |bar| {
-                bar.child(
-                    div().w(px(search_width)).child(
-                        Input::new(&self.search)
-                            .small()
-                            .h(px(31.))
-                            .cleanable(true)
-                            .prefix(icon(I::Search, 15.).text_color(p.muted))
-                            .when(width > 950., |i| {
-                                i.suffix(
-                                    label("Ctrl+F", p.muted)
-                                        .px(px(4.))
-                                        .rounded(px(3.))
-                                        .border_1()
-                                        .border_color(p.stroke),
-                                )
-                            }),
-                    ),
-                )
-            })
+            .when(
+                !matches!(self.page, Page::Settings | Page::Adapters),
+                |bar| {
+                    bar.child(
+                        div().w(px(search_width)).child(
+                            Input::new(&self.search)
+                                .small()
+                                .h(px(31.))
+                                .cleanable(true)
+                                .prefix(icon(I::Search, 15.).text_color(p.muted))
+                                .when(width > 950., |i| {
+                                    i.suffix(
+                                        label("Ctrl+F", p.muted)
+                                            .px(px(4.))
+                                            .rounded(px(3.))
+                                            .border_1()
+                                            .border_color(p.stroke),
+                                    )
+                                }),
+                        ),
+                    )
+                },
+            )
             .child(fill_space())
     }
 
@@ -65,7 +69,13 @@ impl Desktop {
         };
         for (id, (page, name, ico)) in TABS.into_iter().enumerate() {
             let active = self.page == page;
-            let disabled = self.current.is_none() && page != Page::Settings;
+            let disabled =
+                self.current.is_none() && !matches!(page, Page::Settings | Page::Adapters);
+            let name = if page == Page::History && self.is_native() {
+                "流量"
+            } else {
+                name
+            };
             let button = col()
                 .id(("nav", id))
                 .relative()
@@ -114,7 +124,8 @@ impl Desktop {
     }
 
     fn toolbar(&self, p: Skin, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
-        let reading = self.page != Page::Settings && self.current.is_some();
+        let reading =
+            !matches!(self.page, Page::Settings | Page::Adapters) && self.current.is_some();
         row()
             .h(px(40.))
             .flex_shrink_0()
@@ -138,13 +149,42 @@ impl Desktop {
                 )
             })
             .child(fill_space())
-            .when(reading && width > 830., |bar| {
+            .when(reading && self.is_native(), |bar| {
+                let live = self.monitor.follow && self.pinned.is_none() && self.monitor.ok();
                 bar.child(
-                    row()
-                        .gap(px(6.))
-                        .mr(px(6.))
-                        .child(sq(p.accent))
-                        .child(label("离线历史", p.muted)),
+                    p.button("follow", live)
+                        .child(sq(if live { p.teal } else { p.warning }))
+                        .child(if live {
+                            "实时"
+                        } else if !self.monitor.ok() {
+                            "断开"
+                        } else {
+                            "回到最新"
+                        })
+                        .tooltip(|w, cx| {
+                            Tooltip::new("暂停跟随 / 回到最新，后台采集不受影响").build(w, cx)
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if live {
+                                s.monitor.follow = false;
+                                cx.notify()
+                            } else {
+                                s.preset(300, cx)
+                            }
+                        })),
+                )
+            })
+            .when(reading && width > 770., |bar| {
+                bar.child(
+                    p.button("source", false)
+                        .child(icon(I::Database, 15.))
+                        .child(if self.is_native() {
+                            "本机"
+                        } else {
+                            "GlassWire"
+                        })
+                        .tooltip(|w, cx| Tooltip::new("切换本机监控和导入历史").build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
                 )
             })
             .when(reading, |bar| {
@@ -157,6 +197,16 @@ impl Desktop {
                 bar.child(
                     p.glyph("navigation", I::PanelLeft, "切换导航位置   Ctrl+B", side)
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_side(cx))),
+                )
+            })
+            .when(self.monitor.tray.is_some() && width > 800., |s| {
+                s.child(
+                    p.glyph("tray", I::ArrowDownToLine, "收起到系统托盘", false)
+                        .on_click(cx.listener(|s, _, _, _| {
+                            if let Some(tray) = &s.monitor.tray {
+                                tray.hide()
+                            }
+                        })),
                 )
             })
             .child(
@@ -190,6 +240,13 @@ impl Desktop {
     fn metrics(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.view;
         let mut strip = row().h(px(40.)).gap(px(4.)).flex_shrink_0();
+        let live = self.is_native()
+            && self.monitor.ok()
+            && self.monitor.follow
+            && self.pinned.is_none()
+            && self.scope.is_none()
+            && self.filter.protocol.is_none()
+            && self.filter.port.is_none();
         for (idx, (title, ink, amount, active)) in [
             ("下载", p.blue, v.rx, self.show_down),
             ("上传", p.teal, v.tx, self.show_up),
@@ -211,7 +268,12 @@ impl Desktop {
                             .min_w(px(68.))
                             .text_right()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(size_label(amount)),
+                            .child(if live {
+                                let b = self.monitor.status.totals;
+                                rate(if idx == 0 { b.rx as f64 } else { b.tx as f64 })
+                            } else {
+                                size_label(amount)
+                            }),
                     )
                     .tooltip(move |w, cx| {
                         Tooltip::new(format!("{} 字节 · 点击切换曲线", count(amount))).build(w, cx)
@@ -234,11 +296,15 @@ impl Desktop {
         }
         strip
             .child(
-                row().gap(px(9.)).px(px(10.)).child("合计").child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(amount(v.rx as f64 + v.tx as f64)),
-                ),
+                row()
+                    .gap(px(9.))
+                    .px(px(10.))
+                    .child(if live { "区间合计" } else { "合计" })
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(amount(v.rx as f64 + v.tx as f64)),
+                    ),
             )
             .child(fill_space())
             .when(width > 990., |s| {
@@ -270,12 +336,41 @@ impl Desktop {
             .gap(px(10.))
             .text_size(px(12.))
             .text_color(p.muted)
-            .child("v0.1.0")
+            .child(concat!("v", env!("CARGO_PKG_VERSION")))
             .child(p.sep());
         if self.loading {
             line = line.child("正在读取历史库…")
         } else if self.transfer.working() {
             line = line.child("正在处理备份…")
+        } else if self.is_native() || self.page == Page::Adapters {
+            let m = &self.monitor;
+            line = line
+                .child(sq(if m.ok() { p.teal } else { p.warning }))
+                .child(m.state());
+            if m.available {
+                if width > 840. {
+                    line = line.child(p.sep()).child(format!(
+                        "运行 {}",
+                        duration((m.status.at - m.status.service_started).max(0))
+                    ))
+                }
+                if width > 940. {
+                    line = line.child(format!("写入 {}", count(m.status.stored_rows as i64)))
+                }
+                if !self.view.gaps.is_empty() || m.status.lost > 0 || m.status.dropped > 0 {
+                    line = line.child(label(
+                        format!(
+                            "缺测 {} 段 · 丢失 {}",
+                            self.view.gaps.len(),
+                            m.status.lost + m.status.dropped
+                        ),
+                        p.warning,
+                    ));
+                }
+                if self.legacy_endpoint() && self.filter.hosts {
+                    line = line.child(label("旧服务：TCP 接收端点未核实", p.warning))
+                }
+            }
         } else if self.busy {
             line = line.child("正在查询…")
         } else if let Some(b) = &self.current {
@@ -404,6 +499,8 @@ impl Render for Desktop {
             .child(self.toolbar(p, width, side, cx));
         if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
+        } else if self.page == Page::Adapters {
+            main = main.child(self.adapters(p, work, cx));
         } else if self.custom && self.current.is_some() {
             main = main.child(self.calendar_page(p, work, height, cx));
         } else if self.current.is_some() {

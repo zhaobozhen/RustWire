@@ -632,7 +632,7 @@ impl Desktop {
             });
         let content=col().w_full().max_w(px(920.)).px(px(8.)).py(px(15.))
             .gap(px(14.)).flex_shrink_0().child(heading)
-            .child(source).child(list).child(display)
+            .child(source).child(self.service_line(p,width,cx)).child(list).child(display)
             .child(div().text_size(px(12.)).text_color(p.muted)
                 .child("Ctrl+F 搜索 · Ctrl+O 导入 · Ctrl+I 详情 · Ctrl+B 导航 · Ctrl+L 聚焦图表 · Esc 返回"));
         div()

@@ -122,6 +122,21 @@ impl Reader {
         Ok((bounds, (a, z)))
     }
 
+    // 0.2.0 recorded the local socket for received TCP data. Split old
+    // mixed rows virtually, retaining bytes without asserting a remote peer.
+    fn dataset(&self, start: i64) -> Result<String> {
+        let cut: i64 = self.db.query_row(
+            "SELECT legacy_before FROM capture_meta WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        if cut <= start {
+            return Ok("flow".into());
+        }
+        Ok(format!("(SELECT * FROM flow WHERE t>={cut} OR proto<>6
+            UNION ALL SELECT t,step,app,host,port,proto,0,tx FROM flow WHERE t<{cut} AND proto=6 AND tx>0
+            UNION ALL SELECT t,step,app,X'',-1,proto,rx,0 FROM flow WHERE t<{cut} AND proto=6 AND rx>0)"))
+    }
     pub fn query(&self, f: &Filter) -> Result<View> {
         let (bounds, span) = self.span(f)?;
         let mut view = View {
@@ -142,13 +157,14 @@ impl Reader {
             })?
             .collect::<rusqlite::Result<_>>()?;
         let (cond, args) = conditions(f, span);
+        let data = self.dataset(span.0)?;
         let key = if f.hosts { "host" } else { "app" };
         let mut counts: HashMap<Key, (i64, i64)> = HashMap::new();
         for path in self.parts(a, z)? {
             let db = open(&path)?;
             db.execute_batch("BEGIN")?;
             let mut sql = db.prepare(&format!(
-                "SELECT {key},SUM(rx),SUM(tx) FROM flow WHERE {cond} GROUP BY {key}"
+                "SELECT {key},SUM(rx),SUM(tx) FROM {data} WHERE {cond} GROUP BY {key}"
             ))?;
             let mut rows = sql.query(params_from_iter(&args))?;
             while let Some(row) = rows.next()? {
@@ -163,7 +179,7 @@ impl Reader {
                 ensure!(counts.len() <= 500_000, "对象过多，请缩小时间范围");
             }
             let mut timeline=db.prepare(&format!("SELECT c.t,c.step,c.seconds,coalesce(b.rx,0),coalesce(b.tx,0) FROM coverage c LEFT JOIN
-            (SELECT t,sum(rx) rx,sum(tx) tx FROM flow WHERE {cond} GROUP BY t) b ON b.t=c.t
+            (SELECT t,sum(rx) rx,sum(tx) tx FROM {data} WHERE {cond} GROUP BY t) b ON b.t=c.t
             WHERE c.t>=?1 AND c.t<?2 ORDER BY c.t"))?;
             let mut rows = timeline.query(params_from_iter(&args))?;
             while let Some(r) = rows.next()? {
@@ -211,6 +227,10 @@ impl Reader {
                     (row.name, row.detail) =
                         apps.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 }
+                Key::Host(raw) if raw.is_empty() => {
+                    row.name = "未归因的 TCP 接收".into();
+                    row.detail = "0.2.0 旧记录，不推断远端".into();
+                }
                 Key::Host(raw) => {
                     row.name = blob_ip(&raw).context("无效地址")?.to_string();
                     row.host = Some(raw);
@@ -247,6 +267,7 @@ impl Reader {
         selected.app = app.or(f.app);
         selected.host = host.or_else(|| f.host.clone());
         let (cond, args) = conditions(&selected, span);
+        let data = self.dataset(span.0)?;
         let col = if app.is_some() { "host" } else { "app" };
         let mut endpoints = BTreeMap::new();
         let mut peers = HashSet::new();
@@ -254,7 +275,7 @@ impl Reader {
         let mut end = 0;
         for path in self.parts(span.0, span.1)? {
             let db = open(&path)?;
-            let mut stmt=db.prepare(&format!("SELECT {col},port,proto,min(t),max(t+step),sum(rx),sum(tx) FROM flow WHERE {cond} GROUP BY {col},port,proto"))?;
+            let mut stmt=db.prepare(&format!("SELECT {col},port,proto,min(t),max(t+step),sum(rx),sum(tx) FROM {data} WHERE {cond} GROUP BY {col},port,proto"))?;
             let mut rows = stmt.query(params_from_iter(&args))?;
             while let Some(r) = rows.next()? {
                 let k = if app.is_some() {
@@ -262,7 +283,9 @@ impl Reader {
                 } else {
                     Key::App(r.get(0)?)
                 };
-                peers.insert(k);
+                if !matches!(&k, Key::Host(h) if h.is_empty()) {
+                    peers.insert(k);
+                }
                 let port: i64 = r.get(1)?;
                 let proto: i64 = r.get(2)?;
                 let pair = endpoints.entry((port, proto)).or_insert((0, 0));
@@ -276,7 +299,7 @@ impl Reader {
         let mut endpoints = endpoints
             .into_iter()
             .map(|((port, proto), (rx, tx))| Port {
-                number: Some(port),
+                number: (port >= 0).then_some(port),
                 protocol: Some(proto),
                 rx,
                 tx,

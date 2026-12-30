@@ -21,6 +21,13 @@ chrono.workspace = true
 anyhow = "1"
 tempfile.workspace = true
 rustwire-glasswire.workspace = true
+rustwire-core.workspace = true
+rustwire-collector.workspace = true
+rustwire-ipc.workspace = true
+raw-window-handle = "0.6.2"
+windows-sys = { workspace=true,features=[
+ "Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_LibraryLoader","Win32_Graphics_Gdi"
+]}
 
 [build-dependencies]
 embed-resource = "3.0.12"

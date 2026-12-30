@@ -62,6 +62,11 @@ fn decode(id: u16, buf: &[u8]) -> Option<(u32, Endpoints, Bytes)> {
     let (dst, src) = (endpoint(0)?, endpoint(1)?);
     let (local, remote, bytes) = if send {
         (src, dst, Bytes { rx: 0, tx: size })
+    } else if protocol == 6 {
+        // The manifested TCP receive provider reports socket orientation:
+        // daddr/dport remain the peer. UDP receive uses packet orientation.
+        // Verified using different source/destination ports on one local NIC.
+        (src, dst, Bytes { rx: size, tx: 0 })
     } else {
         (dst, src, Bytes { rx: size, tx: 0 })
     };
@@ -356,7 +361,7 @@ mod tests {
                     .parse()
                     .unwrap();
                 let mut buf = vec![0xef, 0x04, 0, 0, 33, 2, 0, 0];
-                let (dst, src, dport, sport) = if rx {
+                let (dst, src, dport, sport) = if rx && protocol == 17 {
                     (a, b, 3333u16, 443u16)
                 } else {
                     (b, a, 443, 3333)

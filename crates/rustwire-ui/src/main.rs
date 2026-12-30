@@ -3,6 +3,7 @@ mod calendar;
 mod chart;
 mod format;
 mod library;
+mod monitor;
 #[cfg(feature = "ui-qa")]
 mod qa;
 mod settings;
@@ -10,6 +11,7 @@ mod shell;
 mod skin;
 mod state;
 mod table;
+mod tray;
 
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode, TitleBar};

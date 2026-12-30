@@ -28,6 +28,7 @@ pub enum Page {
     History,
     Apps,
     Hosts,
+    Adapters,
     Settings,
 }
 
@@ -72,6 +73,7 @@ pub enum NavigatorDrag {
 
 pub struct Desktop {
     pub page: Page,
+    pub monitor: crate::monitor::Monitor,
     pub focus: FocusHandle,
     pub search: Entity<InputState>,
     pub from: Entity<InputState>,
@@ -165,6 +167,7 @@ impl Desktop {
 
         let mut s = Self {
             page: Page::History,
+            monitor: Default::default(),
             focus,
             search,
             from,
@@ -218,6 +221,7 @@ impl Desktop {
         };
         s.filter.width = s.plot_width(window);
         s.load_library(root, None, window, cx);
+        s.watch(window, cx);
         s
     }
     fn plot_width(&self, window: &Window) -> usize {
@@ -330,7 +334,15 @@ impl Desktop {
     }
 
     pub fn activate(&mut self, b: Batch, w: &mut Window, cx: &mut Context<Self>) {
-        self.prefs.library_key = b.key.clone();
+        if matches!(b.origin, crate::monitor::Origin::Archive(_)) {
+            self.prefs.library_key = b.key.clone();
+            if self.monitor.started {
+                self.prefs.archive = true
+            }
+        } else {
+            self.prefs.archive = false;
+        }
+        self.panel = false;
         self.clear_search(w, cx);
         self.scope = None;
         self.filter = Filter {
@@ -339,13 +351,12 @@ impl Desktop {
         };
         self.overview = Arc::default();
         self.view = Arc::default();
-        let path = b.path.clone();
+        let path = b.origin.clone();
         let source = b.key.clone();
         self.current = Some(b);
         self.calendar = Default::default();
         let task = cx.background_spawn(async move {
-            let overview = query::overview(&path, 1040)?;
-            let intervals = query::coverage(&path, &Cancel::default())?;
+            let (overview, intervals) = path.overview()?;
             Ok::<_, anyhow::Error>((
                 overview,
                 crate::calendar::Calendar::from_intervals(&intervals),
@@ -430,13 +441,16 @@ impl Desktop {
     pub fn select_row(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.detail_stop.store(true, Ordering::Relaxed);
         self.selected = index;
+        if index.is_some() {
+            self.monitor.follow = false;
+        }
         self.panel = index.is_some();
         self.detail = None;
         cx.notify();
         let Some(e) = index.and_then(|i| self.view.rows.get(i)).cloned() else {
             return;
         };
-        let Some(path) = self.current.as_ref().map(|b| b.path.clone()) else {
+        let Some(path) = self.current.as_ref().map(|b| b.origin.clone()) else {
             return;
         };
         let mut f = self.filter.clone();
@@ -444,7 +458,7 @@ impl Desktop {
         self.detail_stop = Cancel::default();
         let token = self.detail_stop.clone();
         let cancel = token.clone();
-        let task = cx.background_spawn(async move { query::detail(&path, &f, &e, &cancel) });
+        let task = cx.background_spawn(async move { path.detail(&f, &e, &cancel) });
         cx.spawn(async move |this, cx| {
             let d = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -458,7 +472,7 @@ impl Desktop {
     }
     pub fn request(&mut self, cx: &mut Context<Self>, debounce: bool) {
         let Some(batch) = &self.current else { return };
-        let path = batch.path.clone();
+        let path = batch.origin.clone();
         self.query_stop.store(true, Ordering::Relaxed);
         let stop = Cancel::default();
         self.query_stop = stop.clone();
@@ -466,7 +480,9 @@ impl Desktop {
         self.detail = None;
         self.sequence += 1;
         let seq = self.sequence;
-        self.hover = None;
+        if !self.monitor.follow {
+            self.hover = None
+        }
         self.drag = None;
         self.selected = None;
         self.busy = true;
@@ -480,7 +496,7 @@ impl Desktop {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            Some(query::query(&path, &f, &stop))
+            Some(path.data(&f, &stop))
         });
         cx.spawn(async move |this, cx| {
             let Some(result) = task.await else { return };
@@ -523,7 +539,7 @@ impl Desktop {
         }
     }
     pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
-        if self.current.is_none() && page != Page::Settings {
+        if self.current.is_none() && !matches!(page, Page::Settings | Page::Adapters) {
             return;
         }
         if self.page == Page::Settings && page != Page::Settings && !self.transfer.working() {
@@ -555,6 +571,7 @@ impl Desktop {
     }
     pub fn preset(&mut self, seconds: i64, cx: &mut Context<Self>) {
         if let Some(b) = &self.current {
+            self.monitor.follow = self.is_native() && seconds > 0 && seconds <= 3600;
             self.preset = seconds;
             let (a, z) = b.bounds;
             self.span(
@@ -627,6 +644,7 @@ impl Desktop {
     pub fn span(&mut self, r: (i64, i64), custom: bool, cx: &mut Context<Self>) {
         self.pinned = None;
         if custom {
+            self.monitor.follow = false;
             self.preset = -1
         }
         self.custom = false;

@@ -139,3 +139,29 @@ fn routes_are_not_combined_with_interface_counts() {
     let result = Reader::open(tmp.path()).unwrap().query(&f).unwrap();
     assert_eq!((result.rx, result.tx), (10, 3))
 }
+
+#[test]
+fn old_tcp_peer_is_unknown_instead_of_the_local_interface() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(tmp.path().join("index.sqlite")).unwrap();
+    db.execute_batch("DROP TABLE capture_meta").unwrap();
+    drop(db);
+    let mut upgraded = Store::open(tmp.path()).unwrap();
+    upgraded.record(&tick(T + 2)).unwrap();
+    let v = Reader::open(tmp.path())
+        .unwrap()
+        .query(&Filter {
+            hosts: true,
+            ..filter()
+        })
+        .unwrap();
+    assert_eq!((v.rx, v.tx), (20, 6));
+    assert_eq!(v.rows.len(), 2);
+    let old = v.rows.iter().find(|r| r.host.is_none()).unwrap();
+    assert_eq!((old.rx, old.tx), (10, 0));
+    let known = v.rows.iter().find(|r| r.host.is_some()).unwrap();
+    assert_eq!((known.rx, known.tx), (10, 6));
+}

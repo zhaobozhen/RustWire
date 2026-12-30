@@ -47,6 +47,52 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     s.prefs.theme = theme;
                     s.apply_theme(window, cx);
                     match scene.as_str() {
+                        "dashboard" | "nics" => {
+                            let m = &mut s.monitor;
+                            m.available = true;
+                            m.follow = true;
+                            m.started = true;
+                            let now = rustwire_core::now();
+                            for n in 0..60 {
+                                let mut status = rustwire_core::Status {
+                                    state: rustwire_core::CaptureState::Active,
+                                    service_started: now - 2357,
+                                    at: now - 59 + n,
+                                    version: env!("CARGO_PKG_VERSION").into(),
+                                    stored_rows: 31245,
+                                    totals: rustwire_core::Bytes {
+                                        rx: 15526302,
+                                        tx: 3901253,
+                                    },
+                                    ..Default::default()
+                                };
+                                for (id, name) in ["以太网", "Wi-Fi", "实验隧道", "虚拟交换机"]
+                                    .iter()
+                                    .enumerate()
+                                {
+                                    status.interfaces.push(rustwire_core::Interface {
+                                        name: name.to_string(),
+                                        luid: id as u64 + 1,
+                                        physical: id < 2,
+                                        valid: true,
+                                        bytes: rustwire_core::Bytes {
+                                            rx: (18_000_000. + 8_000_000. * (n as f64 * 0.25).sin())
+                                                as u64
+                                                / (id + 1) as u64,
+                                            tx: 5325670 / (id + 1) as u64,
+                                        },
+                                    });
+                                }
+                                m.samples.push_back(status.clone());
+                                m.status = status;
+                            }
+                            if let Some(b) = s.current.as_mut() {
+                                b.origin = crate::monitor::Origin::Native
+                            }
+                            if scene == "nics" {
+                                s.page = Page::Adapters
+                            }
+                        }
                         "details" => {
                             s.select_row(Some(0), cx);
                         }
@@ -105,6 +151,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 scene.as_str(),
                 "inputs"
                     | "drop"
+                    | "live"
                     | "selection"
                     | "cycle"
                     | "import"
@@ -118,7 +165,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let report = workflow(cx, &entity, &scene).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
-            if matches!(scene.as_str(), "real" | "restore-copy") {
+            if scene.starts_with("live") || matches!(scene.as_str(), "real" | "restore-copy") {
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
@@ -250,6 +297,46 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             })
             .unwrap();
         }};
+    }
+    if scene == "live" {
+        cx.background_executor()
+            .timer(Duration::from_millis(2400))
+            .await;
+        verify!("monitor online", |s| s.is_native()
+            && s.monitor.available
+            && s.monitor.ok()
+            && s.view.covered > 0);
+        let before = cx
+            .update(|_, cx| entity.read(cx).monitor.status.generation)
+            .unwrap();
+        cx.background_executor()
+            .timer(Duration::from_millis(2400))
+            .await;
+        let after = cx
+            .update(|_, cx| entity.read(cx).monitor.status.generation)
+            .unwrap();
+        writeln!(
+            trace,
+            "{} subscribe delta={}",
+            if after > before { "PASS" } else { "FAIL" },
+            after.saturating_sub(before)
+        )
+        .unwrap();
+        cx.update(|w, cx| entity.update(cx, |s, cx| s.change_page(Page::Adapters, w, cx)))
+            .unwrap();
+        verify!("separate adapters", |s| s.page == Page::Adapters
+            && s.monitor.status.interfaces.iter().any(|nic| nic.valid));
+        key!("ctrl-1");
+        verify!("return to live history", |s| s.is_native()
+            && s.page == Page::History);
+        key!("down");
+        settle(cx, entity).await;
+        verify!("selection pauses follow", |s| s.selected.is_some()
+            && !s.monitor.follow);
+        key!("escape");
+        key!("end");
+        verify!("resume timeline", |s| s.monitor.follow);
+        return trace;
     }
     if scene == "drop" {
         cx.update(|w, cx| {

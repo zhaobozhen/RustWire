@@ -19,7 +19,7 @@ const RANGES: [(i64, &str); 7] = [
     (-1, "自定义"),
 ];
 
-fn scale(points: &[Sample], down: bool, up: bool) -> f64 {
+pub(crate) fn scale(points: &[Sample], down: bool, up: bool) -> f64 {
     let peak = points.iter().fold(0f64, |m, p| {
         m.max(if down { p.rx } else { 0. })
             .max(if up { p.tx } else { 0. })
@@ -58,7 +58,7 @@ fn rect(w: &mut Window, b: Bounds<Pixels>, x: f32, y: f32, width: f32, height: f
 }
 
 /// One flat step per recorded interval, not a line interpolated over missing data.
-fn series(
+pub(crate) fn series(
     w: &mut Window,
     b: Bounds<Pixels>,
     points: &[Sample],
@@ -469,6 +469,7 @@ impl Desktop {
         self.filter.start = next.0;
         self.filter.end = next.1;
         self.preset = -1;
+        self.monitor.follow = false;
         self.filter.page = 0;
         self.request(cx, true)
     }

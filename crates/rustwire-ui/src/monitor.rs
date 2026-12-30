@@ -1,0 +1,515 @@
+use crate::{
+    format::*,
+    library::Batch,
+    skin::*,
+    state::{Desktop, Page},
+};
+use anyhow::{Result, bail};
+use gpui::{prelude::*, *};
+use gpui_kit_assets::IconName as I;
+use rustwire_collector::AdapterMonitor;
+use rustwire_core::{CaptureState, Detail, Entry, Filter, Reply, Request, Sample, Status, View};
+use rustwire_glasswire::{Cancel, query};
+use rustwire_ipc::call;
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
+
+/// The origin is a type rather than a service-accessible file path.
+#[derive(Debug, Clone)]
+pub enum Origin {
+    Archive(PathBuf),
+    Native,
+}
+type Overview = (Vec<Sample>, Vec<(i64, i64)>);
+impl Origin {
+    pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
+        match self {
+            Self::Archive(path) => query::query(path, f, stop),
+            Self::Native => match call(Request::History(f.clone()))? {
+                Reply::History(v) => Ok(v),
+                _ => bail!("服务返回了不匹配的查询结果"),
+            },
+        }
+    }
+    pub fn detail(&self, f: &Filter, e: &Entry, stop: &Cancel) -> Result<Detail> {
+        match self {
+            Self::Archive(path) => query::detail(path, f, e, stop),
+            Self::Native => match call(Request::Detail {
+                filter: f.clone(),
+                app: e.app,
+                host: e.host.clone(),
+            })? {
+                Reply::Detail(v) => Ok(v),
+                _ => bail!("服务返回了不匹配的明细"),
+            },
+        }
+    }
+    pub fn overview(&self) -> Result<Overview> {
+        match self {
+            Self::Archive(path) => Ok((
+                query::overview(path, 1040)?,
+                query::coverage(path, &Cancel::default())?,
+            )),
+            Self::Native => {
+                let overview = self
+                    .data(
+                        &Filter {
+                            width: 1040,
+                            ..Default::default()
+                        },
+                        &Cancel::default(),
+                    )?
+                    .points;
+                match call(Request::Coverage)? {
+                    Reply::Coverage(intervals) => Ok((overview, intervals)),
+                    _ => bail!("服务返回的时间范围无效"),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Monitor {
+    pub status: Status,
+    pub follow: bool,
+    pub available: bool,
+    pub started: bool,
+    pub chosen: Option<u64>,
+    pub samples: VecDeque<Status>,
+    pub fault: String,
+    pub tray: Option<crate::tray::Tray>,
+}
+impl Monitor {
+    pub fn legacy(&self) -> bool {
+        self.status.version == "0.2.0"
+    }
+    pub fn state(&self) -> String {
+        if self.status.store_error {
+            "存储异常".into()
+        } else if !self.fault.is_empty() {
+            self.fault.clone()
+        } else {
+            self.status.state.description()
+        }
+    }
+    pub fn ok(&self) -> bool {
+        self.available && self.status.state == CaptureState::Active && !self.status.store_error
+    }
+}
+fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
+    let msg = match call(Request::Subscribe { after }) {
+        Ok(Reply::Status(s)) => return (s, String::new()),
+        Ok(_) => "协议不兼容",
+        Err(e) => {
+            if let Some(os) = e.downcast_ref::<std::io::Error>() {
+                match os.raw_os_error() {
+                    Some(1060) => "服务未安装",
+                    Some(5) => "服务访问受限",
+                    Some(1062) => "服务已停止",
+                    _ => "服务未连接",
+                }
+            } else {
+                "服务协议不兼容"
+            }
+        }
+    };
+    (
+        Status {
+            at: rustwire_core::now(),
+            interfaces: local.sample().unwrap_or_default(),
+            ..Default::default()
+        },
+        msg.into(),
+    )
+}
+impl Desktop {
+    pub fn is_native(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|b| matches!(b.origin, Origin::Native))
+    }
+    pub fn legacy_endpoint(&self) -> bool {
+        self.is_native() && self.monitor.legacy() && self.filter.protocol != Some(17)
+    }
+    pub fn watch(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let qa = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
+        if qa && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|v| v.starts_with("live")) {
+            return;
+        }
+        if !qa {
+            self.monitor.tray = crate::tray::Tray::attach(w)
+        }
+        cx.spawn_in(w, async move |this, cx| {
+            let mut local = AdapterMonitor::default();
+            let mut after = 0;
+            loop {
+                let job = cx.background_spawn(async move {
+                    let (status, err) = sample(after, &mut local);
+                    (status, err, local)
+                });
+                let (status, err, returned) = job.await;
+                local = returned;
+                let retry = !err.is_empty() || status.generation == after;
+                after = status.generation;
+                if this
+                    .update_in(cx, |s, w, cx| s.refresh_monitor(status, err, w, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                if retry {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+            }
+        })
+        .detach();
+    }
+    fn refresh_monitor(
+        &mut self,
+        status: Status,
+        err: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let connected = err.is_empty();
+        let previous = self.monitor.available;
+        let changed = previous != connected
+            || status.state != self.monitor.status.state
+            || status.store_error != self.monitor.status.store_error;
+        if let Some(tray) = &self.monitor.tray {
+            let text = if connected && status.state == CaptureState::Active {
+                format!(
+                    "RustWire  ↓ {}   ↑ {}",
+                    rate(status.totals.rx as f64),
+                    rate(status.totals.tx as f64)
+                )
+            } else {
+                format!(
+                    "RustWire  {}",
+                    if err.is_empty() {
+                        status.state.description()
+                    } else {
+                        err.clone()
+                    }
+                )
+            };
+            tray.update(&text);
+        }
+        self.monitor.fault = err;
+        self.monitor.available = connected;
+        self.monitor.samples.push_back(status.clone());
+        if self.monitor.samples.len() > 300 {
+            self.monitor.samples.pop_front();
+        }
+        self.monitor.status = status;
+        if self.loading {
+            return;
+        }
+        if !self.monitor.started {
+            self.monitor.started = true;
+            if self.monitor.ok()
+                && self.monitor.status.bounds.is_some()
+                && !self.transfer.working()
+                && !self.prefs.archive
+            {
+                self.live(w, cx);
+                return;
+            }
+        }
+        if !w.is_visible() && !cfg!(feature = "ui-qa") {
+            return;
+        }
+        if let Some(b) = self
+            .current
+            .as_mut()
+            .filter(|b| matches!(b.origin, Origin::Native))
+        {
+            if let Some(bounds) = self.monitor.status.bounds {
+                b.bounds = bounds
+            }
+            if self.monitor.ok()
+                && self.monitor.follow
+                && !self.busy
+                && self.pinned.is_none()
+                && self.drag.is_none()
+                && !self.custom
+                && self.nav_drag.is_none()
+                && self.selected.is_none()
+                && self.filter.page == 0
+                && matches!(self.page, Page::History | Page::Hosts | Page::Apps)
+            {
+                let end = b.bounds.1;
+                let seconds = self.preset.max(1);
+                self.filter.start = (end - seconds).max(b.bounds.0);
+                self.filter.end = end;
+                self.request(cx, false);
+            }
+            cx.notify();
+        } else if changed || matches!(self.page, Page::Adapters | Page::Settings) {
+            cx.notify()
+        }
+    }
+    pub fn live(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bounds) = self.monitor.status.bounds {
+            self.activate(
+                Batch {
+                    key: "native".into(),
+                    origin: Origin::Native,
+                    bounds,
+                    withdrawn: false,
+                    size: 0,
+                },
+                w,
+                cx,
+            );
+            self.page = Page::History;
+            self.focus.focus(w, cx);
+        } else {
+            self.page = Page::Adapters
+        }
+        cx.notify();
+    }
+    pub fn switch_source(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_native() {
+            let b = self
+                .library
+                .batches
+                .iter()
+                .filter(|b| !b.withdrawn)
+                .min_by_key(|b| b.key != self.prefs.library_key)
+                .cloned();
+            if let Some(batch) = b {
+                self.activate(batch, w, cx);
+                self.page = Page::History;
+            } else {
+                self.change_page(Page::Settings, w, cx);
+                return;
+            }
+        } else {
+            self.live(w, cx)
+        }
+        self.save(cx);
+        cx.notify()
+    }
+    pub fn service_line(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+        let monitor = &self.monitor;
+        let state = &monitor.status;
+        let mut body = p
+            .panel()
+            .flex()
+            .flex_col()
+            .p(px(15.))
+            .flex_shrink_0()
+            .gap(px(9.));
+        let mut top = row()
+            .gap(px(8.))
+            .child(icon(I::Activity, 17.).text_color(p.accent))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("本机监控"))
+            .child(sq(if monitor.ok() { p.teal } else { p.warning }))
+            .child(monitor.state())
+            .child(fill_space());
+        if monitor.available {
+            if width > 755. {
+                top = top.child(label(
+                    format!(
+                        "服务 {} · {}",
+                        state.version,
+                        duration((state.at - state.service_started).max(0))
+                    ),
+                    p.muted,
+                ));
+            }
+            top = top.child(
+                p.button("monitor-now", true)
+                    .child("查看监控")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.live(w, cx);
+                        s.save(cx)
+                    })),
+            );
+            body = body.child(top).child(label(
+                format!(
+                    "累计写入 {} 条 · 丢失 {} · 队列溢出 {} · 回环另计",
+                    count(state.stored_rows as i64),
+                    state.lost,
+                    state.dropped
+                ),
+                p.muted,
+            ));
+            if monitor.legacy() {
+                body=body.child(div().text_color(p.warning).text_size(px(12.)).child("0.2.0 服务的 TCP 接收端点可能是本机地址。应用用量不受影响，升级服务后新记录将使用修正的方向。"))
+            }
+        } else {
+            body = body
+                .child(top)
+                .child(div().text_color(p.muted).text_size(px(12.)).child(
+                "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。",
+            ))
+        }
+        body
+    }
+    pub fn adapters(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = &self.monitor.status;
+        let mut interfaces = status.interfaces.iter().collect::<Vec<_>>();
+        interfaces.sort_by_key(|a| (!a.physical, std::cmp::Reverse(a.bytes.total())));
+        let selected = self
+            .monitor
+            .chosen
+            .and_then(|id| interfaces.iter().copied().find(|a| a.luid == id))
+            .or_else(|| interfaces.first().copied());
+        let mut body = col().min_h_0().flex_1().gap(px(10.)).pt(px(8.));
+        if let Some(nic) = selected {
+            let mut panel = p
+                .panel()
+                .flex()
+                .flex_col()
+                .h(px(174.))
+                .flex_shrink_0()
+                .p(px(12.))
+                .gap(px(8.));
+            let title = row()
+                .gap(px(8.))
+                .child(icon(I::Network, 16.).text_color(p.accent))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(nic.name.clone()),
+                )
+                .child(fill_space())
+                .child(label(
+                    if nic.valid {
+                        format!("↓ {}", rate(nic.bytes.rx as f64))
+                    } else {
+                        "下载未知".into()
+                    },
+                    p.down_text,
+                ))
+                .child(label(
+                    if nic.valid {
+                        format!("↑ {}", rate(nic.bytes.tx as f64))
+                    } else {
+                        "上传未知".into()
+                    },
+                    p.up_text,
+                ));
+            let mut samples = Vec::new();
+            let last = status.at + 1;
+            for tick in &self.monitor.samples {
+                if tick.at < last - 60 {
+                    continue;
+                }
+                if let Some(i) = tick
+                    .interfaces
+                    .iter()
+                    .find(|i| i.luid == nic.luid && i.valid)
+                {
+                    samples.push(Sample {
+                        time: tick.at,
+                        end: tick.at + 1,
+                        rx: i.bytes.rx as f64,
+                        tx: i.bytes.tx as f64,
+                        ..Default::default()
+                    })
+                }
+            }
+            let plot = canvas(
+                |_, _, _| (),
+                move |b, _, w, _| {
+                    let lim = crate::chart::scale(&samples, true, true);
+                    for (ink, rx) in [(p.blue, true), (p.teal, false)] {
+                        crate::chart::series(w, b, &samples, (last - 60, last), lim, ink, rx)
+                    }
+                },
+            )
+            .size_full();
+            panel = panel
+                .child(title)
+                .child(div().flex_1().min_h_0().bg(p.grid).child(plot))
+                .child(
+                    row()
+                        .justify_between()
+                        .child(label("最近 60 秒 · 网卡计数与应用流量分开统计", p.muted))
+                        .child(label(self.monitor.state(), p.muted)),
+                );
+            body = body.child(panel);
+        }
+        let mut list = col()
+            .id("adapter-list")
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0();
+        for (i, nic) in interfaces.iter().enumerate() {
+            let id = nic.luid;
+            let active = selected.is_some_and(|s| s.luid == id);
+            list = list.child(
+                p.button(("interface", i), active)
+                    .w_full()
+                    .h(px(33.))
+                    .justify_start()
+                    .child(icon(if nic.physical { I::Network } else { I::Boxes }, 15.))
+                    .child(div().truncate().flex_1().child(nic.name.clone()))
+                    .child(
+                        label(
+                            if nic.physical {
+                                "物理"
+                            } else {
+                                "虚拟 / 隧道"
+                            },
+                            p.muted,
+                        )
+                        .w(px(86.)),
+                    )
+                    .child(
+                        label(
+                            if nic.valid {
+                                rate(nic.bytes.rx as f64)
+                            } else {
+                                "未知".into()
+                            },
+                            p.down_text,
+                        )
+                        .w(px(109.))
+                        .text_right(),
+                    )
+                    .child(
+                        label(
+                            if nic.valid {
+                                rate(nic.bytes.tx as f64)
+                            } else {
+                                "未知".into()
+                            },
+                            p.up_text,
+                        )
+                        .w(px(109.))
+                        .text_right(),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.monitor.chosen = Some(id);
+                        cx.notify()
+                    })),
+            );
+        }
+        let title = row()
+            .px(px(13.))
+            .h(px(34.))
+            .flex_shrink_0()
+            .child(format!("网络接口  {}", status.interfaces.len()))
+            .child(fill_space())
+            .when(width > 720., |s| {
+                s.child(label("单击接口切换图表", p.muted).mr(px(12.)))
+            })
+            .child(label("下载速率", p.muted).w(px(115.)).text_right())
+            .child(label("上传速率", p.muted).w(px(115.)).text_right());
+        body.child(
+            p.panel()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .flex_1()
+                .child(title)
+                .child(p.line())
+                .child(list),
+        )
+    }
+}
