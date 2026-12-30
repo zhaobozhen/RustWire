@@ -370,6 +370,63 @@ impl Store {
     }
 }
 
+/// Called only by the elevated installer after SCM has stopped the writer.
+/// Read the previous layout without opening it through the new Store. This
+/// guarantees the checkpoint precedes any additive schema migration.
+pub fn checkpoint_upgrade(base: &Path, rollback: bool) -> Result<Option<u64>> {
+    let current = active(base)?;
+    if !regular(&current, "index.sqlite")?.try_exists()? {
+        return Ok(None);
+    }
+    ensure!(
+        !rollback || base == current,
+        "库已切换到新快照，不能直接回退到旧格式服务"
+    );
+    let set = files(&current)?;
+    let bytes = set.iter().try_fold(0u64, |n, v| {
+        std::io::Result::Ok(n.saturating_add(v.metadata()?.len()))
+    })?;
+    ensure!(
+        space(base)? > bytes.saturating_add(16 * 1024 * 1024),
+        "升级前备份空间不足"
+    );
+    let catalog = registry(base)?;
+    let copies: usize = catalog.query_row("SELECT count(*) FROM copies", [], |r| r.get(0))?;
+    ensure!(copies < MAX_SNAPSHOTS, "升级前请先释放一个快照名额");
+    let temp = tempfile::Builder::new()
+        .prefix("before-upgrade-")
+        .tempdir_in(base)?;
+    let stop = AtomicBool::new(false);
+    let seal = copy_digest(&set, Some(temp.path()), &stop)?;
+    verify(temp.path(), &stop)?;
+    ensure!(
+        seal.sum == copy_digest(&files(temp.path())?, None, &stop)?.sum,
+        "升级前备份校验失败"
+    );
+    let (a, z) = range(&read::open(&set[0])?)?.unwrap_or_default();
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_micros() as u64;
+    let target = base.join(format!("set-{id}"));
+    fs::rename(temp.path(), &target)?;
+    catalog.execute(
+        "INSERT INTO copies VALUES(?,?,?,?,?,?,?)",
+        params![
+            id,
+            now(),
+            bytes,
+            a,
+            z,
+            if rollback {
+                "版本回退"
+            } else {
+                "版本升级"
+            },
+            seal.sum
+        ],
+    )?;
+    Ok(Some(id))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

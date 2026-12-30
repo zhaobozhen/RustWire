@@ -255,6 +255,22 @@ fn replace(path: &Path, staged: tempfile::NamedTempFile) -> Result<()> {
     staged.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
+fn wait_for_rpc() -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if let Ok(rustwire_core::Reply::Status(s)) =
+            rustwire_ipc::call(rustwire_core::Request::Status)
+            && s.state == rustwire_core::CaptureState::Active
+            && s.generation > 0
+            && !s.store_error
+        {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    bail!("服务管道或历史写入检查未通过")
+}
+
 pub fn manage(op: Operation) -> Result<()> {
     let program = known(&FOLDERID_ProgramFiles)?;
     let data = known(&FOLDERID_ProgramData)?;
@@ -316,6 +332,10 @@ pub fn manage(op: Operation) -> Result<()> {
     if let Some(s) = existing {
         let previous = stage(&program, &exe)?;
         s.stop()?;
+        if let Err(e) = rustwire_storage::checkpoint_upgrade(&data, op == Operation::Rollback) {
+            s.start().context("备份失败且原服务未能重新启动")?;
+            bail!("未改动程序，原服务已恢复：{e:#}")
+        }
         let update = (|| -> Result<()> {
             replace(&exe, incoming)?;
             win(unsafe {
@@ -333,7 +353,8 @@ pub fn manage(op: Operation) -> Result<()> {
                     null(),
                 )
             })?;
-            s.start()
+            s.start()?;
+            wait_for_rpc()
         })();
         if let Err(e) = update {
             s.stop()?;
@@ -397,7 +418,8 @@ pub fn manage(op: Operation) -> Result<()> {
             )
         })
         .map_err(anyhow::Error::from)
-        .and_then(|_| s.start());
+        .and_then(|_| s.start())
+        .and_then(|_| wait_for_rpc());
         if let Err(e) = result {
             s.stop()?;
             win(unsafe { DeleteService(s.0) })?;

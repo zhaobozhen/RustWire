@@ -86,6 +86,8 @@ pub struct Status {
     pub service_started: i64,
     pub stored_rows: u64,
     #[serde(default)]
+    pub pending: usize,
+    #[serde(default)]
     pub dns_available: bool,
     pub version: String,
     #[serde(default)]

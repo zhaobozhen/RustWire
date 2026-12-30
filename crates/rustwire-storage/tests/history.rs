@@ -363,3 +363,50 @@ fn cancelled_and_corrupt_snapshots_do_not_replace_history() {
     let v = Reader::open(tmp.path()).unwrap().query(&filter()).unwrap();
     assert_eq!((v.rx, v.tx), (10, 3));
 }
+
+#[test]
+fn before_upgrade_copy_is_taken_before_schema_changes() {
+    use rustwire_storage::{backups, checkpoint_upgrade};
+    let dir = tempfile::tempdir().unwrap();
+    assert!(checkpoint_upgrade(dir.path(), false).unwrap().is_none());
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    drop(store);
+    let original = std::fs::read(dir.path().join("index.sqlite")).unwrap();
+    let id = checkpoint_upgrade(dir.path(), false).unwrap().unwrap();
+    assert_eq!(
+        original,
+        std::fs::read(dir.path().join("index.sqlite")).unwrap()
+    );
+    assert_eq!(
+        original,
+        std::fs::read(dir.path().join(format!("set-{id}/index.sqlite"))).unwrap()
+    );
+    assert_eq!(backups(dir.path()).unwrap().len(), 1);
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T + 2)).unwrap();
+    store
+        .maintain(
+            rustwire_core::Operation::Restore { slot: id },
+            &Default::default(),
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(store.count(), 1);
+    drop(store);
+    assert!(checkpoint_upgrade(dir.path(), true).is_err());
+}
+
+#[test]
+fn batch_error_reverts_all_seconds_and_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut bad = tick(T + 1);
+    bad.flows[0].bytes.rx = u64::MAX;
+    assert!(store.batch(&[&tick(T), &bad]).is_err());
+    assert_eq!(store.count(), 0);
+    assert!(store.bounds().unwrap().is_none());
+    store.batch(&[&tick(T), &tick(T + 1)]).unwrap();
+    let view = Reader::open(dir.path()).unwrap().query(&filter()).unwrap();
+    assert_eq!((view.covered, view.rx, view.tx), (2, 20, 6));
+}

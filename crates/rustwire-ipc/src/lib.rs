@@ -213,6 +213,59 @@ mod tests {
         assert!(matches!(&replies[0],Reply::Coverage(v) if v.len()==10000));
     }
     #[test]
+    fn wrong_server_pid_and_unauthorized_sid_are_rejected() {
+        let path = format!(r"\\.\pipe\RustWire.AclTest.{}", std::process::id());
+        let guard = security::pipe_security(&security::current_sid().unwrap(), true).unwrap();
+        let server = Channel::server(&path, &guard, true).unwrap();
+        let e = Channel::client(&path, 0)
+            .err()
+            .expect("must authenticate server pid");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        drop(server);
+        if security::current_sid().unwrap() != "S-1-5-18" {
+            let acl = security::Descriptor::from_sddl("D:P(A;;GA;;;SY)").unwrap();
+            let server = Channel::server(&path, &acl, true).unwrap();
+            let err = Channel::client(&path, std::process::id())
+                .err()
+                .expect("only SYSTEM is listed");
+            assert_eq!(err.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+            drop(server);
+        }
+    }
+
+    #[test]
+    fn malformed_requests_do_not_poison_future_connections() {
+        let path = format!(r"\\.\pipe\RustWire.FrameTest.{}", std::process::id());
+        let _server = Server::bind(
+            &path,
+            &security::current_sid().unwrap(),
+            2,
+            Arc::new(|_| Reply::Coverage(vec![])),
+        )
+        .unwrap();
+        let pid = std::process::id();
+        for mode in 0..3 {
+            let ch = Channel::client(&path, pid).unwrap();
+            let mut h = header(REQUEST_LIMIT + 1);
+            if mode == 1 {
+                h[4] = 100;
+            }
+            if mode == 2 {
+                send(&ch, &"UnknownOperation", REQUEST_LIMIT).unwrap();
+            } else {
+                ch.write(&h, TIMEOUT).unwrap();
+            }
+            let msg = receive::<Reply>(&ch, REPLY_LIMIT, TIMEOUT).unwrap();
+            ch.write(&[1], TIMEOUT).unwrap();
+            assert!(matches!(msg, Reply::Error(_)));
+        }
+        let _ = Channel::client(&path, pid).unwrap(); // disconnect before request
+        assert!(matches!(
+            exchange(&path, pid, Request::Status).unwrap(),
+            Reply::Coverage(_)
+        ));
+    }
+    #[test]
     fn sid_is_not_an_sddl_fragment() {
         assert!(security::pipe_security("S-1-5-18)(A;;GA;;;WD", false).is_err());
         assert!(security::pipe_security(&security::current_sid().unwrap(), false).is_ok());

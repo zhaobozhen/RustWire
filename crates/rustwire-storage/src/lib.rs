@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-pub use vault::backups;
+pub use vault::{backups, checkpoint_upgrade};
 
 const INDEX:&str="
 CREATE TABLE IF NOT EXISTS apps(
@@ -204,6 +204,43 @@ impl Store {
         }
         result
     }
+    /// During catch-up, amortize sync overhead across up to sixteen ticks of
+    /// one calendar shard. Keep every original timestamp and attribution.
+    pub fn batch(&mut self, ticks: &[&Tick]) -> Result<()> {
+        let Some(first) = ticks.first() else {
+            return Ok(());
+        };
+        let ym = month(first.at)?;
+        if ticks.len() == 1
+            || ticks.iter().any(|t| {
+                t.state != CaptureState::Active
+                    || month(t.at).ok() != Some(ym)
+                    || t.flows.iter().any(|f| month(f.at).ok() != Some(ym))
+            })
+        {
+            for tick in ticks {
+                self.record(tick)?;
+            }
+            return Ok(());
+        }
+        self.attach(&[ym])?;
+        let before = (self.previous, self.rows);
+        self.index.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| -> Result<()> {
+            for t in ticks {
+                self.record_inner(t)?;
+            }
+            self.index.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = self.index.execute_batch("ROLLBACK");
+            (self.previous, self.rows) = before;
+            self.cache.clear();
+            let _ = self.detach();
+        }
+        result
+    }
     fn record_inner(&mut self, tick: &Tick) -> Result<()> {
         let now = tick.at;
         let current = month(now)?;
@@ -225,7 +262,7 @@ impl Store {
             parts.entry(month(flow.at)?).or_default().push(flow);
         }
         self.attach(&parts.keys().copied().collect::<Vec<_>>())?;
-        let tx = self.index.transaction()?;
+        let tx = self.index.savepoint()?;
         if self.previous > 0 && self.previous + 1 < now {
             gap(
                 &tx,

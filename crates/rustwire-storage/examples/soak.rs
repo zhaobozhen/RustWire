@@ -25,6 +25,10 @@ fn main() -> Result<()> {
     let clock = Instant::now();
     let mut count = Bytes::default();
     let mut verified = 0;
+    // Keep a steady ceiling on synthetic disk pressure when a real service
+    // is sharing the system drive. Preserve every per-second sample.
+    let mut batch = Vec::with_capacity(16);
+    let pause = std::time::Duration::from_millis(120);
     for sec in 0..hours * 3600 {
         let at = start + sec;
         let mut tick = Tick {
@@ -65,7 +69,12 @@ fn main() -> Result<()> {
                 bytes,
             });
         }
-        store.record(&tick)?;
+        batch.push(tick);
+        if batch.len() == 16 {
+            store.batch(&batch.iter().collect::<Vec<_>>())?;
+            batch.clear();
+            std::thread::sleep(pause);
+        }
         if (sec + 1) % 3600 == 0 {
             let hour = (sec + 1) / 3600;
             let compressed = store.compact(at + 1)?;

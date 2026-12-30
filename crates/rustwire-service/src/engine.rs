@@ -7,7 +7,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{TrySendError, sync_channel},
+        mpsc::sync_channel,
     },
     thread,
     time::{Duration, Instant},
@@ -161,7 +161,7 @@ impl Shared {
             None => (),
         }
     }
-    fn update(&self, tick: &Tick, store: &mut Store, result: bool) {
+    fn observe(&self, tick: &Tick, pending: usize) {
         let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
         s.generation = s.generation.wrapping_add(1);
         s.at = tick.at;
@@ -182,13 +182,19 @@ impl Shared {
         s.totals = tick.total().unwrap_or_default();
         s.loopback = tick.loopback;
         s.lost = s.lost.saturating_add(tick.lost);
-        s.dropped = s.dropped.saturating_add(tick.dropped);
+        s.pending = pending;
+        self.wake.notify_all();
+    }
+    fn saved(&self, store: &Store, result: bool) {
+        let recent = store.last_event();
+        let bounds = store.bounds();
+        let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
         s.store_error = !result;
         s.stored_rows = store.count();
-        if let Ok(id) = store.last_event() {
+        if let Ok(id) = recent {
             s.recent_event = id;
         }
-        if let Ok(bounds) = store.bounds() {
+        if let Ok(bounds) = bounds {
             s.bounds = bounds
         }
         self.wake.notify_all();
@@ -205,7 +211,8 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
         s.bounds = store.bounds()?;
         s.stored_rows = store.count();
     }
-    let (send, recv) = sync_channel::<Tick>(8);
+    let (mut send, recv) = crate::queue::channel();
+    let live = shared.clone();
     let cancel = shared.cancel.clone();
     let worker = thread::Builder::new()
         .name("rustwire-writer".into())
@@ -213,33 +220,41 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
             let mut store = store;
             let mut next_roll = Instant::now();
             let mut failed = false;
-            while let Ok(mut tick) = recv.recv() {
+            while let Ok(mut first) = recv.recv() {
                 if failed {
-                    tick.stalled = true;
+                    first.tick.stalled = true
                 }
-                let saved = store.record(&tick).is_ok();
+                let batch = std::iter::once(first)
+                    .chain(recv.try_iter().take(15))
+                    .collect::<Vec<_>>();
+                let at = batch.last().unwrap().tick.at;
+                let ticks = batch.iter().map(|entry| &entry.tick).collect::<Vec<_>>();
+                let saved = store.batch(&ticks).is_ok();
                 failed = !saved;
+                drop(batch);
                 let mut maintenance = true;
                 if saved && Instant::now() >= next_roll {
-                    maintenance = store.compact(tick.at).is_ok();
+                    maintenance = store.compact(at).is_ok();
                     next_roll =
                         Instant::now() + Duration::from_secs(if maintenance { 3600 } else { 60 });
                 }
-                shared.update(&tick, &mut store, saved && maintenance);
+                shared.saved(&store, saved && maintenance);
                 shared.commands(&mut store);
             }
         })?;
     ready();
-    let mut dropped = 0;
     let mut due = Instant::now() + Duration::from_secs(1);
     while !stop.load(Ordering::Acquire) {
         thread::sleep(due.saturating_duration_since(Instant::now()));
-        let mut tick = collector.sample();
-        tick.dropped = dropped;
-        match send.try_send(tick) {
-            Ok(()) => dropped = 0,
-            Err(TrySendError::Full(_)) => dropped += 1,
-            Err(TrySendError::Disconnected(_)) => break,
+        let tick = collector.sample();
+        live.observe(&tick, send.pending());
+        match send.push(tick) {
+            crate::queue::Submitted::Accepted => (),
+            crate::queue::Submitted::Dropped => {
+                let mut s = live.status.lock().unwrap_or_else(|e| e.into_inner());
+                s.dropped = s.dropped.saturating_add(1);
+            }
+            crate::queue::Submitted::Disconnected => break,
         }
         due += Duration::from_secs(1);
         if due < Instant::now() {
@@ -284,7 +299,8 @@ mod tests {
             ..Default::default()
         };
         store.record(&tick).unwrap();
-        shared.update(&tick, &mut store, true);
+        shared.observe(&tick, 0);
+        shared.saved(&store, true);
         let worker = shared.clone();
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();

@@ -1,5 +1,6 @@
 mod engine;
 mod manager;
+mod queue;
 mod scm;
 use anyhow::{Result, bail};
 use rustwire_core::{Reply, Request};
