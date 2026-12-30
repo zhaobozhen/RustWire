@@ -1,3 +1,7 @@
+mod groups;
+pub use groups::Options;
+use groups::{Group, Item};
+
 use crate::{
     format::*,
     skin::*,
@@ -13,7 +17,12 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct Connections {
     pub table: Snapshot,
-    visible: Vec<usize>,
+    visible: Vec<Item>,
+    groups: Vec<Group>,
+    matched: usize,
+    pub options: Options,
+    active_group: Option<String>,
+    folded: std::collections::HashSet<String>,
     sort: usize,
     reverse: bool,
     pub query: String,
@@ -77,7 +86,10 @@ impl Connections {
             .iter()
             .enumerate()
             .filter_map(|(i, c)| {
-                (matches_mode(c, self.mode) && c.matches(&self.query)).then_some(i)
+                ((!self.options.hide_unowned || c.key.pid != 0)
+                    && matches_mode(c, self.mode)
+                    && c.matches(&self.query))
+                .then_some(i)
             })
             .collect::<Vec<_>>();
         let rows = &self.table.rows;
@@ -104,11 +116,13 @@ impl Connections {
                 .then_with(|| x.key.local.cmp(&y.key.local))
                 .then_with(|| x.key.remote.cmp(&y.key.remote))
         });
-        self.visible = matches;
+        self.arrange(matches);
     }
     pub fn search(&mut self, term: &str) {
         self.cancel_lookup();
         self.query = term.trim().to_owned();
+        self.active_group = None;
+        self.folded.clear();
         self.picked = None;
         self.scroll = UniformListScrollHandle::new();
         self.filter();
@@ -142,7 +156,7 @@ impl Connections {
         self.loading = false
     }
     pub fn visible(&self) -> usize {
-        self.visible.len()
+        self.matched
     }
 }
 impl Desktop {
@@ -185,7 +199,9 @@ impl Desktop {
     }
     pub fn connection_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.connections.cancel_lookup();
-        if self.connections.picked.take().is_none() {
+        if self.connections.picked.take().is_none()
+            && self.connections.active_group.take().is_none()
+        {
             self.connection_search
                 .update(cx, |v, cx| v.set_value("", w, cx));
             self.connections.search("");
@@ -194,33 +210,43 @@ impl Desktop {
         cx.notify()
     }
     pub fn connection_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(key, "left" | "right" | "enter") && self.group_key(key, cx) {
+            return;
+        }
         let conns = &mut self.connections;
         match key {
             "up" | "down" if !conns.visible.is_empty() => {
-                let index = conns.picked.as_ref().and_then(|selected| {
-                    conns
-                        .visible
-                        .iter()
-                        .position(|&i| conns.table.rows[i].key == selected.key)
-                });
+                let index = conns.cursor();
                 let i = match index {
                     None => 0,
                     Some(i) if key == "up" => i.saturating_sub(1),
                     Some(i) => (i + 1).min(conns.visible.len() - 1),
                 };
-                conns.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
-                conns.picked = Some(conns.table.rows[conns.visible[i]].clone());
-                conns.stale = false;
+                conns.select(i);
             }
-            "space" => conns.paused = !conns.paused,
+            "space" => self.pause_connections(cx),
             "enter" => self.open_connection_history(w, cx),
             _ => return,
         }
         cx.notify()
     }
+    fn pause_connections(&mut self, cx: &mut Context<Self>) {
+        self.connections.paused = !self.connections.paused;
+        if self.connections.paused {
+            self.connections.seq += 1;
+            self.connections.loading = false;
+        } else {
+            self.refresh_connections(true, cx);
+        }
+        cx.notify();
+    }
     fn conn_row(&self, index: usize, p: Skin, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let model = &self.connections;
-        let c = &model.table.rows[model.visible[index]];
+        let (row_id, indent) = match model.visible[index] {
+            Item::Header(group) => return self.group_row(index, group, p, width, cx),
+            Item::Socket(i, parent) => (i, parent.is_some()),
+        };
+        let c = &model.table.rows[row_id];
         let selected = model
             .picked
             .as_ref()
@@ -238,12 +264,15 @@ impl Desktop {
             .w_full()
             .h(px(31.))
             .px(px(11.))
+            .when(indent, |s| s.pl(px(35.)))
             .cursor_pointer()
             .when(selected, |s| s.bg(p.soft))
             .hover(move |s| s.bg(p.hover))
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 s.focus.focus(w, cx);
                 let model = &mut s.connections;
+                model.cancel_lookup();
+                model.active_group = None;
                 if selected && e.click_count() == 1 {
                     model.picked = None
                 } else {
@@ -449,6 +478,31 @@ impl Desktop {
             ))
         }
         toolbar = toolbar
+            .child(p.sep().mx(px(6.)))
+            .child(
+                p.glyph(
+                    "group-sockets",
+                    I::ListTree,
+                    "按应用分组   Ctrl+G",
+                    m.options.grouped,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_connection_groups(w, cx))),
+            )
+            .child(
+                p.glyph(
+                    "unowned-sockets",
+                    I::EyeOff,
+                    "隐藏无所属进程的连接（PID 0）",
+                    m.options.hide_unowned,
+                )
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.connections.options.hide_unowned = !s.connections.options.hide_unowned;
+                    s.connections.search(&s.connections.query.clone());
+                    s.focus.focus(w, cx);
+                    s.save(cx);
+                    cx.notify()
+                })),
+            )
             .child(fill_space())
             .when(width > 830., |s| {
                 s.child(label(
@@ -469,8 +523,7 @@ impl Desktop {
                     .child(if m.paused { "继续" } else { "暂停" })
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.focus.focus(w, cx);
-                        s.connections.paused = !s.connections.paused;
-                        cx.notify()
+                        s.pause_connections(cx)
                     })),
             );
         let mut header = row()
@@ -537,14 +590,18 @@ impl Desktop {
                     .min_h_0()
                     .relative()
                     .child(
-                        uniform_list("network-connections", m.visible(), move |rows, _, cx| {
-                            weak.update(cx, |s, cx| {
-                                rows.filter(|&i| i < s.connections.visible())
-                                    .map(|i| s.conn_row(i, p, work, cx))
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default()
-                        })
+                        uniform_list(
+                            "network-connections",
+                            m.visible.len(),
+                            move |rows, _, cx| {
+                                weak.update(cx, |s, cx| {
+                                    rows.filter(|&i| i < s.connections.visible.len())
+                                        .map(|i| s.conn_row(i, p, work, cx))
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default()
+                            },
+                        )
                         .size_full()
                         .track_scroll(&m.scroll),
                     )
@@ -584,7 +641,14 @@ impl Desktop {
                     .child(label(note, p.muted))
                     .child(fill_space())
                     .when(width > 820., |s| {
-                        s.child(label("搜索格式  pid:1234  :443  tcp", p.muted))
+                        s.child(label(
+                            if m.options.grouped {
+                                "← → 折叠或展开 · Enter 查看"
+                            } else {
+                                "搜索格式  pid:1234  :443  tcp"
+                            },
+                            p.muted,
+                        ))
                     }),
             )
     }

@@ -573,6 +573,11 @@ impl Render for Desktop {
                 }),
             )
             .on_action(cx.listener(|s, _: &ShowHistory, w, cx| s.change_page(Page::History, w, cx)))
+            .on_action(cx.listener(|s, _: &GroupConnections, w, cx| {
+                if s.page == Page::Connections {
+                    s.toggle_connection_groups(w, cx)
+                }
+            }))
             .on_action(cx.listener(|s, _: &TogglePanel, _, cx| s.toggle_panel(cx)))
             .on_action(cx.listener(|s, _: &ToggleNavigation, w, cx| s.toggle_side(w, cx)))
             .on_action(cx.listener(|s, _: &ToggleTopmost, w, cx| s.toggle_topmost(w, cx)))

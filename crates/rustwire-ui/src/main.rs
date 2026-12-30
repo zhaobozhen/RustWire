@@ -50,6 +50,7 @@ actions!(
         ShowConnections,
         ShowAdapters,
         ToggleTopmost,
+        GroupConnections,
         ShowEvents
     ]
 );
@@ -83,6 +84,7 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("ctrl-4", ShowConnections, None),
             KeyBinding::new("ctrl-5", ShowEvents, None),
             KeyBinding::new("ctrl-6", ShowAdapters, None),
+            KeyBinding::new("ctrl-g", GroupConnections, Some("RustWire")),
             KeyBinding::new("ctrl-shift-t", ToggleTopmost, None),
         ]);
         cx.on_window_closed(|cx, _| {

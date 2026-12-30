@@ -269,6 +269,7 @@ impl Desktop {
         self.save_generation += 1;
         let gen_id = self.save_generation;
         let path = self.library.root.clone();
+        self.prefs.connections = self.connections.options.clone();
         let prefs = self.prefs.clone();
         let writer = self.settings_writer.clone();
         let task = cx.background_spawn(async move {
@@ -314,6 +315,7 @@ impl Desktop {
                     Ok((lib, prefs)) => {
                         if id == 1 {
                             s.prefs = prefs;
+                            s.connections.options = s.prefs.connections.clone();
                             if s.prefs.layout.topmost && !crate::tray::topmost(w, true) {
                                 s.prefs.layout.topmost = false;
                                 s.toast("置顶失败，请重试", cx);

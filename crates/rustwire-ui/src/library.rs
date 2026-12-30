@@ -9,6 +9,7 @@ use std::{
 pub struct Settings {
     pub theme: usize,
     pub side: bool,
+    pub connections: crate::connections::Options,
     pub layout: crate::navigation::Layout,
     pub library_key: String,
     pub archive: bool,
@@ -74,6 +75,9 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                             .unwrap_or_default()
                     }
                     Some(("side", "1")) => settings.side = true,
+                    Some(("group_sockets", "1")) => settings.connections.grouped = true,
+                    Some(("hide_unowned", "1")) => settings.connections.hide_unowned = true,
+                    Some(("open_groups", v)) => settings.connections.restore_open(v),
                     Some(("topmost", "1")) => settings.layout.topmost = true,
                     Some(("side_open", "1")) => settings.layout.expanded = true,
                     Some(("side_width", v)) => {
@@ -139,9 +143,12 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     let path = root.join("rustwire.ini");
     ensure!(!path.is_symlink(), "设置文件不可为链接");
     let text = format!(
-        "appearance={}\nside={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
+        "appearance={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
         prefs.theme,
         usize::from(prefs.side),
+        usize::from(prefs.connections.grouped),
+        usize::from(prefs.connections.hide_unowned),
+        prefs.connections.saved_open(),
         usize::from(prefs.layout.topmost),
         usize::from(prefs.layout.expanded),
         prefs.layout.width,
@@ -196,6 +203,9 @@ mod tests {
             archive: true,
             ..Default::default()
         };
+        s.connections.grouped = true;
+        s.connections.hide_unowned = true;
+        s.connections.restore_open(&"f".repeat(64));
         s.layout.expanded = true;
         s.layout.width = 219;
         s.layout.topmost = true;
@@ -206,6 +216,7 @@ mod tests {
         let (lib, old) = read(Some(root.clone())).unwrap();
         assert!(lib.batches.is_empty() && old.side);
         assert_eq!(old.layout, s.layout);
+        assert_eq!(old.connections, s.connections);
         s.side = false;
         save(&root, &s).unwrap();
         let (_, new) = read(Some(root.clone())).unwrap();

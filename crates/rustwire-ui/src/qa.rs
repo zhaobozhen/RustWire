@@ -169,7 +169,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 }];
                             }
                         }
-                        "connections" | "conn-detail" => {
+                        "connections" | "conn-detail" | "group-check" | "group-reopen" => {
                             use rustwire_collector::connections::{
                                 Connection, Snapshot, SocketKey,
                             };
@@ -332,6 +332,8 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 scene.as_str(),
                 "inputs"
                     | "hover"
+                    | "group-check"
+                    | "group-reopen"
                     | "hover-wide"
                     | "layout"
                     | "layout-reload"
@@ -518,6 +520,72 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             .unwrap();
         }};
     }
+    if matches!(scene, "group-check" | "group-reopen") {
+        if scene == "group-reopen" {
+            verify!("restore manual expansion without raw paths", |s| s
+                .connections
+                .options
+                .grouped
+                && s.connections.visible() == 36
+                && s.connections.rendered() == 13);
+            return trace;
+        }
+        verify!("initial flat connection list", |s| s.connections.visible()
+            == 36
+            && s.connections.rendered() == 36);
+        key!("ctrl-g");
+        verify!("group all connection rows", |s| s.connections.visible()
+            == 36
+            && s.connections.rendered() == 5);
+        key!("down");
+        key!("right");
+        verify!("open first group", |s| s.connections.rendered() == 13);
+        key!("down");
+        verify!("select child socket", |s| s.connections.picked.is_some());
+        key!("left");
+        verify!("collapse selected group", |s| s.connections.rendered() == 5
+            && s.connections.picked.is_none());
+        key!("enter");
+        verify!("toggle selected group", |s| s.connections.rendered() == 13);
+        click!(28., 182., 1);
+        verify!("chevron closes group", |s| s.connections.rendered() == 5);
+        click!(28., 182., 1);
+        verify!("chevron opens group", |s| s.connections.rendered() == 13);
+        key!("ctrl-f");
+        settle(cx, entity).await;
+        for letter in ["b", "r", "o", "w", "s", "e", "r"] {
+            key!(letter);
+        }
+        settle(cx, entity).await;
+        cx.update(|_, cx| {
+            let m = &entity.read(cx).connections;
+            writeln!(
+                trace,
+                "filter_length={} matches={} items={}",
+                m.query.len(),
+                m.visible(),
+                m.rendered()
+            )
+            .unwrap()
+        })
+        .unwrap();
+        verify!("search automatically opens matching group", |s| s
+            .connections
+            .visible()
+            == 7
+            && s.connections.query == "browser"
+            && s.connections.rendered() == 8);
+        key!("escape");
+        verify!("clear search restores manual group", |s| s
+            .connections
+            .visible()
+            == 36
+            && s.connections.rendered() == 13);
+        cx.background_executor()
+            .timer(Duration::from_millis(200))
+            .await;
+        return trace;
+    }
     if matches!(scene, "layout" | "layout-reload") {
         if scene == "layout" {
             key!("ctrl-6");
@@ -668,6 +736,27 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         key!("space");
         settle(cx, entity).await;
         verify!("pause connections", |s| s.connections.paused);
+        let flat = cx
+            .update(|_, cx| entity.read(cx).connections.visible())
+            .unwrap();
+        key!("ctrl-g");
+        settle(cx, entity).await;
+        let intact = cx
+            .update(|_, cx| {
+                let m = &entity.read(cx).connections;
+                m.visible() == flat && m.rendered() > 0 && m.rendered() <= flat
+            })
+            .unwrap();
+        writeln!(
+            trace,
+            "{} live grouping preserves socket count",
+            if intact { "PASS" } else { "FAIL" }
+        )
+        .unwrap();
+        key!("ctrl-g");
+        verify!("return to flat sockets", |s| s.connections.paused
+            && !s.connections.options.grouped
+            && s.connections.visible() == s.connections.rendered());
         key!("down");
         settle(cx, entity).await;
         verify!("select connection", |s| s.connections.picked.is_some());
