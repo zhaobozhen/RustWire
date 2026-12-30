@@ -7,18 +7,8 @@ use crate::{
 use gpui_component::{ActiveTheme, Sizable, input::Input, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
 
-const TABS: [(Page, &str, I); 7] = [
-    (Page::History, "历史", I::ChartSpline),
-    (Page::Apps, "应用", I::AppWindow),
-    (Page::Hosts, "主机", I::Globe),
-    (Page::Connections, "连接", I::ArrowLeftRight),
-    (Page::Adapters, "网卡", I::Network),
-    (Page::Events, "事件", I::Bell),
-    (Page::Settings, "设置", I::Settings),
-];
-
 impl Desktop {
-    fn title(&self, p: Skin, width: f32) -> impl IntoElement {
+    fn title(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let search_width = (width * 0.38).clamp(228., 460.);
         TitleBar::new()
             .bg(p.bg)
@@ -65,76 +55,20 @@ impl Desktop {
                 },
             )
             .child(fill_space())
-    }
-
-    fn navigation(&self, p: Skin, side: bool, cx: &mut Context<Self>) -> Div {
-        let mut nav = if side {
-            col().w(px(70.)).h_full().pt(px(6.)).gap(px(5.))
-        } else {
-            row().gap(px(2.))
-        };
-        for (id, (page, name, ico)) in TABS.into_iter().enumerate() {
-            let active = self.page == page;
-            let name = if page == Page::Events && self.alerts.unread {
-                "事件 •"
-            } else {
-                name
-            };
-            let disabled = self.current.is_none()
-                && !matches!(
-                    page,
-                    Page::Settings | Page::Events | Page::Adapters | Page::Connections
-                );
-            let name = if page == Page::History && self.is_native() {
-                "流量"
-            } else {
-                name
-            };
-            let button = col()
-                .id(("nav", id))
-                .relative()
-                .items_center()
-                .justify_center()
-                .h(px(if side { 58. } else { 34. }))
-                .w(px(if side { 62. } else { 50. }))
-                .gap(px(3.))
-                .rounded(px(5.))
-                .text_color(if active { p.fg } else { p.muted })
-                .when(side, |s| {
-                    s.child(icon(ico, 17.))
-                        .when(active, |s| s.bg(p.soft).text_color(p.accent))
-                })
-                .child(
-                    div()
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .child(name),
+            .child(
+                p.glyph(
+                    "topmost",
+                    I::Pin,
+                    if self.prefs.layout.topmost {
+                        "取消置顶   Ctrl+Shift+T"
+                    } else {
+                        "置顶显示   Ctrl+Shift+T"
+                    },
+                    self.prefs.layout.topmost,
                 )
-                .when(active && !side, |s| {
-                    s.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .rounded_full()
-                            .w(px(16.))
-                            .h(px(3.))
-                            .bg(p.accent),
-                    )
-                })
-                .when(disabled, |s| s.opacity(0.5))
-                .when(!disabled, |s| {
-                    s.cursor_pointer()
-                        .tab_index(0)
-                        .hover(move |s| s.bg(p.hover))
-                        .focus_visible(move |s| s.bg(p.soft))
-                        .on_click(cx.listener(move |s, _, w, cx| s.change_page(page, w, cx)))
-                });
-            nav = nav.child(button);
-        }
-        nav.flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_topmost(w, cx))),
+            )
     }
 
     fn toolbar(&self, p: Skin, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
@@ -142,25 +76,36 @@ impl Desktop {
             self.page,
             Page::Settings | Page::Events | Page::Adapters | Page::Connections
         ) && self.current.is_some();
+        let compact = width < 840. || (self.scope.is_some() && width < 1010.);
         row()
             .h(px(40.))
             .flex_shrink_0()
             .gap(px(5.))
-            .when(!side, |bar| bar.child(self.navigation(p, false, cx)))
+            .when(!side, |bar| bar.child(self.navigation(p, 0., compact, cx)))
             .when(side, |bar| {
                 bar.child(
                     div()
                         .text_size(px(17.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(TABS.iter().find(|v| v.0 == self.page).unwrap().1),
+                        .child(self.page_name(self.page)),
                 )
             })
             .when_some(self.scope.as_ref().filter(|_| reading), |bar, e| {
+                let title = format!("{} · 取消筛选", e.name);
                 bar.child(p.sep()).child(
                     p.button("clear-scope", true)
-                        .max_w(px((width - 530.).clamp(100., 400.)))
+                        .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                        .max_w(px((width
+                            - if side {
+                                530.
+                            } else if compact {
+                                if self.is_native() { 506. } else { 440. }
+                            } else {
+                                850.
+                            })
+                        .clamp(74., 400.)))
                         .on_click(cx.listener(|s, _, w, cx| s.drill(None, w, cx)))
-                        .child(div().truncate().child(e.name.clone()))
+                        .child(div().min_w_0().truncate().child(e.name.clone()))
                         .child(icon(I::X, 13.)),
                 )
             })
@@ -190,14 +135,17 @@ impl Desktop {
                         })),
                 )
             })
-            .when(reading && width > 770., |bar| {
+            .when(reading, |bar| {
                 bar.child(
                     p.button("source", false)
                         .child(icon(I::Database, 15.))
-                        .child(if self.is_native() {
-                            "本机"
-                        } else {
-                            "GlassWire"
+                        .when(compact, |b| b.w(px(32.)).px_0())
+                        .when(!compact, |b| {
+                            b.child(if self.is_native() {
+                                "本机"
+                            } else {
+                                "GlassWire"
+                            })
                         })
                         .tooltip(|w, cx| Tooltip::new("切换本机监控和导入历史").build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
@@ -209,22 +157,25 @@ impl Desktop {
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
                 )
             })
-            .when(width > 850., |bar| {
+            .when(side || width > 826., |bar| {
                 bar.child(
                     p.glyph("navigation", I::PanelLeft, "切换导航位置   Ctrl+B", side)
-                        .on_click(cx.listener(|s, _, _, cx| s.toggle_side(cx))),
+                        .on_click(cx.listener(|s, _, w, cx| s.toggle_side(w, cx))),
                 )
             })
-            .when(self.monitor.tray.is_some() && width > 800., |s| {
-                s.child(
-                    p.glyph("tray", I::ArrowDownToLine, "收起到系统托盘", false)
-                        .on_click(cx.listener(|s, _, _, _| {
-                            if let Some(tray) = &s.monitor.tray {
-                                tray.hide()
-                            }
-                        })),
-                )
-            })
+            .when(
+                self.monitor.tray.is_some() && (self.scope.is_none() || width > 714.),
+                |s| {
+                    s.child(
+                        p.glyph("tray", I::ArrowDownToLine, "收起到系统托盘", false)
+                            .on_click(cx.listener(|s, _, _, _| {
+                                if let Some(tray) = &s.monitor.tray {
+                                    tray.hide()
+                                }
+                            })),
+                    )
+                },
+            )
             .child(
                 p.glyph(
                     "appearance",
@@ -244,7 +195,7 @@ impl Desktop {
                         .bg(p.raised)
                         .border_color(p.stroke)
                         .child(icon(I::FolderOpen, 16.))
-                        .when(width > 700., |s| s.child("导入"))
+                        .when(!compact, |s| s.child("导入"))
                         .tooltip(|w, cx| {
                             Tooltip::new("从 GlassWire 备份导入   Ctrl+O").build(w, cx)
                         })
@@ -444,11 +395,6 @@ impl Desktop {
         }
         cx.notify();
     }
-    pub fn toggle_side(&mut self, cx: &mut Context<Self>) {
-        self.prefs.side = !self.prefs.side;
-        self.save(cx);
-        cx.notify()
-    }
     pub fn update_theme(&mut self, mode: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.prefs.theme = mode;
         self.apply_theme(w, cx);
@@ -473,7 +419,14 @@ impl Desktop {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                    s.split_origin = Some((e.position.y.into(), s.split));
+                    if e.click_count >= 2 {
+                        s.prefs.layout.share = 570;
+                        s.split_origin = None;
+                        s.save(cx);
+                    } else {
+                        s.split_origin =
+                            Some((e.position.y.into(), s.prefs.layout.chart_fraction()));
+                    }
                     cx.notify();
                 }),
             )
@@ -528,14 +481,15 @@ impl Render for Desktop {
         let p = Skin::new(cx.theme().is_dark());
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
-        let side = self.prefs.side && width > 850.;
-        let work = width - 24. - if side { 70. } else { 0. };
+        let rail = self.prefs.layout.sidebar(self.prefs.side, width);
+        let side = rail > 0.;
+        let work = width - 24. - rail;
         let mut main = col()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .child(self.toolbar(p, width, side, cx));
+            .child(self.toolbar(p, work, side, cx));
         if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
         } else if self.page == Page::Events {
@@ -549,7 +503,7 @@ impl Render for Desktop {
         } else if self.current.is_some() {
             let room = height - 172.;
             let graph_h = if self.page == Page::History {
-                (room * self.split).clamp(164., (room - 138.).max(164.))
+                (room * self.prefs.layout.chart_fraction()).clamp(164., (room - 138.).max(164.))
             } else {
                 (room * 0.30).clamp(142., 232.)
             };
@@ -613,33 +567,42 @@ impl Render for Desktop {
             )
             .on_action(cx.listener(|s, _: &ShowHistory, w, cx| s.change_page(Page::History, w, cx)))
             .on_action(cx.listener(|s, _: &TogglePanel, _, cx| s.toggle_panel(cx)))
-            .on_action(cx.listener(|s, _: &ToggleNavigation, _, cx| s.toggle_side(cx)))
+            .on_action(cx.listener(|s, _: &ToggleNavigation, w, cx| s.toggle_side(w, cx)))
+            .on_action(cx.listener(|s, _: &ToggleTopmost, w, cx| s.toggle_topmost(w, cx)))
+            .on_action(
+                cx.listener(|s, _: &ShowAdapters, w, cx| s.change_page(Page::Adapters, w, cx)),
+            )
             .on_action(cx.listener(|s, _: &FocusGraph, w, cx| s.focus.focus(w, cx)))
             .on_action(cx.listener(|s, _: &LoadBackup, w, cx| s.choose(true, w, cx)))
             .on_key_down(cx.listener(|s, e, w, cx| s.keyboard(e, w, cx)))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                s.resize_sidebar(e.position.x.into(), cx);
                 if let Some((origin, start)) = s.split_origin {
                     let room = f32::from(w.viewport_size().height) - 172.;
-                    s.split = (start + (f32::from(e.position.y) - origin) / room).clamp(0.22, 0.76);
+                    s.prefs.layout.share = ((start + (f32::from(e.position.y) - origin) / room)
+                        .clamp(0.22, 0.76)
+                        * 1000.)
+                        .round() as u16;
                     s.page = Page::History;
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, _, _| {
-                    s.split_origin = None;
-                    s.nav_drag = None;
-                }),
+                cx.listener(|s, _, w, cx| s.finish_resize(w, cx)),
             )
-            .child(self.title(p, width))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, w, cx| s.finish_resize(w, cx)),
+            )
+            .child(self.title(p, width, cx))
             .child(
                 row()
                     .items_start()
                     .flex_1()
                     .min_h_0()
                     .px(px(12.))
-                    .when(side, |s| s.child(self.navigation(p, true, cx)))
+                    .when(side, |s| s.child(self.sidebar(p, rail, cx)))
                     .child(main),
             )
             .child(self.status(p, width).px(px(16.)))

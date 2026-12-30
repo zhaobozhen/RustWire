@@ -260,6 +260,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.select_row(Some(0), cx);
                         }
                         "side" => s.prefs.side = true,
+                        "side-open" => {
+                            s.prefs.side = true;
+                            s.prefs.layout.expanded = true;
+                        }
                         "hosts" => s.change_page(Page::Hosts, window, cx),
                         "apps" => s.change_page(Page::Apps, window, cx),
                         "settings" => s.change_page(Page::Settings, window, cx),
@@ -315,6 +319,8 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 "inputs"
                     | "hover"
                     | "hover-wide"
+                    | "layout"
+                    | "layout-reload"
                     | "drop"
                     | "live"
                     | "selection"
@@ -466,6 +472,84 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             })
             .unwrap();
         }};
+    }
+    if matches!(scene, "layout" | "layout-reload") {
+        if scene == "layout" {
+            key!("ctrl-6");
+            verify!("adapter shortcut", |s| s.page == Page::Adapters);
+            key!("ctrl-1");
+            click!(1082., 21., 1);
+            verify!("pin from title bar", |s| s.prefs.layout.topmost);
+            key!("ctrl-b");
+            verify!("collapse to side rail", |s| s.prefs.side
+                && !s.prefs.layout.expanded);
+            click!(31., 66., 1);
+            verify!("expand side rail", |s| s.prefs.layout.expanded
+                && s.prefs.layout.width == 184);
+            cx.update(|w, cx| {
+                left(
+                    w,
+                    cx,
+                    point(px(192.), px(190.)),
+                    point(px(232.), px(190.)),
+                    1,
+                )
+            })
+            .unwrap();
+            verify!("drag side rail", |s| s.prefs.layout.width.abs_diff(224)
+                <= 1);
+            key!("home");
+            verify!("keyboard rail minimum", |s| s.prefs.layout.width == 80);
+            key!("end");
+            verify!("keyboard rail maximum", |s| s.prefs.layout.width == 320);
+            click!(328., 187., 2);
+            verify!("reset rail width", |s| s.prefs.layout.width == 184);
+            let y = cx
+                .update(|_, cx| {
+                    let b = entity.read(cx).chart_rect.get();
+                    f32::from(b.origin.y + b.size.height) + 67.
+                })
+                .unwrap();
+            cx.update(|w, cx| {
+                left(
+                    w,
+                    cx,
+                    point(px(604.), px(y)),
+                    point(px(604.), px(y + 44.)),
+                    1,
+                )
+            })
+            .unwrap();
+            verify!("resize chart", |s| s.prefs.layout.share > 600);
+        } else {
+            verify!("restore rail, chart and window pin", |s| s.prefs.side
+                && s.prefs.layout.expanded
+                && s.prefs.layout.width == 184
+                && s.prefs.layout.share > 600
+                && s.prefs.layout.topmost);
+        }
+        let top = cx.update(|w, _| crate::tray::is_topmost(w)).unwrap();
+        writeln!(
+            trace,
+            "{} native topmost flag",
+            if top { "PASS" } else { "FAIL" }
+        )
+        .unwrap();
+        if scene == "layout-reload" {
+            key!("ctrl-shift-t");
+            verify!("unpin window", |s| !s.prefs.layout.topmost);
+            let plain = cx.update(|w, _| !crate::tray::is_topmost(w)).unwrap();
+            writeln!(
+                trace,
+                "{} native unpinned flag",
+                if plain { "PASS" } else { "FAIL" }
+            )
+            .unwrap();
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(250))
+            .await;
+        return trace;
     }
     if scene == "live" {
         cx.background_executor()

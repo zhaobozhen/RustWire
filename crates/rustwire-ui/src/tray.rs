@@ -85,14 +85,49 @@ unsafe extern "system" fn procedure(
         DefSubclassProc(hwnd, msg, wp, lp)
     }
 }
+fn window_handle(wnd: &Window) -> Option<HWND> {
+    let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(wnd).ok()?.as_raw() else {
+        return None;
+    };
+    Some(raw.hwnd.get() as HWND)
+}
+
+/// Only the caller's own GPUI window changes Z order. Do not activate or
+/// unhide it, in particular when restoring a saved preference.
+pub fn topmost(wnd: &Window, enabled: bool) -> bool {
+    let Some(hwnd) = window_handle(wnd) else {
+        return false;
+    };
+    let order = if enabled {
+        HWND_TOPMOST
+    } else {
+        HWND_NOTOPMOST
+    };
+    // SAFETY: hwnd is valid for this event on the window's UI thread.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            order,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
+        ) != 0
+    }
+}
+
+#[cfg(feature = "ui-qa")]
+pub fn is_topmost(wnd: &Window) -> bool {
+    window_handle(wnd).is_some_and(|hwnd| unsafe {
+        GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
+    })
+}
+
 pub struct Tray(HWND);
 impl Tray {
     pub fn attach(wnd: &Window) -> Option<Self> {
-        let handle = HasWindowHandle::window_handle(wnd).ok()?.as_raw();
-        let RawWindowHandle::Win32(raw) = handle else {
-            return None;
-        };
-        let hwnd = raw.hwnd.get() as HWND;
+        let hwnd = window_handle(wnd)?;
         unsafe {
             let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
             if SetWindowSubclass(hwnd, Some(procedure), SUBCLASS, taskbar as usize) == 0 {

@@ -622,16 +622,16 @@ impl Desktop {
                     .gap(px(4.))
                     .child(icon(I::PanelLeft, 18.).text_color(p.accent))
                     .child(div().pl(px(6.)).child("导航位置"))
-                    .when(width <= 850., |s| {
-                        s.child(label("窄窗口自动使用顶部", p.muted))
+                    .when(width <= 826., |s| {
+                        s.child(label("窗口宽度 ≤ 850 时使用顶部", p.muted))
                     })
                     .child(fill_space())
                     .children(["顶部", "侧边"].into_iter().enumerate().map(|(i, name)| {
                         p.button(("nav-place", i), self.prefs.side == (i == 1))
                             .child(name)
-                            .on_click(cx.listener(move |s, _, _, cx| {
+                            .on_click(cx.listener(move |s, _, w, cx| {
                                 if s.prefs.side != (i == 1) {
-                                    s.toggle_side(cx)
+                                    s.toggle_side(w, cx)
                                 }
                             }))
                     })),

@@ -9,6 +9,7 @@ use std::{
 pub struct Settings {
     pub theme: usize,
     pub side: bool,
+    pub layout: crate::navigation::Layout,
     pub library_key: String,
     pub archive: bool,
     pub notifications: bool,
@@ -73,6 +74,18 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                             .unwrap_or_default()
                     }
                     Some(("side", "1")) => settings.side = true,
+                    Some(("topmost", "1")) => settings.layout.topmost = true,
+                    Some(("side_open", "1")) => settings.layout.expanded = true,
+                    Some(("side_width", v)) => {
+                        if let Ok(width) = v.parse::<u16>() {
+                            settings.layout.width = width.clamp(80, 320);
+                        }
+                    }
+                    Some(("chart_share", v)) => {
+                        if let Ok(n) = v.parse::<u16>() {
+                            settings.layout.share = n.clamp(220, 760);
+                        }
+                    }
                     Some(("archive", "1")) => settings.archive = true,
                     Some(("source", v)) if valid_key(v) => settings.library_key = v.into(),
                     _ => (),
@@ -126,9 +139,13 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     let path = root.join("rustwire.ini");
     ensure!(!path.is_symlink(), "设置文件不可为链接");
     let text = format!(
-        "appearance={}\nside={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
+        "appearance={}\nside={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
         prefs.theme,
         usize::from(prefs.side),
+        usize::from(prefs.layout.topmost),
+        usize::from(prefs.layout.expanded),
+        prefs.layout.width,
+        prefs.layout.share,
         usize::from(prefs.archive),
         prefs.library_key,
         usize::from(prefs.notifications),
@@ -179,17 +196,30 @@ mod tests {
             archive: true,
             ..Default::default()
         };
+        s.layout.expanded = true;
+        s.layout.width = 219;
+        s.layout.topmost = true;
+        s.layout.share = 444;
         save(&root, &s).unwrap();
         let path = root.join("not-a-rustwire-file.sqlite");
         fs::write(&path, b"keep").unwrap();
         let (lib, old) = read(Some(root.clone())).unwrap();
         assert!(lib.batches.is_empty() && old.side);
+        assert_eq!(old.layout, s.layout);
         s.side = false;
         save(&root, &s).unwrap();
-        let (_, new) = read(Some(root)).unwrap();
+        let (_, new) = read(Some(root.clone())).unwrap();
         assert_eq!(new.theme, 2);
         assert!(!new.side);
         assert_eq!(new.library_key, s.library_key);
         assert_eq!(fs::read(path).unwrap(), b"keep");
+        fs::write(
+            root.join("rustwire.ini"),
+            "side_width=999\nchart_share=0\ntopmost=true\n",
+        )
+        .unwrap();
+        let (_, clamped) = read(Some(root)).unwrap();
+        assert_eq!((clamped.layout.width, clamped.layout.share), (320, 220));
+        assert!(!clamped.layout.topmost);
     }
 }

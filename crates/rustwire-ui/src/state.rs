@@ -117,7 +117,8 @@ pub struct Desktop {
     pub show_down: bool,
     pub show_up: bool,
     pub preset: i64,
-    pub split: f32,
+    pub side_focus: FocusHandle,
+    pub side_drag: Option<(f32, f32)>,
     pub split_origin: Option<(f32, f32)>,
     pub accent_note: String,
     query_stop: Cancel,
@@ -225,7 +226,8 @@ impl Desktop {
             show_down: true,
             show_up: true,
             preset: 300,
-            split: 0.57,
+            side_focus: cx.focus_handle(),
+            side_drag: None,
             split_origin: None,
             accent_note: String::new(),
             query_stop: Cancel::default(),
@@ -239,16 +241,9 @@ impl Desktop {
         s.watch(window, cx);
         s
     }
-    fn plot_width(&self, window: &Window) -> usize {
+    pub(crate) fn plot_width(&self, window: &Window) -> usize {
         let width = f32::from(window.viewport_size().width);
-        (width
-            - 116.
-            - if self.prefs.side && width > 850. {
-                76.
-            } else {
-                0.
-            })
-        .max(100.) as usize
+        (width - 134. - self.prefs.layout.sidebar(self.prefs.side, width)).max(100.) as usize
     }
     pub fn apply_theme(&self, w: &mut Window, cx: &mut Context<Self>) {
         let theme = match self.prefs.theme {
@@ -311,6 +306,10 @@ impl Desktop {
                     Ok((lib, prefs)) => {
                         if id == 1 {
                             s.prefs = prefs;
+                            if s.prefs.layout.topmost && !crate::tray::topmost(w, true) {
+                                s.prefs.layout.topmost = false;
+                                s.toast("置顶失败，请重试", cx);
+                            }
                             s.apply_theme(w, cx);
                         }
                         let desired = prefer.as_ref().unwrap_or(&s.prefs.library_key);

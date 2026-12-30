@@ -9,6 +9,7 @@ mod legacy;
 mod library;
 mod manage;
 mod monitor;
+mod navigation;
 #[cfg(feature = "ui-qa")]
 mod qa;
 mod service;
@@ -39,6 +40,8 @@ actions!(
         ShowHosts,
         ShowHistory,
         ShowConnections,
+        ShowAdapters,
+        ToggleTopmost,
         ShowEvents
     ]
 );
@@ -69,6 +72,8 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("ctrl-3", ShowHosts, None),
             KeyBinding::new("ctrl-4", ShowConnections, None),
             KeyBinding::new("ctrl-5", ShowEvents, None),
+            KeyBinding::new("ctrl-6", ShowAdapters, None),
+            KeyBinding::new("ctrl-shift-t", ToggleTopmost, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

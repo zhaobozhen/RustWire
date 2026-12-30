@@ -305,8 +305,12 @@ impl Desktop {
                 self.change_page(Page::Settings, w, cx);
                 return;
             }
-        } else {
+        } else if self.monitor.status.bounds.is_some() {
             self.live(w, cx)
+        } else {
+            self.change_page(Page::Settings, w, cx);
+            self.toast("本机监控暂无可用历史", cx);
+            return;
         }
         self.save(cx);
         cx.notify()

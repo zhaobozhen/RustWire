@@ -1,0 +1,309 @@
+//! Keep page selection, shortcuts and resize behavior identical for the three
+//! navigation presentations. The minimum window still exposes source switching.
+use crate::{
+    skin::*,
+    state::{Desktop, Page},
+};
+use gpui::{prelude::*, *};
+use gpui_component::tooltip::Tooltip;
+use gpui_kit_assets::IconName as I;
+
+const TABS: [(Page, &str, I, &str); 7] = [
+    (Page::History, "历史", I::ChartSpline, "Ctrl+1"),
+    (Page::Apps, "应用", I::AppWindow, "Ctrl+2"),
+    (Page::Hosts, "主机", I::Globe, "Ctrl+3"),
+    (Page::Connections, "连接", I::ArrowLeftRight, "Ctrl+4"),
+    (Page::Adapters, "网卡", I::Network, "Ctrl+6"),
+    (Page::Events, "事件", I::Bell, "Ctrl+5"),
+    (Page::Settings, "设置", I::Settings, "Ctrl+,"),
+];
+
+const RAIL: f32 = 48.;
+const DEFAULT_WIDTH: u16 = 184;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub expanded: bool,
+    pub width: u16,
+    pub topmost: bool,
+    pub share: u16,
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            expanded: false,
+            width: DEFAULT_WIDTH,
+            topmost: false,
+            share: 570,
+        }
+    }
+}
+impl Layout {
+    pub fn sidebar(self, enabled: bool, viewport: f32) -> f32 {
+        if !enabled || viewport <= 850. {
+            return 0.;
+        }
+        if !self.expanded {
+            return RAIL;
+        }
+        f32::from(self.width).min(viewport - 650.)
+    }
+    fn resize(&mut self, width: f32) {
+        self.expanded = width >= 72.;
+        if self.expanded {
+            self.width = width.round().clamp(80., 320.) as u16;
+        }
+    }
+    pub fn chart_fraction(self) -> f32 {
+        self.share as f32 / 1000.
+    }
+}
+
+impl Desktop {
+    pub fn page_name(&self, page: Page) -> &'static str {
+        if page == Page::History && self.is_native() {
+            "流量"
+        } else {
+            TABS.iter().find(|v| v.0 == page).expect("listed page").1
+        }
+    }
+    pub fn toggle_topmost(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let next = !self.prefs.layout.topmost;
+        if crate::tray::topmost(w, next) {
+            self.prefs.layout.topmost = next;
+            self.save(cx);
+            cx.notify()
+        } else {
+            self.toast("没有更改窗口置顶状态", cx)
+        }
+    }
+    pub fn layout_changed(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let width = self.plot_width(w);
+        if self.filter.width.abs_diff(width) > 24
+            && self.selected.is_none()
+            && self.pinned.is_none()
+        {
+            self.filter.width = width;
+            self.request(cx, true);
+        }
+        self.save(cx);
+        cx.notify();
+    }
+    pub fn toggle_side(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.prefs.side = !self.prefs.side;
+        self.side_drag = None;
+        self.layout_changed(w, cx)
+    }
+    pub fn navigation(&self, p: Skin, side: f32, compact: bool, cx: &mut Context<Self>) -> Div {
+        let vertical = side > 0.;
+        let mut nav = if vertical {
+            col()
+                .w(px(side - 8.))
+                .h_full()
+                .pt(px(3.))
+                .gap(px(4.))
+                .child(
+                    p.glyph(
+                        "expand-nav",
+                        I::Menu,
+                        if compact {
+                            "展开侧栏"
+                        } else {
+                            "收起侧栏"
+                        },
+                        false,
+                    )
+                    .w(px(38.))
+                    .h(px(35.))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.prefs.layout.expanded = !s.prefs.layout.expanded;
+                        s.layout_changed(w, cx)
+                    })),
+                )
+        } else {
+            row().gap(px(2.))
+        };
+        for (id, (page, _, glyph, shortcut)) in TABS.into_iter().enumerate() {
+            let active = self.page == page;
+            let unread = page == Page::Events && self.alerts.unread;
+            let disabled =
+                self.current.is_none() && matches!(page, Page::History | Page::Apps | Page::Hosts);
+            let name = self.page_name(page);
+            if vertical && page == Page::Settings {
+                nav = nav.child(fill_space());
+            }
+            let width = if vertical {
+                side - 8.
+            } else if compact {
+                32.
+            } else {
+                50.
+            };
+            let button = row()
+                .id(("nav", id))
+                .relative()
+                .h(px(if vertical { 38. } else { 34. }))
+                .w(px(width))
+                .flex_shrink_0()
+                .gap(px(6.))
+                .rounded(px(5.))
+                .text_color(if active { p.fg } else { p.muted })
+                .when(!vertical || compact, |s| s.justify_center())
+                .when(vertical && !compact, |s| s.pl(px(11.)))
+                .when(vertical || compact, |s| s.child(icon(glyph, 17.)))
+                .when(!compact, |s| {
+                    s.child(
+                        div()
+                            .truncate()
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .child(name),
+                    )
+                })
+                .when(unread, |s| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .right(px(3.))
+                            .top(px(4.))
+                            .bg(p.accent)
+                            .size(px(5.))
+                            .rounded_full(),
+                    )
+                })
+                .when(active && vertical, |s| {
+                    s.bg(p.soft).text_color(p.accent).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .rounded_full()
+                            .h(px(16.))
+                            .w(px(3.))
+                            .bg(p.accent),
+                    )
+                })
+                .when(active && !vertical, |s| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .rounded_full()
+                            .w(px(16.))
+                            .h(px(3.))
+                            .bg(p.accent),
+                    )
+                })
+                .when(disabled, |s| s.opacity(0.5))
+                .tooltip(move |w, cx| {
+                    Tooltip::new(if disabled {
+                        format!("{name} · 请先连接服务或导入历史")
+                    } else {
+                        format!("{name}   {shortcut}")
+                    })
+                    .build(w, cx)
+                })
+                .when(!disabled, |s| {
+                    s.cursor_pointer()
+                        .tab_index(0)
+                        .hover(move |s| s.bg(p.hover))
+                        .focus_visible(move |s| s.bg(p.soft))
+                        .on_click(cx.listener(move |s, _, w, cx| s.change_page(page, w, cx)))
+                });
+            nav = nav.child(button);
+        }
+        nav.flex_shrink_0()
+    }
+    pub fn sidebar(&self, p: Skin, side: f32, cx: &mut Context<Self>) -> Div {
+        let resize = div()
+            .id("side-resize")
+            .h_full()
+            .w(px(8.))
+            .tab_index(0)
+            .track_focus(&self.side_focus)
+            .cursor(CursorStyle::ResizeLeftRight)
+            .rounded(px(3.))
+            .when(self.side_drag.is_some(), |d| d.bg(p.soft))
+            .hover(move |d| d.bg(p.hover))
+            .focus_visible(move |d| d.bg(p.soft))
+            .tooltip(|w, cx| Tooltip::new("拖动调宽 · 双击重置 · ← → 调整").build(w, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    s.side_focus.focus(w, cx);
+                    if e.click_count >= 2 {
+                        s.side_drag = None;
+                        s.prefs.layout.resize(f32::from(DEFAULT_WIDTH));
+                        s.layout_changed(w, cx);
+                    } else {
+                        s.side_drag = Some((e.position.x.into(), side));
+                        cx.notify()
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
+                let next = match e.keystroke.key.as_str() {
+                    "left" => {
+                        if side <= 80. {
+                            RAIL
+                        } else {
+                            side - 12.
+                        }
+                    }
+                    "right" => {
+                        if side == RAIL {
+                            80.
+                        } else {
+                            side + 12.
+                        }
+                    }
+                    "home" => 80.,
+                    "end" => 320.,
+                    _ => return,
+                };
+                s.prefs.layout.resize(next);
+                s.layout_changed(w, cx);
+                cx.stop_propagation();
+            }));
+        row()
+            .h_full()
+            .pb(px(8.))
+            .flex_shrink_0()
+            .child(self.navigation(p, side, !self.prefs.layout.expanded, cx))
+            .child(resize)
+    }
+    pub fn resize_sidebar(&mut self, x: f32, cx: &mut Context<Self>) {
+        if let Some((at, start)) = self.side_drag {
+            self.prefs.layout.resize(start + x - at);
+            cx.notify();
+        }
+    }
+    pub fn finish_resize(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let side = self.side_drag.take().is_some();
+        let split = self.split_origin.take().is_some();
+        if side || split {
+            self.layout_changed(w, cx)
+        }
+        self.nav_drag = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Layout;
+    #[test]
+    fn narrow_window_preserves_the_preferred_rail_width() {
+        let mut layout = Layout::default();
+        assert_eq!(layout.sidebar(true, 1200.), 48.);
+        layout.resize(500.);
+        assert_eq!(layout.sidebar(true, 1250.), 320.);
+        assert_eq!(layout.sidebar(true, 860.), 210.);
+        assert_eq!(layout.sidebar(true, 640.), 0.);
+        layout.resize(50.);
+        assert!(!layout.expanded);
+        layout.expanded = true;
+        assert_eq!(layout.sidebar(true, 1350.), 320.);
+        assert_eq!(layout.sidebar(false, 1350.), 0.);
+    }
+}
