@@ -185,6 +185,19 @@ impl Desktop {
                         p.grid,
                     );
                 }
+                for gap in &view.gaps {
+                    let x = pos(gap.start, span) * width;
+                    let right = pos(gap.end, span) * width;
+                    rect(
+                        w,
+                        b,
+                        x,
+                        0.,
+                        (right - x).max(2.),
+                        height,
+                        p.warning.opacity(0.16),
+                    );
+                }
                 if down {
                     series(w, b, &view.points, span, limit, p.blue, true)
                 }
@@ -353,6 +366,11 @@ impl Desktop {
             .when_some(cursor.filter(|_| height > 90.), |s, x| {
                 let t = instant(x, span).min(span.1 - 1);
                 let reading = sample(&self.plot().points, t);
+                let gap = self
+                    .plot()
+                    .gaps
+                    .iter()
+                    .find(|gap| gap.start <= t && t < gap.end);
                 let merged = reading.is_some_and(|s| s.intervals > 1);
                 let mut tip = col()
                     .absolute()
@@ -410,6 +428,9 @@ impl Desktop {
                     }
                 } else {
                     tip = tip.child(label("无记录", p.muted))
+                }
+                if let Some(gap) = gap {
+                    tip = tip.child(label(gap.reason.clone(), p.warning));
                 }
                 s.child(tip)
             });

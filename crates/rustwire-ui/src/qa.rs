@@ -56,7 +56,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.monitor.status.at = rustwire_core::now();
                             s.monitor.status.service_started = s.monitor.status.at - 8392;
                             if let Some(b) = s.current.as_mut() {
-                                b.origin = crate::monitor::Origin::Native;
+                                b.origin = crate::monitor::Origin::Native { legacy: false };
                             }
                             s.alerts.feed.policy = Policy {
                                 quota: true,
@@ -196,7 +196,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 m.status = status;
                             }
                             if let Some(b) = s.current.as_mut() {
-                                b.origin = crate::monitor::Origin::Native
+                                b.origin = crate::monitor::Origin::Native { legacy: false }
                             }
                             if scene == "nics" {
                                 s.page = Page::Adapters
@@ -445,6 +445,15 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         key!("escape");
         key!("end");
         verify!("resume timeline", |s| s.monitor.follow);
+        key!("ctrl-3");
+        verify!("native host totals protected", |s| s.view.matches > 0
+            && (!s.monitor.legacy()
+                || s.view.rx == 0
+                || s.view.rows.iter().any(|e| e.host.is_none())
+                || s.view.more));
+        key!("ctrl-2");
+        verify!("native application view", |s| s.view.matches > 0
+            && !s.filter.hosts);
         key!("ctrl-4");
         cx.background_executor()
             .timer(Duration::from_millis(1500))
@@ -466,6 +475,22 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         settle(cx, entity).await;
         verify!("open network events", |s| s.page == Page::Events);
         verify!("quota usage available", |s| s.alerts.feed.month_bytes > 0);
+        let tray_ok = cx
+            .update(|w, cx| {
+                entity.update(cx, |s, _| {
+                    let tray = crate::tray::Tray::attach(w);
+                    let ok = tray.as_ref().is_some_and(|t| t.update("RustWire"));
+                    s.monitor.tray = tray;
+                    ok
+                })
+            })
+            .unwrap();
+        writeln!(
+            trace,
+            "{} create/update tray icon",
+            if tray_ok { "PASS" } else { "FAIL" }
+        )
+        .unwrap();
         key!("ctrl-1");
         return trace;
     }

@@ -67,11 +67,7 @@ impl Desktop {
             (
                 3,
                 if self.filter.hosts {
-                    if self.legacy_endpoint() {
-                        "端点（含本机）"
-                    } else {
-                        "远程主机"
-                    }
+                    "远程主机"
                 } else {
                     "应用名称"
                 },

@@ -17,14 +17,15 @@ use std::{collections::VecDeque, path::PathBuf, time::Duration};
 #[derive(Debug, Clone)]
 pub enum Origin {
     Archive(PathBuf),
-    Native,
+    Native { legacy: bool },
 }
 type Overview = (Vec<Sample>, Vec<(i64, i64)>);
 impl Origin {
     pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
         match self {
             Self::Archive(path) => query::query(path, f, stop),
-            Self::Native => match call(Request::History(f.clone()))? {
+            Self::Native { legacy: true } => crate::legacy::query(f, stop),
+            Self::Native { legacy: false } => match call(Request::History(f.clone()))? {
                 Reply::History(v) => Ok(v),
                 _ => bail!("服务返回了不匹配的查询结果"),
             },
@@ -33,12 +34,18 @@ impl Origin {
     pub fn detail(&self, f: &Filter, e: &Entry, stop: &Cancel) -> Result<Detail> {
         match self {
             Self::Archive(path) => query::detail(path, f, e, stop),
-            Self::Native => match call(Request::Detail {
+            Self::Native { legacy } => match call(Request::Detail {
                 filter: f.clone(),
                 app: e.app,
                 host: e.host.clone(),
             })? {
-                Reply::Detail(v) => Ok(v),
+                Reply::Detail(v) => {
+                    if *legacy {
+                        crate::legacy::sanitize_detail(v, f, e, stop)
+                    } else {
+                        Ok(v)
+                    }
+                }
                 _ => bail!("服务返回了不匹配的明细"),
             },
         }
@@ -49,7 +56,7 @@ impl Origin {
                 query::overview(path, 1040)?,
                 query::coverage(path, &Cancel::default())?,
             )),
-            Self::Native => {
+            Self::Native { .. } => {
                 let overview = self
                     .data(
                         &Filter {
@@ -126,7 +133,7 @@ impl Desktop {
     pub fn is_native(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|b| matches!(b.origin, Origin::Native))
+            .is_some_and(|b| matches!(b.origin, Origin::Native { .. }))
     }
     pub fn legacy_endpoint(&self) -> bool {
         self.is_native() && self.monitor.legacy() && self.filter.protocol != Some(17)
@@ -228,8 +235,13 @@ impl Desktop {
         if let Some(b) = self
             .current
             .as_mut()
-            .filter(|b| matches!(b.origin, Origin::Native))
+            .filter(|b| matches!(b.origin, Origin::Native { .. }))
         {
+            if self.monitor.available {
+                b.origin = Origin::Native {
+                    legacy: self.monitor.legacy(),
+                };
+            }
             if let Some(bounds) = self.monitor.status.bounds {
                 b.bounds = bounds
             }
@@ -260,7 +272,9 @@ impl Desktop {
             self.activate(
                 Batch {
                     key: "native".into(),
-                    origin: Origin::Native,
+                    origin: Origin::Native {
+                        legacy: self.monitor.legacy(),
+                    },
                     bounds,
                     withdrawn: false,
                     size: 0,
@@ -335,7 +349,7 @@ impl Desktop {
             );
             body = body.child(top).child(label(
                 format!(
-                    "累计写入 {} 条 · 丢失 {} · 队列溢出 {} · 回环另计",
+                    "累计写入 {} 条 · ETW 丢失 {} · 溢出 {} 批 · 回环另计",
                     count(state.stored_rows as i64),
                     state.lost,
                     state.dropped
@@ -343,7 +357,7 @@ impl Desktop {
                 p.muted,
             ));
             if monitor.legacy() {
-                body=body.child(div().text_color(p.warning).text_size(px(12.)).child("0.2.0 服务的 TCP 接收端点可能是本机地址。应用用量不受影响，升级服务后新记录将使用修正的方向。"))
+                body=body.child(div().text_color(p.warning).text_size(px(12.)).child("旧版服务不提供可靠的 TCP 接收端点。未归因的下载只计入总量，不归给具体远端。升级后可记录新连接的远端。"))
             }
         } else {
             body = body
@@ -352,7 +366,7 @@ impl Desktop {
                 "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。",
             ))
         }
-        body
+        body.child(p.line()).child(self.service_actions(p, cx))
     }
     pub fn adapters(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let status = &self.monitor.status;

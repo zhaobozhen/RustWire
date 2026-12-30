@@ -75,6 +75,7 @@ pub enum NavigatorDrag {
 
 pub struct Desktop {
     pub page: Page,
+    pub service: crate::service::Maintenance,
     pub alerts: crate::alerts::Alerts,
     pub management: crate::manage::Management,
     pub monitor: crate::monitor::Monitor,
@@ -173,6 +174,7 @@ impl Desktop {
 
         let mut s = Self {
             page: Page::History,
+            service: Default::default(),
             alerts: Default::default(),
             management: Default::default(),
             monitor: Default::default(),
@@ -529,7 +531,9 @@ impl Desktop {
                             }
                         }
                         s.view = Arc::new(view);
-                        s.scroll = UniformListScrollHandle::new();
+                        if !s.monitor.follow {
+                            s.scroll = UniformListScrollHandle::new()
+                        }
                     }
                     Err(e) => {
                         s.error = format!("无法查询：{e}");
@@ -562,6 +566,9 @@ impl Desktop {
         }
         if self.page == Page::Connections && page != Page::Connections {
             self.connections.cancel()
+        }
+        if page != Page::Settings {
+            self.service.confirm = None;
         }
         self.page = page;
         if page == Page::Settings {

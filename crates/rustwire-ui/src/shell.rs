@@ -373,18 +373,30 @@ impl Desktop {
                 if width > 940. {
                     line = line.child(format!("写入 {}", count(m.status.stored_rows as i64)))
                 }
-                if !self.view.gaps.is_empty() || m.status.lost > 0 || m.status.dropped > 0 {
+                if !self.view.gaps.is_empty() && self.is_native() {
+                    line = line.child(label(
+                        format!("当前缺测 {} 段", self.view.gaps.len()),
+                        p.warning,
+                    ));
+                }
+                if m.status.pending > 1 {
+                    line = line.child(label(format!("待写 {} 批", m.status.pending), p.warning));
+                }
+                if (m.status.lost > 0 || m.status.dropped > 0) && width > 755. {
                     line = line.child(label(
                         format!(
-                            "缺测 {} 段 · 丢失 {}",
-                            self.view.gaps.len(),
-                            m.status.lost + m.status.dropped
+                            "服务累计丢失 {} 事件 / {} 批",
+                            m.status.lost, m.status.dropped
                         ),
                         p.warning,
                     ));
                 }
-                if self.legacy_endpoint() && self.filter.hosts {
-                    line = line.child(label("旧服务：TCP 接收端点未核实", p.warning))
+                if self.legacy_endpoint()
+                    && (self.filter.hosts
+                        || self.filter.host.is_some()
+                        || self.filter.port.is_some())
+                {
+                    line = line.child(label("旧版 TCP 接收未归因", p.warning))
                 }
             }
         } else if self.busy {

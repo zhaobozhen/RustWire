@@ -63,6 +63,11 @@ fn bitmap(size: usize) -> Vec<u8> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=RUSTWIRE_BUNDLE_SERVICE_SHA256");
+    if let Ok(digest) = env::var("RUSTWIRE_BUNDLE_SERVICE_SHA256") {
+        assert!(digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit()));
+        println!("cargo:rustc-env=RUSTWIRE_VERIFIED_SERVICE={digest}");
+    }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
     let mut headers = vec![0, 0, 1, 0, sizes.len() as u8, 0];
@@ -102,7 +107,12 @@ fn main() {
     fs::write(&ico, headers).unwrap();
     let rc = dir.join("app.rc");
     let version = env!("CARGO_PKG_VERSION");
-    let numbers = version.replace('.', ",");
+    let numbers = format!(
+        "{},{},{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH")
+    );
     let source = format!(
         r#"
 1 ICON "{}"

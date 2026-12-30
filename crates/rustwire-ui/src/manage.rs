@@ -88,7 +88,7 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
             writer.write_record([
                 view.range.0.to_string(),
                 view.range.1.to_string(),
-                if matches!(origin, Origin::Native) {
+                if matches!(origin, Origin::Native { .. }) {
                     "RustWire"
                 } else {
                     "GlassWire"

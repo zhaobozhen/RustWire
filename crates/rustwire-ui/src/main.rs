@@ -4,11 +4,13 @@ mod calendar;
 mod chart;
 mod connections;
 mod format;
+mod legacy;
 mod library;
 mod manage;
 mod monitor;
 #[cfg(feature = "ui-qa")]
 mod qa;
+mod service;
 mod settings;
 mod shell;
 mod skin;

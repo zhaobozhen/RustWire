@@ -2,7 +2,7 @@
 
 Windows 原生网络流量监控与历史分析工具。选中流量曲线上的一个峰值，找出当时传输数据的应用，再追到它访问的主机和端口。历史记录保存在本机。
 
-桌面端不需要管理员权限。0.1.0 提供独立的 GlassWire 离线历史；0.2 起可选装开机采集服务。所有版本均不修改防火墙。
+**1.0.0-rc.1 · Windows x64**。桌面端和离线查看无需管理员权限。实时按应用采集依赖可选的系统服务。没有云账户、广告、遥测或额外驱动，不修改防火墙。此候选版已在 Windows 11 本机测试，未签名、未公开发布。Windows 10、真实冷启动与 72 小时持续运行仍是正式发版的验收条件。
 
 ## 0.4 事件与数据管理
 
@@ -29,7 +29,15 @@ Windows 原生网络流量监控与历史分析工具。选中流量曲线上的
 
 ## 快速开始
 
-从本地便携包完整解压到可写目录，双击 `RustWire.exe`。如果程序旁的 `Library` 已有导入批次，会直接打开历史；否则在「设置」选择或拖入 GlassWire 备份，预检后确认导入。请只分享空白 ZIP，不要分享含私人历史的程序目录。
+1. 完整解压 ZIP 到可写的本地目录，双击 `RustWire.exe`；或用 MSI 安装当前用户的桌面端，从开始菜单打开。MSI 数字版本 0.99.1 对应 RC1，以便将来升级到 1.0.0。
+2. 「设置 → 本机监控」可安装或更新后台。程序只在确认按钮被点击后请求 Windows UAC，不能绕过系统授权。未更新后台时可继续查看旧服务数据。无服务时仍可看网卡、连接和离线历史。
+3. 从「设置」选择或直接拖入 GlassWire 静态备份。每个来源单独统计；已安装服务时用图表上方的来源按钮在本机和历史库之间切换。只分享空白 ZIP，不要分享含私人历史的程序目录。
+
+### 安装、更新和卸载
+
+- MSI 是当前用户安装，不含自定义操作，不调用系统服务安装。安装在 `%LOCALAPPDATA%\Programs\RustWire`，可从 Windows「已安装的应用」卸载。关闭桌面端再升级。回退桌面端请先卸载新版，再运行旧版安装包，个人数据不属于 MSI 文件组件。
+- 桌面端与服务分别维护。要停止自动采集，先在「设置 → 本机监控」卸载服务，再卸载桌面端。卸载不删除已收集的数据。服务在 `%ProgramFiles%\RustWire`，采集库在 `%ProgramData%\RustWire`，受系统 ACL 保护。使用最初安装服务的管理员账户维护。新版服务升级时先检查点备份，已切换存储布局时拒绝不安全的直接降级。
+- 服务只公开带进程校验、访问控制、大小限制和超时的本地命名管道。读取失败、积压或事件丢失会标注，数据不补零。旧 0.2.0 的入站 TCP 字节仍计入应用合计，但地址和端口无法追溯，不能把它们当作真实远端。
 
 ## 打开桌面版
 
@@ -62,7 +70,7 @@ New-Item -ItemType Directory -Force .local | Out-Null
 
 v3 历史库包含离线解析的应用名、路径、备份内嵌的可用应用图标、IPv4/IPv6 端点和域名映射。不会执行历史路径中的软件，也不会联网获取图标。v2 历史库可继续只读打开，不会自动升级。映射来自整份备份，不能证明当时访问了具体域名。保留原始备份；dev.1 的 v1 文件仍可以命令行校验，查看新维度请导入新文件。
 
-## 产品方向（含后续版本）
+## 产品设计
 
 - **一条时间轴**：实时、5 分钟、1 小时、24 小时、7 天、30 天、全部和自定义。拖选区间联动统计表；应用与主机可反向过滤曲线。
 - **一份本地历史**：保留原始字节数、时间精度和来源。不同精度的同一段流量只计算一次。未采集与零流量分开显示。
@@ -87,7 +95,7 @@ cargo test --workspace --locked
 cargo build --workspace --release --locked
 ```
 
-本地验收使用 Rust 1.101.0 和 Windows 11。便携构建在独立 PowerShell 会话设置 `$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'`，再运行 `cargo build --workspace --release --locked --target x86_64-pc-windows-msvc`。分发只取两个程序、快速开始说明、第三方声明、校验清单和**空** Library 目录，禁止递归打包已使用的数据目录。
+本地验收使用 Rust 1.101.0 和 Windows 11。便携构建在独立 PowerShell 会话设置 `$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'`，再运行 `cargo build --workspace --release --locked --target x86_64-pc-windows-msvc`。分发只取三个程序、快速开始说明、第三方声明、校验清单和**空** Library 目录，禁止递归打包已使用的数据目录。
 
 ### 隔离验证
 
@@ -108,5 +116,13 @@ if (Select-String -Path .local/qa/tests.log -Pattern '^FAIL') { throw '输入回
 ```
 
 独立计时：`cargo run --release --locked -p rustwire-glasswire --example measure -- <历史库.sqlite>`。大样本压测和验收口径见 [开发路线](docs/ROADMAP.md)。
+
+### 发行构建
+
+在上面的静态 CRT 编译完成后，计算同一目标目录下 `rustwire-service.exe` 的 SHA256，设置 `$env:RUSTWIRE_BUNDLE_SERVICE_SHA256` 为该值，再运行相同的静态构建命令。确认第二次生成的服务文件哈希未变化。桌面端仅允许从编译时绑定的同版本程序中显式启动服务管理；不绑定该变量的普通开发构建不展示提权入口。
+
+将三个二进制以 `RustWire.exe`、`RustWire-CLI.exe`、`RustWire-Service.exe` 命名，连同快速开始与第三方许可说明放入空白暂存目录。用 `cargo run --release --locked -p rustwire-package -- <暂存目录> <新文件.msi>` 打包。该工具只读取五个固定文件，使用 Windows 自带 MakeCab 和 Windows Installer API；单个 MSI 路径参数只做核验。附加整型测试版本只用于独立的 RustWireLifecycleCheck 产品，不能作正式安装包。
+
+`cargo run --release --locked -p rustwire-storage --example soak -- 72` 以限速合成负载覆盖 72 个模拟小时、跨月、重开、分层汇总和应用/主机对账，**不能代替 72 小时实机稳定性验收**。命名管道和连接测试需普通 Windows 桌面会话，受限应用容器可能拒绝。
 
 开发约定见 [AGENTS.md](AGENTS.md)。功能状态以路线中的完成项和实际测试结果为准。
