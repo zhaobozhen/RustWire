@@ -199,7 +199,7 @@ impl Reader {
     pub fn alerts(&self, before: i64, kind: Option<Kind>, at: i64) -> Result<Feed> {
         let month = local_month(at)?;
         let mut list = self.db.prepare(
-            "SELECT e.id,e.at,e.kind,coalesce(a.name,''),e.host,e.amount
+            "SELECT e.id,e.at,e.kind,coalesce(a.name,''),e.host,e.amount,e.app
             FROM alerts e LEFT JOIN apps a ON a.id=e.app
             WHERE (?1=0 OR e.id<?1) AND (?2 IS NULL OR e.kind=?2) ORDER BY e.id DESC LIMIT 101",
         )?;
@@ -214,6 +214,7 @@ impl Reader {
                 id: r.get(0)?,
                 at: r.get(1)?,
                 kind: Kind::from_id(r.get(2)?).context("未知事件类型")?,
+                app: r.get(6)?,
                 title: r.get(3)?,
                 host,
                 value: r.get(5)?,

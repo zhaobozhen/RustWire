@@ -147,6 +147,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 };
                                 s.alerts.feed.items.push(Alert {
                                     id: i as i64,
+                                    app: None,
                                     at: rustwire_core::now() - (i as i64 + 1) * 135,
                                     kind,
                                     title: title.into(),

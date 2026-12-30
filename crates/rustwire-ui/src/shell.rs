@@ -91,7 +91,11 @@ impl Desktop {
                 )
             })
             .when_some(self.scope.as_ref().filter(|_| reading), |bar, e| {
-                let title = format!("{} · 取消筛选", e.name);
+                let name = self
+                    .connection_scope
+                    .map(|c| c.caption(&e.name, &self.filter))
+                    .unwrap_or_else(|| e.name.clone());
+                let title = format!("{name} · 取消筛选");
                 bar.child(p.sep()).child(
                     p.button("clear-scope", true)
                         .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
@@ -105,7 +109,7 @@ impl Desktop {
                             })
                         .clamp(74., 400.)))
                         .on_click(cx.listener(|s, _, w, cx| s.drill(None, w, cx)))
-                        .child(div().min_w_0().truncate().child(e.name.clone()))
+                        .child(div().min_w_0().truncate().child(name))
                         .child(icon(I::X, 13.)),
                 )
             })

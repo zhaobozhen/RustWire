@@ -18,6 +18,7 @@ pub struct Connections {
     reverse: bool,
     pub query: String,
     pub picked: Option<Connection>,
+    pub(crate) lookup: Option<rustwire_glasswire::Cancel>,
     stale: bool,
     mode: usize,
     pub paused: bool,
@@ -106,6 +107,7 @@ impl Connections {
         self.visible = matches;
     }
     pub fn search(&mut self, term: &str) {
+        self.cancel_lookup();
         self.query = term.trim().to_owned();
         self.picked = None;
         self.scroll = UniformListScrollHandle::new();
@@ -129,7 +131,13 @@ impl Connections {
         self.rates = rates;
         self.filter()
     }
+    pub(crate) fn cancel_lookup(&mut self) {
+        if let Some(token) = self.lookup.take() {
+            token.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     pub fn cancel(&mut self) {
+        self.cancel_lookup();
         self.seq += 1;
         self.loading = false
     }
@@ -176,6 +184,7 @@ impl Desktop {
         .detach()
     }
     pub fn connection_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.connections.cancel_lookup();
         if self.connections.picked.take().is_none() {
             self.connection_search
                 .update(cx, |v, cx| v.set_value("", w, cx));
@@ -209,26 +218,6 @@ impl Desktop {
         }
         cx.notify()
     }
-    fn open_connection_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(c) = self.connections.picked.clone() else {
-            return;
-        };
-        if !self.monitor.available || self.monitor.status.bounds.is_none() {
-            self.toast("应用历史需要后台服务", cx);
-            return;
-        }
-        self.live(w, cx);
-        self.monitor.follow = false;
-        self.preset(3600, cx);
-        let name = c.app.name().to_owned();
-        self.search
-            .update(cx, |v, cx| v.set_value(name.clone(), w, cx));
-        self.filter.search = name;
-        self.filter.protocol = Some(i64::from(c.key.protocol));
-        self.filter.port = c.key.remote.map(|r| r.port());
-        self.request(cx, false);
-    }
-
     fn conn_row(&self, index: usize, p: Skin, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let model = &self.connections;
         let c = &model.table.rows[model.visible[index]];
@@ -356,6 +345,7 @@ impl Desktop {
                     ))
                     .child(p.glyph("dismiss-socket", I::X, "关闭详情", false).on_click(
                         cx.listener(|s, _, _, cx| {
+                            s.connections.cancel_lookup();
                             s.connections.picked = None;
                             cx.notify()
                         }),
@@ -368,7 +358,17 @@ impl Desktop {
             panel = panel.child(
                 p.button("socket-history", true)
                     .child(icon(I::ChartSpline, 14.))
-                    .child("查看应用和端口历史")
+                    .child(if self.connections.lookup.is_some() {
+                        "正在匹配应用…"
+                    } else if c.key.remote.is_some() {
+                        "查看应用与远端历史"
+                    } else {
+                        "查看应用协议历史"
+                    })
+                    .tooltip(|w, cx| {
+                        Tooltip::new("按应用身份和协议查看最近 1 小时；有远端时同时限定地址和端口")
+                            .build(w, cx)
+                    })
                     .on_click(cx.listener(|s, _, w, cx| s.open_connection_history(w, cx))),
             );
         }

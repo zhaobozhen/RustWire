@@ -77,12 +77,21 @@ fn read_since(
     Ok(result)
 }
 impl Session {
-    fn push(&mut self, at: i64, kind: Kind, title: String, host: Option<String>, value: u64) {
+    fn push(
+        &mut self,
+        at: i64,
+        kind: Kind,
+        app: Option<i64>,
+        title: String,
+        host: Option<String>,
+        value: u64,
+    ) {
         self.next += 1;
         self.seen.push_front(Alert {
             id: self.next,
             at,
             kind,
+            app,
             title,
             host,
             value,
@@ -192,7 +201,7 @@ impl Desktop {
         let bytes = status.totals.total();
         if p.spike && bytes >= p.bytes_per_second && status.at >= session.spike_until {
             session.spike_until = status.at + 600;
-            session.push(status.at, Kind::Spike, "本机合计".into(), None, bytes)
+            session.push(status.at, Kind::Spike, None, "本机合计".into(), None, bytes)
         }
         if session.legacy_busy || status.bounds.is_none() {
             return;
@@ -248,7 +257,7 @@ impl Desktop {
                         && bytes >= p.monthly_bytes
                     {
                         session.quota_month = month;
-                        session.push(at, Kind::Quota, "本月合计".into(), None, bytes);
+                        session.push(at, Kind::Quota, None, "本月合计".into(), None, bytes);
                     }
                     a.last_refresh = at;
                 }
@@ -262,6 +271,7 @@ impl Desktop {
                         session.push(
                             end - 1,
                             Kind::App,
+                            Some(id),
                             row.name,
                             None,
                             row.rx as u64 + row.tx as u64,
@@ -277,6 +287,7 @@ impl Desktop {
                         session.push(
                             end - 1,
                             Kind::Host,
+                            None,
                             "本机".into(),
                             Some(row.name),
                             row.rx as u64 + row.tx as u64,
@@ -346,16 +357,41 @@ impl Desktop {
         };
         self.live(w, cx);
         self.filter.hosts = event.kind == Kind::Host;
-        let q = if let Some(host) = &event.host {
-            host.clone()
-        } else if event.kind == Kind::App {
-            event.title.clone()
-        } else {
-            String::new()
-        };
-        self.search
-            .update(cx, |v, cx| v.set_value(q.clone(), w, cx));
-        self.filter.search = q;
+        let peer = event
+            .host
+            .as_deref()
+            .and_then(|s| s.parse().ok())
+            .map(rustwire_core::ip_blob);
+        if event.app.is_some() || peer.is_some() {
+            self.filter.app = event.app;
+            self.filter.host = peer.clone();
+            let name = match (&event.host, event.app) {
+                (Some(host), Some(_)) => format!("{} · {host}", event.title),
+                (Some(host), None) => host.clone(),
+                _ => event.title.clone(),
+            };
+            self.scope = Some(rustwire_core::Entry {
+                app: event.app,
+                host: peer,
+                name,
+                ..Default::default()
+            });
+            if self.monitor.legacy() && event.kind == Kind::Host {
+                // The compatibility feed can only establish remote UDP traffic.
+                self.filter.protocol = Some(17);
+                self.connection_scope = Some(crate::connection_history::ConnectionScope {
+                    peer: None,
+                    protocol: 17,
+                });
+            }
+        } else if event.kind == Kind::App && !event.title.is_empty() {
+            // An older peer may not expose an ID. Preserve that distinction:
+            // a name is a list search, not an attribution filter on the curve.
+            self.search
+                .update(cx, |v, cx| v.set_value(event.title.clone(), w, cx));
+            self.filter.search = event.title.clone();
+            self.toast("此旧事件仅可按名称筛选列表", cx);
+        }
         self.span(fit(event.at - 30, 60, bounds), true, cx);
     }
 

@@ -70,6 +70,8 @@ pub struct Alert {
     pub id: i64,
     pub at: i64,
     pub kind: Kind,
+    #[serde(default)]
+    pub app: Option<i64>,
     pub title: String,
     pub host: Option<String>,
     pub value: u64,

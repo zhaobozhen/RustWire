@@ -97,7 +97,7 @@ async fn wait(
     false
 }
 
-fn rates() -> bool {
+fn fixture_connections() -> rustwire_collector::connections::Snapshot {
     use rustwire_collector::connections::{Connection, Snapshot, SocketKey};
     let mut table = Snapshot::default();
     for birth in [133900000000000001, 133900000000000002] {
@@ -112,12 +112,17 @@ fn rates() -> bool {
             app: rustwire_core::Process {
                 pid: 2400,
                 created: birth,
-                path: "Orbit Browser.exe".into(),
+                path: r"C:\RustWire Sample\Orbit Browser.exe".into(),
             },
             state: 5,
             bytes: None,
         });
     }
+    table
+}
+
+fn rates() -> bool {
+    let mut table = fixture_connections();
     crate::connections::wire_rates(&mut table)
         && table.rows[0]
             .bytes
@@ -230,6 +235,14 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
     expect!("event opens related time and endpoint", |s| !s.busy
         && s.page == Page::History
         && s.filter.hosts
+        && s.scope.is_some()
+        && s.filter.app.is_some()
+        && s.filter.search.is_empty()
+        && s.filter.host
+            == Some(rustwire_core::ip_blob(
+                "203.0.113.27".parse().unwrap()
+            ))
+        && s.view.tx == 60 * 130_000
         && s.view.matches == 1
         && s.view.covered == 60);
     change(cx, entity, |s, w, cx| {
@@ -326,6 +339,35 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
     expect!("live source restored", |s| !s.busy
         && s.is_native()
         && s.monitor.follow
+        && s.view.matches == 2);
+    change(cx, entity, |s, w, cx| {
+        s.change_page(Page::Connections, w, cx);
+        s.connections.replace(fixture_connections(), false);
+        s.connections.picked = s.connections.table.rows.first().cloned();
+        s.connection_key("enter", w, cx);
+    });
+    expect!(
+        "connection navigates to exact app ID, peer, protocol and port",
+        |s| {
+            s.page == Page::History
+                && !s.busy
+                && s.scope.is_some()
+                && s.filter.app.is_some()
+                && s.filter.host == Some(rustwire_core::ip_blob("203.0.113.27".parse().unwrap()))
+                && s.filter.port == Some(443)
+                && s.filter.protocol == Some(6)
+                && s.filter.search.is_empty()
+                && s.view.matches == 1
+                && s.view.rx > 0
+        }
+    );
+    change(cx, entity, |s, w, cx| s.back(w, cx));
+    expect!("escape restores unrestricted aggregation", |s| !s.busy
+        && s.scope.is_none()
+        && s.filter.app.is_none()
+        && s.filter.host.is_none()
+        && s.filter.port.is_none()
+        && s.filter.protocol.is_none()
         && s.view.matches == 2);
     report
 }

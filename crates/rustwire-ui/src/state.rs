@@ -104,6 +104,7 @@ pub struct Desktop {
     pub detail: Option<Result<query::Detail, String>>,
     pub detail_stop: Cancel,
     pub scope: Option<Entry>,
+    pub connection_scope: Option<crate::connection_history::ConnectionScope>,
     pub scroll: UniformListScrollHandle,
     pub settings_scroll: ScrollHandle,
     pub hover: Option<f32>,
@@ -216,6 +217,7 @@ impl Desktop {
             detail: None,
             detail_stop: Cancel::default(),
             scope: None,
+            connection_scope: None,
             scroll: UniformListScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             hover: None,
@@ -364,6 +366,7 @@ impl Desktop {
             self.prefs.archive = false;
         }
         self.panel = false;
+        self.connection_scope = None;
         self.clear_search(w, cx);
         self.scope = None;
         self.filter = Filter {
@@ -436,8 +439,8 @@ impl Desktop {
     }
     pub fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.filter.search.clear();
-        self.filter.port = None;
-        self.filter.protocol = None;
+        self.filter.port = self.connection_scope.and_then(|v| v.peer.map(|p| p.port()));
+        self.filter.protocol = self.connection_scope.map(|v| v.protocol);
         if !self.search.read(cx).value().is_empty() {
             self.search.update(cx, |v, cx| v.set_value("", w, cx));
         }
@@ -461,6 +464,8 @@ impl Desktop {
         } else {
             q
         };
+        let port = port.or_else(|| self.connection_scope.and_then(|v| v.peer.map(|p| p.port())));
+        let protocol = protocol.or_else(|| self.connection_scope.map(|v| v.protocol));
         if (
             self.filter.search.as_str(),
             self.filter.port,
@@ -842,6 +847,7 @@ impl Desktop {
         {
             return;
         }
+        self.connection_scope = None;
         self.clear_search(w, cx);
         self.filter.app = entry.as_ref().and_then(|e| e.app);
         self.filter.host = entry.as_ref().and_then(|e| e.host.clone());

@@ -2,6 +2,7 @@
 mod alerts;
 mod calendar;
 mod chart;
+mod connection_history;
 mod connections;
 mod format;
 mod hover;
