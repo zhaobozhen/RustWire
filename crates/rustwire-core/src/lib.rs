@@ -81,12 +81,15 @@ pub struct Status {
     pub loopback: Bytes,
     pub lost: u64,
     pub dropped: u64,
+    /// Ticks abandoned by the writer (not ETW or inlet losses).
+    #[serde(default)]
+    pub unsaved: Option<u64>,
     pub store_error: bool,
     pub bounds: Option<(i64, i64)>,
     pub service_started: i64,
     pub stored_rows: u64,
     #[serde(default)]
-    pub pending: usize,
+    pub pending: Option<usize>,
     #[serde(default)]
     pub dns_available: bool,
     pub version: String,
@@ -334,6 +337,9 @@ pub struct Tick {
     pub interfaces: Vec<Interface>,
     pub lost: u64,
     pub dropped: u64,
+    /// Set only by the single writer on the next successful commit.
+    #[serde(skip)]
+    pub unsaved_from: Option<i64>,
     pub stalled: bool,
     pub process_events: bool,
     pub loopback: Bytes,

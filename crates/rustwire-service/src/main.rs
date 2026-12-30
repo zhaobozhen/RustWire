@@ -10,7 +10,7 @@ use std::time::Duration;
 fn diagnosis() -> Result<()> {
     if let Reply::Status(s) = rustwire_ipc::call(Request::Status)? {
         println!(
-            "service={} capture={:?} uptime={}s process_events={} sequence={} adapters={} rows={} lost={} dropped={} store_error={}",
+            "service={} capture={:?} uptime={}s process_events={} sequence={} adapters={} rows={} lost={} dropped={} store_error={} unsaved={} pending={}",
             s.version,
             s.state,
             rustwire_core::now() - s.service_started,
@@ -20,7 +20,11 @@ fn diagnosis() -> Result<()> {
             s.stored_rows,
             s.lost,
             s.dropped,
-            s.store_error
+            s.store_error,
+            s.unsaved
+                .map_or_else(|| "unknown".into(), |v| v.to_string()),
+            s.pending
+                .map_or_else(|| "unknown".into(), |v| v.to_string())
         );
     } else {
         bail!("服务返回错误消息")

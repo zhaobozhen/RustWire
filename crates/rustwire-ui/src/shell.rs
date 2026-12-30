@@ -333,8 +333,11 @@ impl Desktop {
                         p.warning,
                     ));
                 }
-                if m.status.pending > 1 {
-                    line = line.child(label(format!("待写 {} 批", m.status.pending), p.warning));
+                if let Some(n) = m.status.unsaved.filter(|n| *n > 0) {
+                    line = line.child(label(format!("未写入 {n} 批"), p.warning));
+                }
+                if let Some(n) = m.status.pending.filter(|n| *n > 1) {
+                    line = line.child(label(format!("待写 {n} 批"), p.warning));
                 }
                 if (m.status.lost > 0 || m.status.dropped > 0) && width > 755. {
                     line = line.child(label(

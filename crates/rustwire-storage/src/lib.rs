@@ -205,6 +205,33 @@ impl Store {
     /// full-sync rollback journals keep the attached months and index atomic,
     /// including delayed ETW events and inactive seconds at midnight.
     pub fn batch(&mut self, ticks: &[&Tick]) -> Result<()> {
+        // A read transaction can block COMMIT in DELETE-journal mode.
+        // Replay only a known lock conflict after a complete rollback, never
+        // an ambiguous disk error. Bound retries as well as SQLite's wait.
+        let started = std::time::Instant::now();
+        for retry in 0..=5 {
+            match self.batch_once(ticks) {
+                Err(ref err)
+                    if retry < 5
+                        && started.elapsed() < Duration::from_secs(10)
+                        && self.index.is_autocommit()
+                        && matches!(
+                            err.downcast_ref::<rusqlite::Error>()
+                                .and_then(|e| e.sqlite_error_code()),
+                            Some(
+                                rusqlite::ErrorCode::DatabaseBusy
+                                    | rusqlite::ErrorCode::DatabaseLocked
+                            )
+                        ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(25 << retry));
+                }
+                other => return other,
+            }
+        }
+        unreachable!("final attempt always returns")
+    }
+    fn batch_once(&mut self, ticks: &[&Tick]) -> Result<()> {
         if ticks.is_empty() {
             return Ok(());
         }
@@ -259,11 +286,13 @@ impl Store {
             parts.entry(month(flow.at)?).or_default().push(flow);
         }
         let tx = &self.index;
-        if self.previous > 0 && self.previous + 1 < now {
+        let missing = self.previous > 0 && self.previous + 1 < now;
+        let lost_write = tick.unsaved_from.filter(|start| *start < now);
+        if missing {
             gap(
                 tx,
                 self.previous + 1,
-                now,
+                lost_write.unwrap_or(now),
                 if tick.dropped > 0 {
                     "队列溢出"
                 } else {
@@ -271,11 +300,16 @@ impl Store {
                 },
             )?;
         }
+        if let Some(start) = lost_write {
+            gap(tx, start, now, "存储写入失败")?;
+        }
         let issue = if !ok {
             Some(tick.state.description())
         } else if tick.lost > 0 {
             Some("ETW 丢事件".into())
-        } else if tick.dropped > 0 {
+        } else if tick.unsaved_from.is_some() && lost_write.is_none() {
+            Some("存储写入失败".into())
+        } else if tick.dropped > 0 && !missing {
             Some("队列溢出".into())
         } else if tick.stalled || now < self.previous {
             Some("睡眠或时间变化".into())
@@ -426,4 +460,55 @@ fn range(db: &Connection) -> Result<Option<(i64, i64)>> {
             Ok((r.get(0)?, r.get(1)?))
         })?;
     Ok(a.zip(b))
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    #[test]
+    fn transient_writer_and_reader_locks_do_not_lose_or_duplicate_ticks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        store.index.busy_timeout(Duration::from_millis(15)).unwrap();
+        let mut tick = Tick {
+            at: 1_704_067_200,
+            state: CaptureState::Active,
+            flows: vec![rustwire_core::Flow {
+                at: 1_704_067_200,
+                endpoints: rustwire_core::Endpoints {
+                    local: "192.0.2.1:49000".parse().unwrap(),
+                    remote: "203.0.113.2:443".parse().unwrap(),
+                    protocol: 6,
+                },
+                app: rustwire_core::Process::default(),
+                bytes: rustwire_core::Bytes { rx: 21, tx: 9 },
+            }],
+            ..Default::default()
+        };
+        store.record(&tick).unwrap();
+        for hold in ["BEGIN IMMEDIATE", "BEGIN;SELECT * FROM service"] {
+            let lock = Connection::open(dir.path().join("index.sqlite")).unwrap();
+            lock.execute_batch(hold).unwrap();
+            tick.at += 1;
+            tick.flows[0].at = tick.at;
+            let block = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(110));
+                lock.execute_batch("ROLLBACK").unwrap()
+            });
+            let result = store.record(&tick);
+            block.join().unwrap();
+            result.unwrap();
+        }
+        let view = Reader::open(dir.path())
+            .unwrap()
+            .query(&rustwire_core::Filter {
+                width: 8,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(view.covered, 3);
+        assert_eq!((view.rx, view.tx, store.count()), (63, 27, 3));
+        assert!(view.gaps.is_empty());
+    }
 }

@@ -360,6 +360,12 @@ impl Desktop {
                 ),
                 p.muted,
             ));
+            if let Some(n) = state.unsaved.filter(|n| *n > 0) {
+                body = body.child(label(
+                    format!("本次服务运行有 {} 批未写入，恢复后会在时间轴显示缺测。", n),
+                    p.warning,
+                ));
+            }
             if monitor.legacy() {
                 body=body.child(div().text_color(p.warning).text_size(px(12.)).child("旧版服务不提供可靠的 TCP 接收端点。未归因的下载只计入总量，不归给具体远端。升级后可记录新连接的远端。"))
             }

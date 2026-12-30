@@ -14,7 +14,11 @@ use std::{
 };
 
 enum Command {
-    Configure(rustwire_core::Policy, std::sync::mpsc::SyncSender<bool>),
+    Configure(
+        rustwire_core::Policy,
+        Instant,
+        std::sync::mpsc::SyncSender<bool>,
+    ),
     Manage(rustwire_core::Operation),
 }
 pub struct Shared {
@@ -35,6 +39,8 @@ impl Shared {
             status: Mutex::new(Status {
                 version: env!("CARGO_PKG_VERSION").into(),
                 service_started: now(),
+                unsaved: Some(0),
+                pending: Some(0),
                 ..Default::default()
             }),
             wake: Condvar::new(),
@@ -108,7 +114,12 @@ impl Shared {
                     if pending.is_some() || s.maintenance.as_ref().is_some_and(|j| !j.finished) {
                         return Ok(Reply::Error("请等待正在进行的数据操作完成".into()));
                     }
-                    *pending = Some(Command::Configure(policy.clone(), send));
+                    // Do not apply an abandoned change after the UI has timed out.
+                    *pending = Some(Command::Configure(
+                        policy.clone(),
+                        Instant::now() + Duration::from_secs(3),
+                        send,
+                    ));
                 }
                 anyhow::ensure!(recv.recv_timeout(Duration::from_secs(6))?, "设置未保存");
                 Ok(Reply::Settings(policy))
@@ -128,8 +139,8 @@ impl Shared {
     fn commands(&self, store: &mut Store) {
         let command = self.next.lock().unwrap_or_else(|p| p.into_inner()).take();
         match command {
-            Some(Command::Configure(p, sender)) => {
-                let _ = sender.send(store.configure(&p).is_ok());
+            Some(Command::Configure(p, deadline, sender)) => {
+                let _ = sender.send(Instant::now() < deadline && store.configure(&p).is_ok());
             }
             Some(Command::Manage(op)) => {
                 let result = store.maintain(op, &self.cancel, |n| {
@@ -182,14 +193,14 @@ impl Shared {
         s.totals = tick.total().unwrap_or_default();
         s.loopback = tick.loopback;
         s.lost = s.lost.saturating_add(tick.lost);
-        s.pending = pending;
+        s.pending = Some(pending);
         self.wake.notify_all();
     }
     fn saved(&self, store: &Store, result: bool) {
         let recent = store.last_event();
         let bounds = store.bounds();
         let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
-        s.store_error = !result;
+        s.store_error = !result || recent.is_err() || bounds.is_err();
         s.stored_rows = store.count();
         if let Ok(id) = recent {
             s.recent_event = id;
@@ -198,6 +209,52 @@ impl Shared {
             s.bounds = bounds
         }
         self.wake.notify_all();
+    }
+}
+
+struct Writer {
+    store: Store,
+    next_roll: Instant,
+    failed_from: Option<i64>,
+}
+impl Writer {
+    fn new(store: Store) -> Self {
+        Self {
+            store,
+            next_roll: Instant::now(),
+            failed_from: None,
+        }
+    }
+    fn flush(&mut self, shared: &Shared, mut batch: Vec<crate::queue::Queued>) {
+        let Some(first) = batch.first_mut() else {
+            return;
+        };
+        first.tick.unsaved_from = self.failed_from;
+        let start = first.tick.at;
+        let at = batch.last().unwrap().tick.at;
+        let ticks = batch.iter().map(|entry| &entry.tick).collect::<Vec<_>>();
+        let saved = self.store.batch(&ticks).is_ok();
+        if saved {
+            self.failed_from = None;
+        } else {
+            self.failed_from.get_or_insert(start);
+            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+            status.unsaved = Some(
+                status
+                    .unsaved
+                    .unwrap_or_default()
+                    .saturating_add(batch.len() as u64),
+            );
+        }
+        drop(batch);
+        let mut maintenance = true;
+        if saved && Instant::now() >= self.next_roll {
+            maintenance = self.store.compact(at).is_ok();
+            self.next_roll =
+                Instant::now() + Duration::from_secs(if maintenance { 3600 } else { 60 });
+        }
+        shared.saved(&self.store, saved && maintenance);
+        shared.commands(&mut self.store);
     }
 }
 
@@ -217,29 +274,12 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
     let worker = thread::Builder::new()
         .name("rustwire-writer".into())
         .spawn(move || {
-            let mut store = store;
-            let mut next_roll = Instant::now();
-            let mut failed = false;
-            while let Ok(mut first) = recv.recv() {
-                if failed {
-                    first.tick.stalled = true
-                }
+            let mut writer = Writer::new(store);
+            while let Ok(first) = recv.recv() {
                 let batch = std::iter::once(first)
                     .chain(recv.try_iter().take(15))
-                    .collect::<Vec<_>>();
-                let at = batch.last().unwrap().tick.at;
-                let ticks = batch.iter().map(|entry| &entry.tick).collect::<Vec<_>>();
-                let saved = store.batch(&ticks).is_ok();
-                failed = !saved;
-                drop(batch);
-                let mut maintenance = true;
-                if saved && Instant::now() >= next_roll {
-                    maintenance = store.compact(at).is_ok();
-                    next_roll =
-                        Instant::now() + Duration::from_secs(if maintenance { 3600 } else { 60 });
-                }
-                shared.saved(&store, saved && maintenance);
-                shared.commands(&mut store);
+                    .collect();
+                writer.flush(&shared, batch);
             }
         })?;
     ready();
@@ -272,6 +312,86 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
 mod tests {
     use super::*;
     use rustwire_core::{Bytes, CaptureState, Endpoints, Filter, Flow, Operation, Policy, Process};
+    #[test]
+    fn failed_write_is_counted_and_marked_without_losing_the_recovery_second() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = Shared::new(tmp.path().to_owned());
+        let mut writer = Writer::new(Store::open(tmp.path()).unwrap());
+        let (mut send, recv) = crate::queue::channel();
+        let t = 1_704_067_200;
+        let sample = |at| Tick {
+            at,
+            state: CaptureState::Active,
+            ..Default::default()
+        };
+        send.push(sample(t));
+        writer.flush(&shared, recv.try_iter().collect());
+        send.push(sample(t + 1));
+        let mut invalid = sample(t + 2);
+        invalid.flows.push(Flow {
+            at: t + 2,
+            endpoints: Endpoints {
+                protocol: 6,
+                remote: "203.0.113.1:80".parse().unwrap(),
+                local: "192.0.2.1:5000".parse().unwrap(),
+            },
+            bytes: Bytes {
+                rx: u64::MAX,
+                tx: 0,
+            },
+            app: Process {
+                pid: 42,
+                created: 10,
+                path: "bad.exe".into(),
+            },
+        });
+        send.push(invalid);
+        writer.flush(&shared, recv.try_iter().collect());
+        assert!(
+            matches!(shared.reply(Request::Status),Reply::Status(s) if s.store_error&&s.unsaved==Some(2)&&s.dropped==0&&s.lost==0)
+        );
+        send.push(sample(t + 3));
+        writer.flush(&shared, recv.try_iter().collect());
+        assert!(
+            matches!(shared.reply(Request::Status),Reply::Status(s) if !s.store_error&&s.unsaved==Some(2))
+        );
+        let view = Reader::open(tmp.path())
+            .unwrap()
+            .query(&Filter {
+                width: 4,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(view.covered, 2);
+        assert_eq!(view.gaps.len(), 1);
+        let gap = &view.gaps[0];
+        assert_eq!(
+            (gap.start, gap.end, gap.reason.as_str()),
+            (t + 1, t + 3, "存储写入失败")
+        );
+        assert_eq!(send.pending(), 0);
+    }
+
+    #[test]
+    fn timed_out_config_is_not_applied_on_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = Shared::new(tmp.path().to_owned());
+        let mut store = Store::open(tmp.path()).unwrap();
+        let (send, recv) = sync_channel(1);
+        let policy = Policy {
+            quota: true,
+            ..Default::default()
+        };
+        *shared.next.lock().unwrap() = Some(Command::Configure(policy, Instant::now(), send));
+        shared.commands(&mut store);
+        assert!(!recv.recv().unwrap());
+        let reader = Reader::open(tmp.path()).unwrap();
+        assert_eq!(
+            reader.alerts(0, None, now()).unwrap().policy,
+            Policy::default()
+        );
+    }
+
     #[test]
     fn complete_local_protocol_against_temporary_history() {
         let tmp = tempfile::tempdir().unwrap();
