@@ -98,7 +98,7 @@ fn series(
 }
 
 impl Desktop {
-    fn graph_pointer(&mut self, x: f32, cx: &mut Context<Self>) {
+    pub(crate) fn graph_pointer(&mut self, x: f32, cx: &mut Context<Self>) {
         if self.hover != Some(x) {
             self.hover = Some(x);
             cx.notify()
@@ -115,13 +115,13 @@ impl Desktop {
         } else if d.abs() * f32::from(self.chart_rect.get().size.width) > 4. {
             let first = instant(x.min(drag.x), (a, z));
             let last = instant(x.max(drag.x), (a, z));
-            self.span((first, last.max(first + 1)), true, cx)
+            self.pin((first, last.max(first + 1)), cx)
         } else {
             let t = instant(x, (a, z)).min(z - 1);
-            if let Some(s) = sample(&self.view.points, t) {
-                self.span((s.time, s.end), true, cx)
+            if let Some(s) = sample(&self.plot().points, t) {
+                self.pin((s.time, s.end), cx)
             } else {
-                self.span((t, t + 1), true, cx)
+                self.pin((t, t + 1), cx)
             }
         }
         cx.notify();
@@ -134,7 +134,8 @@ impl Desktop {
         height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let view = self.view.clone();
+        let selection = self.pinned.as_ref().map(|_| self.range());
+        let view = self.plot().clone();
         let span = view.range;
         let dt = (span.1 - span.0).max(1);
         let down = self.show_down;
@@ -189,6 +190,13 @@ impl Desktop {
                 }
                 if up {
                     series(w, b, &view.points, span, limit, p.teal, false)
+                }
+                if let Some((lo, hi)) = selection {
+                    let a = pos(lo, span) * width;
+                    let z = pos(hi, span) * width;
+                    rect(w, b, a, 0., (z - a).max(2.), height, p.accent.opacity(0.14));
+                    rect(w, b, a, 0., 1., height, p.accent);
+                    rect(w, b, z, 0., 1., height, p.accent);
                 }
                 if let Some(x) = cursor {
                     if let Some(d) = drag
@@ -290,17 +298,25 @@ impl Desktop {
                 }
             }))
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|s, _, _, cx| s.preset(300, cx)),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     s.focus.focus(w, cx);
                     let x = relative_x(e.position.x, s.chart_rect.get());
-                    if s.busy || s.view.range.1 <= s.view.range.0 {
+                    if e.click_count >= 2 {
+                        s.preset(0, cx);
+                        return;
+                    }
+                    if s.busy || s.plot().range.1 <= s.plot().range.0 {
                         return;
                     }
                     s.drag = Some(Drag {
                         x,
                         pan: e.modifiers.shift,
-                        initial: s.view.range,
+                        initial: s.plot().range,
                     });
                     s.hover = Some(x);
                     cx.notify()
@@ -325,7 +341,7 @@ impl Desktop {
                 cx.stop_propagation()
             }))
             .child(plot)
-            .when(self.view.covered == 0 && !self.busy, |s| {
+            .when(self.plot().covered == 0 && !self.busy, |s| {
                 s.child(
                     row()
                         .absolute()
@@ -336,7 +352,7 @@ impl Desktop {
             })
             .when_some(cursor.filter(|_| height > 90.), |s, x| {
                 let t = instant(x, span).min(span.1 - 1);
-                let reading = sample(&self.view.points, t);
+                let reading = sample(&self.plot().points, t);
                 let mut tip = col()
                     .absolute()
                     .top(px(5.))
@@ -373,12 +389,52 @@ impl Desktop {
             .child(x_labels)
     }
 
+    fn start_navigation(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        use crate::state::NavigatorDrag;
+        if e.click_count >= 2 {
+            self.preset(0, cx);
+            return;
+        }
+        let Some(b) = self.current.as_ref() else {
+            return;
+        };
+        let area = self.overview_rect.get();
+        let x = relative_x(e.position.x, area);
+        let (a, z) = self.viewport();
+        let t = instant(x, b.bounds);
+        let left = pos(a, b.bounds);
+        let right = pos(z, b.bounds);
+        let w = f32::from(area.size.width);
+        self.nav_drag = Some(if (left - x).abs() * w < 5. && (right - left) * w > 14. {
+            NavigatorDrag::From(z)
+        } else if (right - x).abs() * w < 5. && (right - left) * w > 14. {
+            NavigatorDrag::To(a)
+        } else {
+            NavigatorDrag::Move {
+                offset: if (a..z).contains(&t) {
+                    t - a
+                } else {
+                    (z - a) / 2
+                },
+                span: z - a,
+            }
+        });
+        self.navigate_overview(e.position.x, cx);
+    }
     fn navigate_overview(&mut self, cursor: Pixels, cx: &mut Context<Self>) {
+        use crate::state::NavigatorDrag;
         let Some(batch) = &self.current else { return };
-        let (a, z) = self.range();
-        let span = z - a;
         let t = instant(relative_x(cursor, self.overview_rect.get()), batch.bounds);
-        let next = fit(t - span / 2, span, batch.bounds);
+        let next = match self.nav_drag {
+            Some(NavigatorDrag::From(z)) => (t.min(z - 1), z),
+            Some(NavigatorDrag::To(a)) => (a, t.max(a + 1)),
+            Some(NavigatorDrag::Move { offset, span }) => fit(t - offset, span, batch.bounds),
+            None => return,
+        };
+        if next == self.viewport() {
+            return;
+        }
+        self.pinned = None;
         self.filter.start = next.0;
         self.filter.end = next.1;
         self.preset = -1;
@@ -388,7 +444,7 @@ impl Desktop {
     fn navigator(&self, p: Skin, cx: &mut Context<Self>) -> impl IntoElement {
         let rect_cell = self.overview_rect.clone();
         let points: Arc<Vec<Sample>> = self.overview.clone();
-        let span = self.range();
+        let span = self.viewport();
         let extent = self.current.as_ref().map(|b| b.bounds).unwrap_or(span);
         let graph = canvas(
             |_, _, _| (),
@@ -423,13 +479,10 @@ impl Desktop {
             .cursor(CursorStyle::OpenHand)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                    s.nav_drag = true;
-                    s.navigate_overview(e.position.x, cx)
-                }),
+                cx.listener(|s, e: &MouseDownEvent, _, cx| s.start_navigation(e, cx)),
             )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
-                if s.nav_drag && e.pressed_button == Some(MouseButton::Left) {
+                if s.nav_drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
                     s.navigate_overview(e.position.x, cx)
                 }
             }))
@@ -470,10 +523,32 @@ impl Desktop {
             .flex_shrink_0()
             .child(icon(I::Activity, 16.).text_color(p.accent))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("传输速率"));
-        if let Some(x) = self.hover {
-            let t = instant(x, self.view.range).min(self.view.range.1 - 1);
+        if self.pinned.is_some() {
+            let (a, b) = self.range();
+            tools = tools
+                .child(label(
+                    if width < 770. {
+                        duration(b - a)
+                    } else if date(a) == date(b) {
+                        format!("{} 至 {}", stamp(a), time(b, "%H:%M:%S"))
+                    } else {
+                        format!("{} 至 {}", date(a), date(b))
+                    },
+                    p.accent,
+                ))
+                .child(
+                    p.button("zoom-pin", true)
+                        .child("放大到所选")
+                        .on_click(cx.listener(|s, _, _, cx| s.span(s.range(), true, cx))),
+                )
+                .child(
+                    p.glyph("unpin", I::X, "清除选区   Esc", false)
+                        .on_click(cx.listener(|s, _, _, cx| s.unpin(cx))),
+                );
+        } else if let Some(x) = self.hover {
+            let t = instant(x, self.plot().range).min(self.plot().range.1 - 1);
             tools = tools.child(label(stamp(t), p.muted));
-            if let Some(point) = sample(&self.view.points, t) {
+            if let Some(point) = sample(&self.plot().points, t) {
                 tools = tools
                     .child(label(format!("↓ {}", rate(point.rx)), p.down_text))
                     .child(label(format!("↑ {}", rate(point.tx)), p.up_text));

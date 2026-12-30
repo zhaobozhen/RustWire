@@ -148,9 +148,7 @@ impl Desktop {
                         s.drill(Some(row.clone()), w, cx)
                     }
                 } else {
-                    s.selected = if s.selected == Some(i) { None } else { Some(i) };
-                    s.panel = s.selected.is_some();
-                    cx.notify()
+                    s.select_row((s.selected != Some(i)).then_some(i), cx)
                 }
             }))
             .child(
@@ -172,19 +170,23 @@ impl Desktop {
                         .text_color(p.muted),
                     )
                     .child(
-                        icon(
-                            if entry.app.is_some() {
-                                I::AppWindow
-                            } else {
-                                I::Globe
-                            },
-                            16.,
-                        )
-                        .text_color(if selected {
-                            p.accent
+                        if let Some(pic) = entry.app.and_then(|id| self.icons.get(&id)) {
+                            img(pic.clone())
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .into_any_element()
                         } else {
-                            p.muted
-                        }),
+                            icon(
+                                if entry.app.is_some() {
+                                    I::AppWindow
+                                } else {
+                                    I::Globe
+                                },
+                                16.,
+                            )
+                            .text_color(if selected { p.accent } else { p.muted })
+                            .into_any_element()
+                        },
                     )
                     .child(
                         div()
@@ -321,7 +323,21 @@ impl Desktop {
             row()
                 .gap(px(6.))
                 .flex_shrink_0()
-                .child(icon(title_icon, 20.).text_color(p.accent))
+                .child(
+                    if let Some(pic) = row_data
+                        .and_then(|e| e.app)
+                        .and_then(|id| self.icons.get(&id))
+                    {
+                        img(pic.clone())
+                            .size(px(21.))
+                            .flex_shrink_0()
+                            .into_any_element()
+                    } else {
+                        icon(title_icon, 20.)
+                            .text_color(p.accent)
+                            .into_any_element()
+                    },
+                )
                 .child(
                     div()
                         .truncate()
@@ -423,6 +439,53 @@ impl Desktop {
                     .child(fill_space())
                     .child(quantity(v)),
             )
+        }
+        if let Some(entry) = row_data {
+            panel = panel.child(p.line());
+            match &self.detail {
+                None => panel = panel.child(label("正在读取明细…", p.muted)),
+                Some(Err(e)) => panel = panel.child(label(e.clone(), p.warning)),
+                Some(Ok(d)) => {
+                    for (title, text) in [
+                        ("首条记录", stamp(d.first)),
+                        ("末段截止", stamp(d.end)),
+                        (
+                            if entry.app.is_some() {
+                                "关联主机"
+                            } else {
+                                "关联应用"
+                            },
+                            format!("{} 个", d.peers),
+                        ),
+                    ] {
+                        panel = panel.child(
+                            row()
+                                .justify_between()
+                                .child(label(title, p.muted))
+                                .child(label(text, p.fg)),
+                        );
+                    }
+                    panel = panel.child(p.line()).child(
+                        row()
+                            .justify_between()
+                            .child(label("远程端口 / 协议编号", p.muted))
+                            .child(label("流量", p.muted)),
+                    );
+                    for port in &d.endpoints {
+                        let key = format!(
+                            "{} / #{}",
+                            port.number.map_or_else(|| "未知".into(), |v| v.to_string()),
+                            port.protocol.map_or_else(|| "?".into(), |v| v.to_string())
+                        );
+                        panel = panel.child(
+                            row()
+                                .justify_between()
+                                .child(key)
+                                .child(amount(port.rx as f64 + port.tx as f64)),
+                        );
+                    }
+                }
+            }
         }
         panel
     }

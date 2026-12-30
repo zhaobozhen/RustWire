@@ -26,14 +26,7 @@ impl Desktop {
                     .gap(px(9.))
                     .pl(px(5.))
                     .w(px((width - search_width) * 0.5 - 10.))
-                    .child(
-                        row()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .size(px(23.))
-                            .bg(rgb(0x135caa))
-                            .child(icon(I::Activity, 17.).text_color(white())),
-                    )
+                    .child(img(self.brand.clone()).size(px(23.)).flex_shrink_0())
                     .child(
                         div()
                             .text_size(px(14.))
@@ -365,11 +358,14 @@ impl Desktop {
             return;
         }
         match e.keystroke.key.as_str() {
-            "left" => self.pan(-0.25, cx),
-            "right" => self.pan(0.25, cx),
+            "left" | "right" => {
+                let dir = if e.keystroke.key == "left" { -1 } else { 1 };
+                self.move_point(dir * if e.keystroke.modifiers.shift { 10 } else { 1 }, cx)
+            }
             "+" | "=" => self.zoom(0.5, 0.5, cx),
             "-" => self.zoom(0.5, 2., cx),
-            "home" => self.preset(0, cx),
+            "home" => self.move_point(0, cx),
+            "0" => self.preset(0, cx),
             "end" => self.preset(300, cx),
             "up" | "down" if !self.view.rows.is_empty() => {
                 let last = self.view.rows.len() - 1;
@@ -378,8 +374,7 @@ impl Desktop {
                     Some(n) if e.keystroke.key == "up" => n.saturating_sub(1),
                     Some(n) => (n + 1).min(last),
                 };
-                self.selected = Some(index);
-                self.panel = true;
+                self.select_row(Some(index), cx);
                 self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                 cx.notify()
             }
@@ -468,7 +463,7 @@ impl Render for Desktop {
                 MouseButton::Left,
                 cx.listener(|s, _, _, _| {
                     s.split_origin = None;
-                    s.nav_drag = false;
+                    s.nav_drag = None;
                 }),
             )
             .child(self.title(p, width))

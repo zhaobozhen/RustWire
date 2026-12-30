@@ -48,13 +48,25 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     s.apply_theme(window, cx);
                     match scene.as_str() {
                         "details" => {
-                            s.selected = Some(0);
-                            s.panel = true;
+                            s.select_row(Some(0), cx);
                         }
                         "side" => s.prefs.side = true,
                         "hosts" => s.change_page(Page::Hosts, window, cx),
                         "apps" => s.change_page(Page::Apps, window, cx),
                         "settings" => s.change_page(Page::Settings, window, cx),
+                        "preview" | "cycle" | "import" | "problem" => {
+                            s.change_page(Page::Settings, window, cx);
+                            let folder = if scene == "problem" {
+                                "missing"
+                            } else {
+                                "backup"
+                            };
+                            s.preflight(s.library.root.parent().unwrap().join(folder), cx);
+                        }
+                        "error" => {
+                            s.begin_custom(window, cx);
+                            s.date_error = "起点应早于终点".into()
+                        }
                         "custom" => s.begin_custom(window, cx),
                         "hover" => s.hover = Some(0.42),
                         "all" => s.preset(0, cx),
@@ -88,6 +100,25 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     w.draw(cx).clear(cx)
                 })
                 .unwrap();
+            }
+            if matches!(
+                scene.as_str(),
+                "inputs"
+                    | "selection"
+                    | "cycle"
+                    | "import"
+                    | "preview"
+                    | "problem"
+                    | "present"
+                    | "real"
+                    | "bench"
+            ) {
+                let report = workflow(cx, &entity, &scene).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            if scene == "real" {
+                let _ = cx.update(|w, _| w.remove_window());
+                return;
             }
             let capture = cx.update(|w, cx| {
                 use image::GenericImageView;
@@ -130,4 +161,351 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             let _ = cx.update(|w, _| w.remove_window());
         })
         .detach();
+}
+
+async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
+    for _ in 0..500 {
+        cx.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
+        let ready = cx
+            .update(|w, cx| {
+                let s = entity.read(cx);
+                if s.loading || s.busy || s.transfer.working() {
+                    return false;
+                }
+                w.refresh();
+                w.draw(cx).clear(cx);
+                true
+            })
+            .unwrap();
+        if ready {
+            return;
+        }
+    }
+}
+
+fn left(window: &mut Window, cx: &mut App, at: Point<Pixels>, to: Point<Pixels>, count: usize) {
+    window.simulate_mouse_move(at, cx);
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        }),
+        cx,
+    );
+    if at != to {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            cx,
+        );
+    }
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            position: to,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        }),
+        cx,
+    );
+}
+
+async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: &str) -> String {
+    use crate::state::Transfer;
+    use std::fmt::Write;
+    let mut trace = String::new();
+    macro_rules! verify {
+        ($name:expr,$test:expr) => {{
+            settle(cx, entity).await;
+            let ok = cx
+                .update(|_, cx| {
+                    let s = entity.read(cx);
+                    let check: fn(&Desktop) -> bool = $test;
+                    check(s) && !s.busy && !s.loading && s.error.is_empty()
+                })
+                .unwrap();
+            writeln!(trace, "{} {}", if ok { "PASS" } else { "FAIL" }, $name).unwrap();
+        }};
+    }
+    macro_rules! key {
+        ($value:expr) => {{
+            cx.update(|w, cx| w.dispatch_keystroke(Keystroke::parse($value).unwrap(), cx))
+                .unwrap();
+        }};
+    }
+    macro_rules! click {
+        ($x:expr,$y:expr,$count:expr) => {{
+            cx.update(|w, cx| {
+                let at = point(px($x), px($y));
+                left(w, cx, at, at, $count)
+            })
+            .unwrap();
+        }};
+    }
+    if scene == "problem" {
+        verify!("preflight error", |s| matches!(
+            s.transfer,
+            Transfer::Problem(_)
+        ));
+        return trace;
+    }
+    if matches!(scene, "preview" | "cycle" | "import") {
+        verify!("preflight ready", |s| matches!(
+            s.transfer,
+            Transfer::Ready(_)
+        ));
+        if scene == "preview" {
+            return trace;
+        }
+        cx.update(|w, cx| entity.update(cx, |s, cx| s.publish(w, cx)))
+            .unwrap();
+        verify!("import completed", |s| matches!(
+            s.transfer,
+            Transfer::Complete(_)
+        ) && s.current.is_some()
+            && s.view.rx > 0);
+        if scene == "cycle" {
+            // Only mutate the local disposable fixture created by the UI test.
+            let admitted = cx
+                .update(|_, cx| {
+                    let s = entity.read(cx);
+                    s.library.root.ends_with("importcycle/Library")
+                        && s.library.batches.len() == 1
+                        && s.current.is_some()
+                })
+                .unwrap();
+            if !admitted {
+                trace.push_str("FAIL missing dedicated synthetic fixture\n");
+                return trace;
+            }
+            cx.update(|w, cx| {
+                entity.update(cx, |s, cx| {
+                    s.toggle_batch(s.current.clone().unwrap(), w, cx)
+                })
+            })
+            .unwrap();
+            verify!("withdraw", |s| s.current.is_none()
+                && s.library.batches.first().is_some_and(|b| b.withdrawn));
+            cx.update(|w, cx| {
+                entity.update(cx, |s, cx| {
+                    if let Some(b) = s.library.batches.first().filter(|b| b.withdrawn) {
+                        s.toggle_batch(b.clone(), w, cx)
+                    }
+                })
+            })
+            .unwrap();
+            verify!("restore", |s| s.current.is_some()
+                && s.view.rx > 0
+                && s.view.covered == 300);
+        }
+        return trace;
+    }
+    verify!("startup", |s| s.current.is_some()
+        && s.view.covered > 0
+        && s.view.matches > 0);
+    if scene == "present" {
+        let ticks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let interval = cx
+            .update(|w, cx| {
+                let hz = w.refresh_interval(cx);
+                request_frames(w, entity.clone(), ticks.clone());
+                hz
+            })
+            .unwrap();
+        for _ in 0..100 {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            if ticks.borrow().len() >= 160 {
+                break;
+            }
+        }
+        let ticks = ticks.borrow();
+        let mut gaps = ticks
+            .windows(2)
+            .skip(11)
+            .map(|pair| pair[1].duration_since(pair[0]).as_secs_f64() * 1000.)
+            .collect::<Vec<_>>();
+        gaps.sort_by(f64::total_cmp);
+        writeln!(
+            trace,
+            "requested 160 GPUI frames, observed {} callbacks; display interval {interval:?}",
+            ticks.len()
+        )
+        .unwrap();
+        if let Some(p95) = gaps.get(gaps.len() * 95 / 100) {
+            writeln!(
+                trace,
+                "interval ms: median {:.2} p95 {:.2} max {:.2}",
+                gaps[gaps.len() / 2],
+                p95,
+                gaps[gaps.len() - 1]
+            )
+            .unwrap();
+        }
+        return trace;
+    }
+    if scene == "bench" {
+        let begin = std::time::Instant::now();
+        let count = 120;
+        for i in 0..count {
+            cx.update(|w, cx| {
+                let b = entity.read(cx).chart_rect.get();
+                w.simulate_mouse_move(
+                    b.origin + point(b.size.width * (i as f32 / count as f32), px(20.)),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            })
+            .unwrap()
+        }
+        writeln!(
+            trace,
+            "{} in-process frame builds in {:?}",
+            count,
+            begin.elapsed()
+        )
+        .unwrap();
+        return trace;
+    }
+    if scene == "real" {
+        cx.update(|_, cx| {
+            let s = entity.read(cx);
+            writeln!(
+                trace,
+                "latest rows={} loaded_icons={} coverage={}s",
+                s.view.matches,
+                s.icons.len(),
+                s.view.covered
+            )
+            .unwrap();
+        })
+        .unwrap();
+        key!("down");
+        settle(cx, entity).await;
+        verify!("metadata", |s| s.selected == Some(0)
+            && s.detail
+                .as_ref()
+                .is_some_and(|d| d.as_ref().is_ok_and(|r| r.peers > 0)));
+        key!("escape");
+        key!("0");
+        verify!("all time", |s| s.view.range == s.view.bounds
+            && s.view.rx > 0);
+        key!("ctrl-3");
+        verify!("hosts", |s| s.filter.hosts && !s.view.rows.is_empty());
+        key!("end");
+        verify!("latest", |s| s.preset == 300 && s.view.covered > 0);
+        return trace;
+    }
+    cx.update(|w, cx| {
+        let b = entity.read(cx).chart_rect.get();
+        left(
+            w,
+            cx,
+            b.origin + point(b.size.width * 0.22, px(20.)),
+            b.origin + point(b.size.width * 0.59, px(20.)),
+            1,
+        );
+    })
+    .unwrap();
+    verify!("drag to select", |s| s.pinned.is_some()
+        && (109..=113).contains(&s.view.covered)
+        && s.plot().covered == 300);
+    if scene == "selection" {
+        return trace;
+    }
+    key!("escape");
+    verify!("clear selection", |s| s.pinned.is_none()
+        && s.view.covered == 300);
+    key!("right");
+    verify!("pin one bucket", |s| s.view.covered == 1
+        && s.pinned.is_some());
+    key!("shift-right");
+    verify!("advance ten buckets", |s| s.view.range.0
+        == s.plot().range.0 + 10);
+    key!("escape");
+    settle(cx, entity).await;
+    cx.update(|w, cx| {
+        let b = entity.read(cx).chart_rect.get();
+        let center = b.origin + point(b.size.width * 0.5, px(20.));
+        w.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Lines(point(0., 1.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    verify!("wheel zoom", |s| s.view.covered < 300
+        && s.view.covered > 30);
+    key!("end");
+    verify!("latest", |s| s.view.covered == 300);
+    click!(88., 62., 1);
+    verify!("app tab", |s| s.page == Page::Apps && !s.filter.hosts);
+    click!(142., 62., 1);
+    verify!("host tab", |s| s.page == Page::Hosts && s.filter.hosts);
+    key!("ctrl-1");
+    verify!("history shortcut", |s| s.page == Page::History);
+    key!("ctrl-2");
+    verify!("app shortcut", |s| s.page == Page::Apps);
+    key!("ctrl-1");
+    settle(cx, entity).await;
+    let y = cx
+        .update(|_, cx| {
+            let b = entity.read(cx).chart_rect.get();
+            f32::from(b.origin.y + b.size.height) + 160.
+        })
+        .unwrap();
+    click!(140., y, 1);
+    verify!("row click", |s| s.selected == Some(0) && s.panel);
+    click!(140., y, 2);
+    verify!("row double-click", |s| s.scope.is_some()
+        && s.filter.hosts
+        && s.view.matches == 2);
+    key!("escape");
+    verify!("remove filter", |s| s.scope.is_none() && !s.filter.hosts);
+    key!("ctrl-f");
+    settle(cx, entity).await;
+    for key in ["o", "r", "b", "i", "t"] {
+        key!(key);
+    }
+    verify!("type search", |s| s.view.matches == 1
+        && s.filter.search.eq_ignore_ascii_case("orbit"));
+    key!("escape");
+    verify!("escape search", |s| s.view.matches == 16
+        && s.filter.search.is_empty());
+    key!("ctrl-l");
+    key!("0");
+    verify!("full range", |s| s.view.matches == 190 && s.view.more);
+    key!("end");
+    verify!("reset", |s| s.view.matches == 16 && s.page == Page::History);
+    trace
+}
+
+fn request_frames(
+    window: &Window,
+    entity: Entity<Desktop>,
+    ticks: std::rc::Rc<std::cell::RefCell<Vec<std::time::Instant>>>,
+) {
+    window.on_next_frame(move |w, cx| {
+        ticks.borrow_mut().push(std::time::Instant::now());
+        let n = ticks.borrow().len();
+        let b = entity.read(cx).chart_rect.get();
+        w.simulate_mouse_move(
+            b.origin + point(b.size.width * (n as f32 / 165.), px(16.)),
+            cx,
+        );
+        if n < 160 {
+            request_frames(w, entity, ticks)
+        }
+    })
 }

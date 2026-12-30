@@ -63,6 +63,13 @@ pub struct Drag {
     pub initial: (i64, i64),
 }
 
+#[derive(Clone, Copy)]
+pub enum NavigatorDrag {
+    Move { offset: i64, span: i64 },
+    From(i64),
+    To(i64),
+}
+
 pub struct Desktop {
     pub page: Page,
     pub focus: FocusHandle,
@@ -78,10 +85,14 @@ pub struct Desktop {
     pub transfer: Transfer,
     pub filter: Filter,
     pub view: Arc<View>,
+    pub brand: Arc<RenderImage>,
+    pub icons: std::collections::HashMap<i64, Arc<RenderImage>>,
     pub busy: bool,
     pub error: String,
     pub panel: bool,
     pub selected: Option<usize>,
+    pub detail: Option<Result<query::Detail, String>>,
+    pub detail_stop: Cancel,
     pub scope: Option<Entry>,
     pub scroll: UniformListScrollHandle,
     pub hover: Option<f32>,
@@ -89,7 +100,8 @@ pub struct Desktop {
     pub chart_rect: Rc<Cell<Bounds<Pixels>>>,
     pub overview_rect: Rc<Cell<Bounds<Pixels>>>,
     pub overview: Arc<Vec<query::Sample>>,
-    pub nav_drag: bool,
+    pub nav_drag: Option<NavigatorDrag>,
+    pub pinned: Option<Arc<View>>,
     pub show_down: bool,
     pub show_up: bool,
     pub preset: i64,
@@ -105,6 +117,7 @@ pub struct Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.query_stop.store(true, Ordering::Relaxed);
+        self.detail_stop.store(true, Ordering::Relaxed);
         self.transfer.stop()
     }
 }
@@ -162,10 +175,21 @@ impl Desktop {
             transfer: Transfer::Idle,
             filter: Filter::default(),
             view: Arc::default(),
+            brand: Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::from_raw(
+                    48,
+                    48,
+                    include_bytes!(concat!(env!("OUT_DIR"), "/brand.bgra")).to_vec(),
+                )
+                .expect("bundled Windows icon"),
+            )])),
+            icons: Default::default(),
             busy: false,
             error: String::new(),
             panel: false,
             selected: None,
+            detail: None,
+            detail_stop: Cancel::default(),
             scope: None,
             scroll: UniformListScrollHandle::new(),
             hover: None,
@@ -173,7 +197,8 @@ impl Desktop {
             chart_rect: Rc::default(),
             overview_rect: Rc::default(),
             overview: Arc::default(),
-            nav_drag: false,
+            nav_drag: None,
+            pinned: None,
             show_down: true,
             show_up: true,
             preset: 300,
@@ -342,11 +367,43 @@ impl Desktop {
         {
             return;
         }
+        if self.filter.port != port || self.filter.protocol != protocol {
+            self.pinned = None;
+        }
         self.filter.search = term.into();
         self.filter.port = port;
         self.filter.protocol = protocol;
         self.filter.page = 0;
         self.request(cx, true)
+    }
+    pub fn select_row(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.detail_stop.store(true, Ordering::Relaxed);
+        self.selected = index;
+        self.panel = index.is_some();
+        self.detail = None;
+        cx.notify();
+        let Some(e) = index.and_then(|i| self.view.rows.get(i)).cloned() else {
+            return;
+        };
+        let Some(path) = self.current.as_ref().map(|b| b.path.clone()) else {
+            return;
+        };
+        let mut f = self.filter.clone();
+        (f.start, f.end) = self.view.range;
+        self.detail_stop = Cancel::default();
+        let token = self.detail_stop.clone();
+        let cancel = token.clone();
+        let task = cx.background_spawn(async move { query::detail(&path, &f, &e, &cancel) });
+        cx.spawn(async move |this, cx| {
+            let d = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if !token.load(Ordering::Relaxed) && s.selected == index {
+                    s.detail = Some(d.map_err(|e| e.to_string()));
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
     }
     pub fn request(&mut self, cx: &mut Context<Self>, debounce: bool) {
         let Some(batch) = &self.current else { return };
@@ -354,6 +411,8 @@ impl Desktop {
         self.query_stop.store(true, Ordering::Relaxed);
         let stop = Cancel::default();
         self.query_stop = stop.clone();
+        self.detail_stop.store(true, Ordering::Relaxed);
+        self.detail = None;
         self.sequence += 1;
         let seq = self.sequence;
         self.hover = None;
@@ -380,7 +439,18 @@ impl Desktop {
                 }
                 s.busy = false;
                 match result {
-                    Ok(view) => {
+                    Ok(mut view) => {
+                        for (_, old) in s.icons.drain() {
+                            cx.drop_image(old, None)
+                        }
+                        for (id, side, bgra) in std::mem::take(&mut view.icons) {
+                            if let Some(icon) = image::RgbaImage::from_raw(side, side, bgra) {
+                                s.icons.insert(
+                                    id,
+                                    Arc::new(RenderImage::new([image::Frame::new(icon)])),
+                                );
+                            }
+                        }
                         s.view = Arc::new(view);
                         s.scroll = UniformListScrollHandle::new();
                     }
@@ -441,7 +511,61 @@ impl Desktop {
             );
         }
     }
+    pub fn plot(&self) -> &Arc<View> {
+        self.pinned.as_ref().unwrap_or(&self.view)
+    }
+    pub fn viewport(&self) -> (i64, i64) {
+        self.pinned
+            .as_ref()
+            .map(|v| v.range)
+            .unwrap_or_else(|| self.range())
+    }
+    pub fn pin(&mut self, r: (i64, i64), cx: &mut Context<Self>) {
+        if self.plot().range.1 <= self.plot().range.0 {
+            return;
+        }
+        self.pinned.get_or_insert_with(|| self.view.clone());
+        self.custom = false;
+        self.filter.start = r.0;
+        self.filter.end = r.1;
+        self.filter.page = 0;
+        self.request(cx, false)
+    }
+    pub fn unpin(&mut self, cx: &mut Context<Self>) {
+        if let Some(v) = self.pinned.take() {
+            self.span(v.range, false, cx)
+        }
+    }
+    pub fn move_point(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let Some(first) = self.plot().points.iter().find(|p| p.end != 0) else {
+            return;
+        };
+        let list = self
+            .plot()
+            .points
+            .iter()
+            .filter(|p| p.end != 0)
+            .collect::<Vec<_>>();
+        let cursor = if self.pinned.is_some() {
+            self.filter.start
+        } else if direction > 0 {
+            first.time
+        } else {
+            self.plot().range.1
+        };
+        let at = list.partition_point(|p| p.time <= cursor).saturating_sub(1);
+        let next = if direction == 0 {
+            0
+        } else if self.pinned.is_none() {
+            if direction > 0 { 0 } else { list.len() - 1 }
+        } else {
+            (at as i32 + direction).clamp(0, list.len() as i32 - 1) as usize
+        };
+        let sample = list[next];
+        self.pin((sample.time, sample.end), cx);
+    }
     pub fn span(&mut self, r: (i64, i64), custom: bool, cx: &mut Context<Self>) {
+        self.pinned = None;
         if custom {
             self.preset = -1
         }
@@ -460,7 +584,7 @@ impl Desktop {
     }
     pub fn pan(&mut self, fraction: f64, cx: &mut Context<Self>) {
         if let Some(b) = &self.current {
-            let (a, z) = self.range();
+            let (a, z) = self.viewport();
             let span = z - a;
             let r = fit(a + (fraction * span as f64) as i64, span, b.bounds);
             self.span(r, true, cx)
@@ -468,7 +592,7 @@ impl Desktop {
     }
     pub fn zoom(&mut self, center: f64, factor: f64, cx: &mut Context<Self>) {
         if let Some(b) = &self.current {
-            let (a, z) = self.range();
+            let (a, z) = self.viewport();
             let len = z - a;
             let next = ((len as f64 * factor).round() as i64).max(5);
             let r = fit(
@@ -525,6 +649,9 @@ impl Desktop {
         } else if let Some(e) = &self.scope {
             self.filter.hosts = e.host.is_some();
         }
+        if self.pinned.take().is_some() {
+            self.preset = -1;
+        }
         self.scope = entry;
         self.page = Page::History;
         self.filter.page = 0;
@@ -548,6 +675,8 @@ impl Desktop {
         } else if self.selected.is_some() || self.panel {
             self.selected = None;
             self.panel = false
+        } else if self.pinned.is_some() {
+            self.unpin(cx)
         } else if self.scope.is_some() {
             self.drill(None, w, cx)
         } else {

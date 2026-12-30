@@ -121,7 +121,7 @@ impl Desktop {
         })
         .detach()
     }
-    fn publish(&mut self, w: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn publish(&mut self, w: &Window, cx: &mut Context<Self>) {
         if !matches!(self.transfer, Transfer::Ready(_)) {
             return;
         }
@@ -172,7 +172,7 @@ impl Desktop {
         })
         .detach()
     }
-    fn toggle_batch(&mut self, batch: Batch, w: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_batch(&mut self, batch: Batch, w: &Window, cx: &mut Context<Self>) {
         if self.transfer.working() {
             return;
         }

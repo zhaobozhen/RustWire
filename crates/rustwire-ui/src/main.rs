@@ -72,9 +72,10 @@ fn main() -> anyhow::Result<()> {
         #[cfg(feature = "ui-qa")]
         let initial = qa::window_size(initial);
         let bounds = Bounds::centered(None, initial, cx);
+        let testing = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
         let options = WindowOptions {
-            focus: !cfg!(feature = "ui-qa"),
-            show: !cfg!(feature = "ui-qa"),
+            focus: !testing,
+            show: !testing || std::env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("present"),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(640.), px(480.))),
             ..TitleBar::window_options()
