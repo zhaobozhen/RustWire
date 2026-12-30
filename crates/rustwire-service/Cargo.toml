@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+qa-backend = ["rustwire-ipc/test-link"]
+
 [dependencies]
 rustwire-core.workspace=true
 rustwire-collector.workspace=true

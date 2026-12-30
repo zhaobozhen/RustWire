@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
 use rustwire_collector::Collector;
 use rustwire_core::{Reply, Request, Status, Tick, now};
 use rustwire_storage::{Reader, Store};
+#[cfg(feature = "qa-backend")]
+pub mod fixture;
 use std::{
     path::PathBuf,
     sync::{
@@ -161,6 +163,9 @@ impl Shared {
                 if let Some(j) = s.maintenance.as_mut() {
                     j.finished = true;
                     j.success = result.is_ok();
+                    if j.success {
+                        j.percent = 100;
+                    }
                     j.message = if j.success {
                         format!("{}完成", op.name())
                     } else if self.cancel.load(Ordering::Relaxed) {

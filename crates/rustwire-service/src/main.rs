@@ -1,9 +1,8 @@
-mod engine;
 mod manager;
-mod queue;
 mod scm;
 use anyhow::{Result, bail};
 use rustwire_core::{Reply, Request};
+use rustwire_service::engine;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 

@@ -176,17 +176,53 @@ fn respond(ch: &Channel, handler: &Handler) -> Result<()> {
     Ok(())
 }
 
+/// A test can only bind a fresh process-local name, never the real service.
+/// The same PID and frame checks run on every exchange, including reconnects.
+pub struct TestLink {
+    path: String,
+    handler: Handler,
+    server: std::sync::Mutex<Option<Server>>,
+}
+
+impl TestLink {
+    pub fn start(handler: Handler) -> Result<Self> {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = format!(
+            r"\\.\pipe\RustWire.Isolated.{}.{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let link = Self {
+            path,
+            handler,
+            server: Default::default(),
+        };
+        link.connect()?;
+        Ok(link)
+    }
+    pub fn call(&self, request: Request) -> Result<Reply> {
+        exchange(&self.path, std::process::id(), request)
+    }
+    #[cfg(feature = "test-link")]
+    pub fn disconnect(&self) {
+        drop(self.server.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+    pub fn connect(&self) -> Result<()> {
+        let mut server = self.server.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(server.is_none(), "测试管道已启用");
+        *server = Some(Server::bind(
+            &self.path,
+            &security::current_sid()?,
+            4,
+            self.handler.clone(),
+        )?);
+        Ok(())
+    }
+}
+
 pub fn roundtrip(handler: Handler, requests: Vec<Request>) -> Result<Vec<Reply>> {
-    let path = format!(
-        r"\\.\pipe\RustWire.Isolated.{}.{}",
-        std::process::id(),
-        rustwire_core::now()
-    );
-    let _server = Server::bind(&path, &security::current_sid()?, 2, handler)?;
-    requests
-        .into_iter()
-        .map(|q| exchange(&path, std::process::id(), q))
-        .collect()
+    let link = TestLink::start(handler)?;
+    requests.into_iter().map(|q| link.call(q)).collect()
 }
 
 #[cfg(test)]
