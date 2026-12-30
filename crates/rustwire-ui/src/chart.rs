@@ -1,0 +1,570 @@
+use crate::{
+    format::*,
+    skin::*,
+    state::{Desktop, Drag},
+};
+use gpui::{prelude::*, *};
+use gpui_component::{Sizable, input::Input};
+use gpui_kit_assets::IconName as I;
+use rustwire_glasswire::query::Sample;
+use std::sync::Arc;
+
+const RANGES: [(i64, &str); 7] = [
+    (300, "5 分钟"),
+    (3600, "1 小时"),
+    (86400, "1 天"),
+    (604800, "7 天"),
+    (2592000, "30 天"),
+    (0, "全部"),
+    (-1, "自定义"),
+];
+
+fn scale(points: &[Sample], down: bool, up: bool) -> f64 {
+    let peak = points.iter().fold(0f64, |m, p| {
+        m.max(if down { p.rx } else { 0. })
+            .max(if up { p.tx } else { 0. })
+    });
+    if peak == 0. {
+        return 1.;
+    }
+    let unit = 10f64.powf(peak.log10().floor());
+    let step = [1., 1.2, 1.5, 2., 2.5, 3., 4., 5., 6., 8., 10., 12.]
+        .into_iter()
+        .find(|f| unit * f >= peak * 1.03)
+        .unwrap_or(12.);
+    unit * step
+}
+fn relative_x(cursor: Pixels, area: Bounds<Pixels>) -> f32 {
+    (f32::from(cursor - area.origin.x) / f32::from(area.size.width).max(1.)).clamp(0., 1.)
+}
+fn pos(t: i64, (a, z): (i64, i64)) -> f32 {
+    ((t - a) as f64 / ((z - a).max(1) as f64)).clamp(0., 1.) as f32
+}
+fn instant(x: f32, (a, z): (i64, i64)) -> i64 {
+    a + ((z - a) as f64 * f64::from(x)).floor() as i64
+}
+fn sample(points: &[Sample], t: i64) -> Option<Sample> {
+    points.iter().find(|s| s.time <= t && t < s.end).copied()
+}
+
+fn rect(w: &mut Window, b: Bounds<Pixels>, x: f32, y: f32, width: f32, height: f32, c: Hsla) {
+    if width <= 0. || height <= 0. {
+        return;
+    }
+    w.paint_quad(fill(
+        bounds(b.origin + point(px(x), px(y)), size(px(width), px(height))),
+        c,
+    ))
+}
+
+/// One flat step per recorded interval, not a line interpolated over missing data.
+fn series(
+    w: &mut Window,
+    b: Bounds<Pixels>,
+    points: &[Sample],
+    span: (i64, i64),
+    limit: f64,
+    ink: Hsla,
+    rx: bool,
+) {
+    let width = f32::from(b.size.width);
+    let height = f32::from(b.size.height);
+    if width < 1. || height < 1. {
+        return;
+    }
+    let mut stroke = PathBuilder::stroke(px(if height < 45. { 1.1 } else { 1.5 }));
+    let mut prev = None;
+    let mut any = false;
+    for point_data in points.iter().filter(|p| p.end > 0) {
+        let value = if rx { point_data.rx } else { point_data.tx };
+        let x = pos(point_data.time, span) * width;
+        let next = pos(point_data.end, span) * width;
+        let y = (height - 1.) * (1. - (value / limit).clamp(0., 1.) as f32);
+        let start = b.origin + point(px(x), px(y));
+        if prev == Some(point_data.time) {
+            stroke.line_to(start)
+        } else {
+            stroke.move_to(start)
+        }
+        let end = next.max(x + 1.).min(width);
+        stroke.line_to(b.origin + point(px(end), px(y)));
+        rect(w, b, x, y, end - x, height - y, ink.opacity(0.085));
+        prev = Some(point_data.end);
+        any = true;
+    }
+    if any && let Ok(path) = stroke.build() {
+        w.paint_path(path, ink)
+    }
+}
+
+impl Desktop {
+    fn graph_pointer(&mut self, x: f32, cx: &mut Context<Self>) {
+        if self.hover != Some(x) {
+            self.hover = Some(x);
+            cx.notify()
+        }
+    }
+    fn finish_drag(&mut self, at: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        let x = relative_x(at, self.chart_rect.get());
+        let (a, z) = drag.initial;
+        let d = x - drag.x;
+        self.hover = None;
+        if drag.pan {
+            self.pan(-f64::from(d), cx)
+        } else if d.abs() * f32::from(self.chart_rect.get().size.width) > 4. {
+            let first = instant(x.min(drag.x), (a, z));
+            let last = instant(x.max(drag.x), (a, z));
+            self.span((first, last.max(first + 1)), true, cx)
+        } else {
+            let t = instant(x, (a, z)).min(z - 1);
+            if let Some(s) = sample(&self.view.points, t) {
+                self.span((s.time, s.end), true, cx)
+            } else {
+                self.span((t, t + 1), true, cx)
+            }
+        }
+        cx.notify();
+    }
+
+    fn graph_plot(
+        &self,
+        p: Skin,
+        area_width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = self.view.clone();
+        let span = view.range;
+        let dt = (span.1 - span.0).max(1);
+        let down = self.show_down;
+        let up = self.show_up;
+        let limit = scale(&view.points, down, up);
+        let cursor = self.hover;
+        let drag = self.drag;
+        let vertical = if dt == 300 {
+            if area_width > 796. { 10 } else { 5 }
+        } else if dt == 3600 {
+            if area_width > 980. { 12 } else { 6 }
+        } else if dt <= 5 {
+            dt.max(1) as usize
+        } else if area_width > 950. {
+            8
+        } else if area_width > 640. {
+            6
+        } else {
+            4
+        };
+        let horizontal = if height > 155. { 4 } else { 2 };
+        let rect_cell = self.chart_rect.clone();
+        let plot = canvas(
+            |_, _, _| (),
+            move |b, _, w, _| {
+                rect_cell.set(b);
+                let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+                for i in 0..=horizontal {
+                    rect(
+                        w,
+                        b,
+                        0.,
+                        (height - 1.) * i as f32 / horizontal as f32,
+                        width,
+                        1.,
+                        p.grid,
+                    );
+                }
+                for i in 0..=vertical {
+                    rect(
+                        w,
+                        b,
+                        (width - 1.) * i as f32 / vertical as f32,
+                        0.,
+                        1.,
+                        height,
+                        p.grid,
+                    );
+                }
+                if down {
+                    series(w, b, &view.points, span, limit, p.blue, true)
+                }
+                if up {
+                    series(w, b, &view.points, span, limit, p.teal, false)
+                }
+                if let Some(x) = cursor {
+                    if let Some(d) = drag
+                        && !d.pan
+                    {
+                        rect(
+                            w,
+                            b,
+                            d.x.min(x) * width,
+                            0.,
+                            (x - d.x).abs() * width,
+                            height,
+                            p.accent.opacity(0.14),
+                        );
+                        rect(w, b, d.x * width, 0., 1., height, p.accent);
+                    }
+                    rect(w, b, x * width, 0., 1., height, p.accent);
+                    if let Some(s) = sample(&view.points, instant(x, span).min(span.1 - 1)) {
+                        for (enabled, value, color) in [(down, s.rx, p.blue), (up, s.tx, p.teal)] {
+                            if enabled {
+                                let y = (1. - (value / limit) as f32) * (height - 1.);
+                                w.paint_quad(
+                                    fill(
+                                        bounds(
+                                            b.origin + point(px(width * x - 3.), px(y - 3.)),
+                                            size(px(6.), px(6.)),
+                                        ),
+                                        color,
+                                    )
+                                    .corner_radii(px(3.)),
+                                );
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        .size_full();
+        let mut y_labels = col().w(px(88.)).flex_shrink_0().relative().h_full();
+        for i in 0..=horizontal {
+            let value = limit * (1. - f64::from(i) / f64::from(horizontal));
+            y_labels = y_labels.child(
+                label(
+                    if i == horizontal {
+                        "0".into()
+                    } else {
+                        rate(value)
+                    },
+                    p.muted,
+                )
+                .text_size(px(11.))
+                .absolute()
+                .right(px(9.))
+                .top(relative(i as f32 / horizontal as f32))
+                .mt(px(-10.)),
+            );
+        }
+        let mut x_labels = div()
+            .h(px(22.))
+            .ml(px(88.))
+            .mr(px(20.))
+            .relative()
+            .flex_shrink_0();
+        for i in 0..=vertical {
+            let f = i as f32 / vertical as f32;
+            let text = clock_label(span.0 + dt * i as i64 / vertical as i64, dt);
+            x_labels = x_labels.child(
+                label(text, p.muted)
+                    .absolute()
+                    .text_size(px(11.))
+                    .top(px(1.))
+                    .when(i == 0, |s| s.left_0())
+                    .when(i == vertical, |s| s.right_0())
+                    .when(i > 0 && i < vertical, |s| {
+                        s.left(relative(f)).w(px(90.)).ml(px(-45.)).text_center()
+                    }),
+            );
+        }
+
+        let graph = div()
+            .id("traffic-plot")
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .mr(px(20.))
+            .cursor(if drag.is_some_and(|d| d.pan) {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::Crosshair
+            })
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                s.graph_pointer(relative_x(e.position.x, s.chart_rect.get()), cx)
+            }))
+            .on_hover(cx.listener(|s, over: &bool, _, cx| {
+                if !*over && s.drag.is_none() {
+                    s.hover = None;
+                    cx.notify()
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    s.focus.focus(w, cx);
+                    let x = relative_x(e.position.x, s.chart_rect.get());
+                    if s.busy || s.view.range.1 <= s.view.range.0 {
+                        return;
+                    }
+                    s.drag = Some(Drag {
+                        x,
+                        pan: e.modifiers.shift,
+                        initial: s.view.range,
+                    });
+                    s.hover = Some(x);
+                    cx.notify()
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseUpEvent, _, cx| s.finish_drag(e.position.x, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseUpEvent, _, cx| s.finish_drag(e.position.x, cx)),
+            )
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                let d = e.delta.pixel_delta(px(20.));
+                let x = relative_x(e.position.x, s.chart_rect.get());
+                if e.modifiers.shift || d.x.abs() > d.y.abs() {
+                    s.pan(if d.x + d.y > px(0.) { -0.2 } else { 0.2 }, cx)
+                } else if d.y != px(0.) {
+                    s.zoom(f64::from(x), if d.y > px(0.) { 0.66 } else { 1.5 }, cx)
+                }
+                cx.stop_propagation()
+            }))
+            .child(plot)
+            .when(self.view.covered == 0 && !self.busy, |s| {
+                s.child(
+                    row()
+                        .absolute()
+                        .inset_0()
+                        .justify_center()
+                        .child(label("所选区间无记录", p.muted).bg(p.panel).px(px(10.))),
+                )
+            })
+            .when_some(cursor.filter(|_| height > 90.), |s, x| {
+                let t = instant(x, span).min(span.1 - 1);
+                let reading = sample(&self.view.points, t);
+                let mut tip = col()
+                    .absolute()
+                    .top(px(5.))
+                    .w(px(172.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .border_1()
+                    .border_color(p.stroke)
+                    .bg(p.raised)
+                    .rounded(px(6.))
+                    .when(x < 0.55, |s| s.left(relative(x)).ml(px(12.)))
+                    .when(x >= 0.55, |s| s.right(relative(1. - x)).mr(px(12.)))
+                    .child(label(stamp(t), p.muted));
+                if let Some(v) = reading {
+                    for (ink, name, val) in [(p.blue, "下载", v.rx), (p.teal, "上传", v.tx)] {
+                        tip = tip.child(
+                            row()
+                                .gap(px(6.))
+                                .child(sq(ink))
+                                .child(label(name, p.fg))
+                                .child(fill_space())
+                                .child(label(rate(val), p.fg)),
+                        )
+                    }
+                } else {
+                    tip = tip.child(label("无记录", p.muted))
+                }
+                s.child(tip)
+            });
+        col()
+            .flex_1()
+            .min_h_0()
+            .child(row().flex_1().min_h_0().child(y_labels).child(graph))
+            .child(x_labels)
+    }
+
+    fn navigate_overview(&mut self, cursor: Pixels, cx: &mut Context<Self>) {
+        let Some(batch) = &self.current else { return };
+        let (a, z) = self.range();
+        let span = z - a;
+        let t = instant(relative_x(cursor, self.overview_rect.get()), batch.bounds);
+        let next = fit(t - span / 2, span, batch.bounds);
+        self.filter.start = next.0;
+        self.filter.end = next.1;
+        self.preset = -1;
+        self.filter.page = 0;
+        self.request(cx, true)
+    }
+    fn navigator(&self, p: Skin, cx: &mut Context<Self>) -> impl IntoElement {
+        let rect_cell = self.overview_rect.clone();
+        let points: Arc<Vec<Sample>> = self.overview.clone();
+        let span = self.range();
+        let extent = self.current.as_ref().map(|b| b.bounds).unwrap_or(span);
+        let graph = canvas(
+            |_, _, _| (),
+            move |b, _, w, _| {
+                rect_cell.set(b);
+                let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+                let lim = scale(&points, true, true);
+                series(w, b, &points, extent, lim, p.blue, true);
+                series(w, b, &points, extent, lim, p.teal, false);
+                let right = pos(span.1, extent) * width;
+                let left = (pos(span.0, extent) * width).min(right - 7.).max(0.);
+                let right = right.max(left + 7.).min(width);
+                rect(w, b, left, 0., right - left, height, p.accent.opacity(0.12));
+                for x in [left, right - 2.] {
+                    rect(w, b, x, 0., 2., height, p.accent)
+                }
+                for y in [0., height - 1.] {
+                    rect(w, b, left, y, right - left, 1., p.accent)
+                }
+            },
+        )
+        .size_full();
+        div()
+            .id("overview")
+            .flex_1()
+            .min_w(px(24.))
+            .h(px(24.))
+            .mx(px(4.))
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(p.grid)
+            .cursor(CursorStyle::OpenHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    s.nav_drag = true;
+                    s.navigate_overview(e.position.x, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.nav_drag && e.pressed_button == Some(MouseButton::Left) {
+                    s.navigate_overview(e.position.x, cx)
+                }
+            }))
+            .child(graph)
+    }
+    fn dates(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+        let mut bar = row().flex_shrink_0().h(px(40.)).px(px(10.)).gap(px(5.));
+        if width > 780. {
+            bar = bar.child(label("从", p.muted))
+        }
+        bar.child(div().w(px(179.)).child(Input::new(&self.from).small()))
+            .child(label("至", p.muted))
+            .child(div().w(px(179.)).child(Input::new(&self.to).small()))
+            .child(
+                p.primary("confirm-time")
+                    .child("应用")
+                    .on_click(cx.listener(|s, _, w, cx| s.apply_custom(w, cx))),
+            )
+            .child(
+                p.glyph("close-date", I::X, "取消", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+            )
+            .when(width > 980., |s| {
+                s.child(label("本地时间，单填日期包含当天", p.muted))
+            })
+    }
+    pub fn graph(
+        &self,
+        p: Skin,
+        width: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut tools = row()
+            .h(px(37.))
+            .px(px(12.))
+            .gap(px(9.))
+            .flex_shrink_0()
+            .child(icon(I::Activity, 16.).text_color(p.accent))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("传输速率"));
+        if let Some(x) = self.hover {
+            let t = instant(x, self.view.range).min(self.view.range.1 - 1);
+            tools = tools.child(label(stamp(t), p.muted));
+            if let Some(point) = sample(&self.view.points, t) {
+                tools = tools
+                    .child(label(format!("↓ {}", rate(point.rx)), p.down_text))
+                    .child(label(format!("↑ {}", rate(point.tx)), p.up_text));
+            }
+        } else if width > 812. {
+            tools = tools.child(label("滚轮缩放 · 拖选区间 · Shift 拖动平移", p.muted));
+        }
+        tools = tools
+            .child(fill_space())
+            .child(
+                p.glyph("pan-prev", I::ChevronLeft, "上一段", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.pan(-1., cx))),
+            )
+            .child(
+                p.glyph("pan-next", I::ChevronRight, "下一段", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.pan(1., cx))),
+            )
+            .child(
+                p.glyph("zoom-out", I::ZoomOut, "缩小", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom(0.5, 2., cx))),
+            )
+            .child(
+                p.glyph("zoom-in", I::ZoomIn, "放大", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.zoom(0.5, 0.5, cx))),
+            );
+        let mut ranges = row()
+            .flex_shrink_0()
+            .h(px(38.))
+            .px(px(9.))
+            .pb(px(4.))
+            .gap(px(1.));
+        for (i, (seconds, label)) in RANGES.into_iter().enumerate() {
+            ranges = ranges.child(
+                p.button(
+                    ("range", i),
+                    self.preset == seconds || seconds < 0 && self.custom,
+                )
+                .px(px(if width < 840. { 6. } else { 8. }))
+                .h(px(26.))
+                .text_size(px(12.))
+                .child(label)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if seconds < 0 {
+                        s.begin_custom(w, cx)
+                    } else {
+                        s.preset(seconds, cx)
+                    }
+                })),
+            );
+        }
+        let custom_space = if self.custom {
+            if self.date_error.is_empty() { 40. } else { 62. }
+        } else {
+            0.
+        };
+        let plot_height = height - 97. - custom_space;
+        p.panel()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .h(px(height.max(142. + custom_space)))
+            .child(tools)
+            .when(self.custom, |s| {
+                s.child(self.dates(p, width, cx))
+                    .when(!self.date_error.is_empty(), |s| {
+                        s.child(label(self.date_error.clone(), p.warning).px(px(12.)))
+                    })
+            })
+            .child(self.graph_plot(p, width - 108., plot_height, cx))
+            .child(ranges.child(p.sep()).child(self.navigator(p, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Sample, instant, sample, scale};
+    #[test]
+    fn hover_never_fills_gaps() {
+        let a = Sample {
+            time: 120,
+            end: 150,
+            rx: 400.,
+            tx: 100.,
+        };
+        let b = Sample {
+            time: 200,
+            end: 230,
+            ..a
+        };
+        assert!(sample(&[a, b], 150).is_none());
+        assert_eq!(instant(0.25, (100, 200)), 125);
+        assert!(scale(&[a, b], true, true) > 400.);
+    }
+}

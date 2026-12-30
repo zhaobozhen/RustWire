@@ -1,0 +1,145 @@
+use anyhow::{Context, Result, ensure};
+use rustwire_glasswire::query;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct Settings {
+    pub theme: usize,
+    pub side: bool,
+    pub library_key: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Batch {
+    pub key: String,
+    pub path: PathBuf,
+    pub bounds: (i64, i64),
+    pub size: u64,
+    pub withdrawn: bool,
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub root: PathBuf,
+    pub batches: Vec<Batch>,
+    pub skipped: usize,
+}
+fn default_path() -> Result<PathBuf> {
+    let exe = env::current_exe()?;
+    let neighbor = exe
+        .parent()
+        .context("无法定位程序所在目录")?
+        .join("Library");
+    if neighbor.is_dir() {
+        return Ok(neighbor);
+    }
+    let local = env::var_os("LOCALAPPDATA").context("找不到本地应用数据目录")?;
+    Ok(PathBuf::from(local).join("RustWire").join("Library"))
+}
+
+fn valid_key(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn batch_path(root: &Path, key: &str) -> PathBuf {
+    root.join(format!("glasswire-{key}.sqlite"))
+}
+pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
+    let root = match root {
+        Some(p) => p,
+        None => default_path()?,
+    };
+    let mut batches = Vec::new();
+    let mut skipped = 0;
+    let mut settings = Settings::default();
+    if root.try_exists()? {
+        if let Ok(s) = fs::read_to_string(root.join("rustwire.ini")) {
+            for line in s.lines() {
+                match line.split_once('=') {
+                    Some(("appearance", v)) => {
+                        settings.theme = v.parse::<usize>().unwrap_or(0).min(2)
+                    }
+                    Some(("side", "1")) => settings.side = true,
+                    Some(("source", v)) if valid_key(v) => settings.library_key = v.into(),
+                    _ => (),
+                }
+            }
+        }
+        for file in fs::read_dir(&root)? {
+            let file = file?;
+            if !file.file_type()?.is_file() {
+                continue;
+            }
+            let path = file.path();
+            let withdrawn = match path.extension().and_then(|s| s.to_str()) {
+                Some("sqlite") => false,
+                Some("withdrawn") => true,
+                _ => continue,
+            };
+            let Some(key) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_prefix("glasswire-"))
+                .filter(|s| valid_key(s))
+            else {
+                continue;
+            };
+            match query::bounds(&path) {
+                Ok(bounds) => batches.push(Batch {
+                    key: key.to_owned(),
+                    size: file.metadata()?.len(),
+                    path,
+                    bounds,
+                    withdrawn,
+                }),
+                Err(_) => skipped += 1,
+            }
+        }
+        batches.sort_by_key(|b| (b.withdrawn, std::cmp::Reverse(b.bounds.1)));
+    }
+    Ok((
+        Library {
+            root,
+            batches,
+            skipped,
+        },
+        settings,
+    ))
+}
+
+pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
+    fs::create_dir_all(root)?;
+    let path = root.join("rustwire.ini");
+    ensure!(!path.is_symlink(), "设置文件不可为链接");
+    let text = format!(
+        "appearance={}\nside={}\nsource={}\n",
+        prefs.theme,
+        usize::from(prefs.side),
+        prefs.library_key
+    );
+    fs::write(path, text)?;
+    Ok(())
+}
+
+/// Withdraw without removing any records. Only a file owned by this library is eligible.
+pub fn toggle(batch: &Batch) -> Result<()> {
+    let new = batch.path.with_extension(if batch.withdrawn {
+        "sqlite"
+    } else {
+        "withdrawn"
+    });
+    ensure!(
+        batch.path.is_file() && !batch.path.is_symlink() && valid_key(&batch.key),
+        "批次已不可用"
+    );
+    ensure!(!new.try_exists()?, "已有同名批次");
+    ensure!(
+        query::bounds(&batch.path)? == batch.bounds,
+        "批次已发生变化，请先重新载入"
+    );
+    fs::rename(&batch.path, new).context("无法切换批次，请先关闭其他占用该历史库的程序")?;
+    Ok(())
+}

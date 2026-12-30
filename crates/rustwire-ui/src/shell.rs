@@ -1,0 +1,486 @@
+use crate::{
+    format::*,
+    skin::*,
+    state::{Desktop, Page},
+    *,
+};
+use gpui_component::{ActiveTheme, Sizable, input::Input, tooltip::Tooltip};
+use gpui_kit_assets::IconName as I;
+
+const TABS: [(Page, &str, I); 4] = [
+    (Page::History, "历史", I::ChartSpline),
+    (Page::Apps, "应用", I::AppWindow),
+    (Page::Hosts, "主机", I::Globe),
+    (Page::Settings, "设置", I::Settings),
+];
+
+impl Desktop {
+    fn title(&self, p: Skin, width: f32) -> impl IntoElement {
+        let search_width = (width * 0.38).clamp(228., 460.);
+        TitleBar::new()
+            .bg(p.bg)
+            .border_color(p.bg)
+            .h(px(44.))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .pl(px(5.))
+                    .w(px((width - search_width) * 0.5 - 10.))
+                    .child(
+                        row()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .size(px(23.))
+                            .bg(rgb(0x135caa))
+                            .child(icon(I::Activity, 17.).text_color(white())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("RustWire"),
+                    ),
+            )
+            .when(self.page != Page::Settings, |bar| {
+                bar.child(
+                    div().w(px(search_width)).child(
+                        Input::new(&self.search)
+                            .small()
+                            .h(px(31.))
+                            .cleanable(true)
+                            .prefix(icon(I::Search, 15.).text_color(p.muted))
+                            .when(width > 950., |i| {
+                                i.suffix(
+                                    label("Ctrl+F", p.muted)
+                                        .px(px(4.))
+                                        .rounded(px(3.))
+                                        .border_1()
+                                        .border_color(p.stroke),
+                                )
+                            }),
+                    ),
+                )
+            })
+            .child(fill_space())
+    }
+
+    fn navigation(&self, p: Skin, side: bool, cx: &mut Context<Self>) -> Div {
+        let mut nav = if side {
+            col().w(px(70.)).h_full().pt(px(6.)).gap(px(5.))
+        } else {
+            row().gap(px(2.))
+        };
+        for (id, (page, name, ico)) in TABS.into_iter().enumerate() {
+            let active = self.page == page;
+            let disabled = self.current.is_none() && page != Page::Settings;
+            let button = col()
+                .id(("nav", id))
+                .relative()
+                .items_center()
+                .justify_center()
+                .h(px(if side { 58. } else { 34. }))
+                .w(px(if side { 62. } else { 50. }))
+                .gap(px(3.))
+                .rounded(px(5.))
+                .text_color(if active { p.fg } else { p.muted })
+                .when(side, |s| {
+                    s.child(icon(ico, 17.))
+                        .when(active, |s| s.bg(p.soft).text_color(p.accent))
+                })
+                .child(
+                    div()
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .child(name),
+                )
+                .when(active && !side, |s| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .rounded_full()
+                            .w(px(16.))
+                            .h(px(3.))
+                            .bg(p.accent),
+                    )
+                })
+                .when(disabled, |s| s.opacity(0.5))
+                .when(!disabled, |s| {
+                    s.cursor_pointer()
+                        .tab_index(0)
+                        .hover(move |s| s.bg(p.hover))
+                        .focus_visible(move |s| s.bg(p.soft))
+                        .on_click(cx.listener(move |s, _, w, cx| s.change_page(page, w, cx)))
+                });
+            nav = nav.child(button);
+        }
+        nav.flex_shrink_0()
+    }
+
+    fn toolbar(&self, p: Skin, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
+        let reading = self.page != Page::Settings && self.current.is_some();
+        row()
+            .h(px(40.))
+            .flex_shrink_0()
+            .gap(px(5.))
+            .when(!side, |bar| bar.child(self.navigation(p, false, cx)))
+            .when(side, |bar| {
+                bar.child(
+                    div()
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(TABS.iter().find(|v| v.0 == self.page).unwrap().1),
+                )
+            })
+            .when_some(self.scope.as_ref().filter(|_| reading), |bar, e| {
+                bar.child(p.sep()).child(
+                    p.button("clear-scope", true)
+                        .max_w(px((width - 530.).clamp(100., 400.)))
+                        .on_click(cx.listener(|s, _, w, cx| s.drill(None, w, cx)))
+                        .child(div().truncate().child(e.name.clone()))
+                        .child(icon(I::X, 13.)),
+                )
+            })
+            .child(fill_space())
+            .when(reading && width > 830., |bar| {
+                bar.child(
+                    row()
+                        .gap(px(6.))
+                        .mr(px(6.))
+                        .child(sq(p.accent))
+                        .child(label("离线历史", p.muted)),
+                )
+            })
+            .when(reading, |bar| {
+                bar.child(
+                    p.glyph("panel", I::PanelRight, "详情面板   Ctrl+I", self.panel)
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
+                )
+            })
+            .when(width > 850., |bar| {
+                bar.child(
+                    p.glyph("navigation", I::PanelLeft, "切换导航位置   Ctrl+B", side)
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_side(cx))),
+                )
+            })
+            .child(
+                p.glyph(
+                    "appearance",
+                    if p.dark { I::Sun } else { I::Moon },
+                    "切换浅色与深色",
+                    false,
+                )
+                .on_click(
+                    cx.listener(move |s, _, w, cx| {
+                        s.update_theme(if p.dark { 1 } else { 2 }, w, cx)
+                    }),
+                ),
+            )
+            .when(reading, |bar| {
+                bar.child(p.sep()).child(
+                    p.button("open-import", false)
+                        .bg(p.raised)
+                        .border_color(p.stroke)
+                        .child(icon(I::FolderOpen, 16.))
+                        .when(width > 700., |s| s.child("导入"))
+                        .tooltip(|w, cx| {
+                            Tooltip::new("从 GlassWire 备份导入   Ctrl+O").build(w, cx)
+                        })
+                        .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
+                )
+            })
+    }
+
+    fn metrics(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+        let v = &self.view;
+        let mut strip = row().h(px(40.)).gap(px(4.)).flex_shrink_0();
+        for (idx, (title, ink, amount, active)) in [
+            ("下载", p.blue, v.rx, self.show_down),
+            ("上传", p.teal, v.tx, self.show_up),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            strip = strip.child(
+                p.button(("metric", idx), false)
+                    .gap(px(8.))
+                    .when(active, |s| {
+                        s.bg(ink.opacity(if p.dark { 0.19 } else { 0.12 }))
+                    })
+                    .when(!active, |s| s.opacity(0.6))
+                    .child(sq(ink))
+                    .child(title)
+                    .child(
+                        div()
+                            .min_w(px(68.))
+                            .text_right()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(size_label(amount)),
+                    )
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("{} 字节 · 点击切换曲线", count(amount))).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if idx == 0 {
+                            s.show_down = !s.show_down;
+                            if !s.show_down {
+                                s.show_up = true
+                            }
+                        } else {
+                            s.show_up = !s.show_up;
+                            if !s.show_up {
+                                s.show_down = true
+                            }
+                        }
+                        cx.notify()
+                    })),
+            );
+        }
+        strip
+            .child(
+                row().gap(px(9.)).px(px(10.)).child("合计").child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(amount(v.rx as f64 + v.tx as f64)),
+                ),
+            )
+            .child(fill_space())
+            .when(width > 990., |s| {
+                s.child(label(format!("有记录 {}", duration(v.covered)), p.muted).mr(px(12.)))
+            })
+            .when(width > 850., |s| s.child(p.sep()))
+            .when(width > 790., |s| {
+                let (a, z) = self.range();
+                let range = if date(a) == date(z) {
+                    format!("{} 至 {}", stamp(a), time(z, "%H:%M:%S"))
+                } else {
+                    format!("{} 至 {}", date(a), date(z))
+                };
+                s.child(
+                    p.button("range-top", false)
+                        .text_color(p.muted)
+                        .child(icon(I::CalendarDays, 15.))
+                        .child(range)
+                        .on_click(cx.listener(|s, _, w, cx| s.begin_custom(w, cx))),
+                )
+            })
+    }
+
+    fn status(&self, p: Skin, width: f32) -> Div {
+        let mut line = row()
+            .h(px(30.))
+            .px(px(6.))
+            .flex_shrink_0()
+            .gap(px(10.))
+            .text_size(px(12.))
+            .text_color(p.muted)
+            .child("v0.1.0")
+            .child(p.sep());
+        if self.loading {
+            line = line.child("正在读取历史库…")
+        } else if self.transfer.working() {
+            line = line.child("正在处理备份…")
+        } else if self.busy {
+            line = line.child("正在查询…")
+        } else if let Some(b) = &self.current {
+            line = line.child("GlassWire").child(format!(
+                "{} 至 {}",
+                date(b.bounds.0),
+                date(b.bounds.1)
+            ));
+            if width > 920. && self.page != Page::Settings {
+                line = line.child(p.sep()).child(if self.view.max_step == 0 {
+                    "所选区间无记录".into()
+                } else {
+                    format!("最粗粒度 {} 秒", self.view.max_step)
+                })
+            }
+            if self.page != Page::Settings
+                && self.view.range != (self.filter.start, self.filter.end)
+                && self.view.covered > 0
+            {
+                line = line.child(label("已对齐到原始时间桶", p.warning));
+            }
+        } else {
+            line = line.child("未载入历史库")
+        }
+        line.child(fill_space())
+            .when(!self.accent_note.is_empty(), |s| {
+                s.child(label(self.accent_note.clone(), p.warning))
+            })
+            .when(width > 730., |s| {
+                s.child(label("本地时间", p.muted)).child(p.sep())
+            })
+            .child(icon(I::HardDrive, 14.))
+            .child("仅本机")
+    }
+
+    pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        self.panel = !self.panel;
+        if !self.panel {
+            self.selected = None
+        }
+        cx.notify();
+    }
+    pub fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        self.prefs.side = !self.prefs.side;
+        self.save(cx);
+        cx.notify()
+    }
+    pub fn update_theme(&mut self, mode: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.theme = mode;
+        self.apply_theme(w, cx);
+        self.save(cx)
+    }
+
+    fn split_bar(&self, p: Skin, cx: &mut Context<Self>) -> impl IntoElement {
+        row()
+            .id("split")
+            .h(px(13.))
+            .flex_shrink_0()
+            .justify_center()
+            .cursor(CursorStyle::ResizeUpDown)
+            .child(
+                div()
+                    .rounded_full()
+                    .bg(p.muted.opacity(0.3))
+                    .w(px(40.))
+                    .h(px(3.)),
+            )
+            .hover(move |s| s.bg(p.hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                    s.split_origin = Some((e.position.y.into(), s.split));
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(w) || self.page == Page::Settings || self.current.is_none() {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "left" => self.pan(-0.25, cx),
+            "right" => self.pan(0.25, cx),
+            "+" | "=" => self.zoom(0.5, 0.5, cx),
+            "-" => self.zoom(0.5, 2., cx),
+            "home" => self.preset(0, cx),
+            "end" => self.preset(300, cx),
+            "up" | "down" if !self.view.rows.is_empty() => {
+                let last = self.view.rows.len() - 1;
+                let index = match self.selected {
+                    None => 0,
+                    Some(n) if e.keystroke.key == "up" => n.saturating_sub(1),
+                    Some(n) => (n + 1).min(last),
+                };
+                self.selected = Some(index);
+                self.panel = true;
+                self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                cx.notify()
+            }
+            "enter" => {
+                if let Some(row) = self.selected.and_then(|i| self.view.rows.get(i)) {
+                    self.drill(Some(row.clone()), w, cx)
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Render for Desktop {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Skin::new(cx.theme().is_dark());
+        let width = f32::from(w.viewport_size().width);
+        let height = f32::from(w.viewport_size().height);
+        let side = self.prefs.side && width > 850.;
+        let work = width - 24. - if side { 70. } else { 0. };
+        let mut main = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .child(self.toolbar(p, width, side, cx));
+        if self.page == Page::Settings {
+            main = main.child(self.settings(p, work, cx));
+        } else if self.current.is_some() {
+            let room = height - 172.;
+            let graph_h = if self.page == Page::History {
+                (room * self.split).clamp(164., (room - 138.).max(164.))
+            } else {
+                (room * 0.30).clamp(142., 232.)
+            };
+            main = main
+                .child(self.metrics(p, work, cx))
+                .child(self.graph(p, work, graph_h, cx))
+                .child(self.split_bar(p, cx))
+                .child(self.ranking(p, work, cx));
+        } else {
+            main = main.child(row().flex_1().justify_center().child("正在读取本机历史…"))
+        }
+        col()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.bg)
+            .text_color(p.fg)
+            .font_family("Segoe UI")
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .id("workspace")
+            .key_context("RustWire")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|s, _: &Find, w, cx| {
+                if s.current.is_some() {
+                    if s.page == Page::Settings {
+                        s.page = Page::History
+                    }
+                    s.search.update(cx, |v, cx| v.focus(w, cx));
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|s, _: &Back, w, cx| s.back(w, cx)))
+            .on_action(
+                cx.listener(|s, _: &Preferences, w, cx| s.change_page(Page::Settings, w, cx)),
+            )
+            .on_action(cx.listener(|s, _: &ShowApps, w, cx| s.change_page(Page::Apps, w, cx)))
+            .on_action(cx.listener(|s, _: &ShowHosts, w, cx| s.change_page(Page::Hosts, w, cx)))
+            .on_action(cx.listener(|s, _: &ShowHistory, w, cx| s.change_page(Page::History, w, cx)))
+            .on_action(cx.listener(|s, _: &TogglePanel, _, cx| s.toggle_panel(cx)))
+            .on_action(cx.listener(|s, _: &ToggleNavigation, _, cx| s.toggle_side(cx)))
+            .on_action(cx.listener(|s, _: &FocusGraph, w, cx| s.focus.focus(w, cx)))
+            .on_action(cx.listener(|s, _: &LoadBackup, w, cx| s.choose(true, w, cx)))
+            .on_key_down(cx.listener(|s, e, w, cx| s.keyboard(e, w, cx)))
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                if let Some((origin, start)) = s.split_origin {
+                    let room = f32::from(w.viewport_size().height) - 172.;
+                    s.split = (start + (f32::from(e.position.y) - origin) / room).clamp(0.22, 0.76);
+                    s.page = Page::History;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| {
+                    s.split_origin = None;
+                    s.nav_drag = false;
+                }),
+            )
+            .child(self.title(p, width))
+            .child(
+                row()
+                    .items_start()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(12.))
+                    .when(side, |s| s.child(self.navigation(p, true, cx)))
+                    .child(main),
+            )
+            .child(self.status(p, width).px(px(16.)))
+    }
+}

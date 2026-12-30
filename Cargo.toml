@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rustwire-glasswire"]
+members = ["crates/rustwire-glasswire", "crates/rustwire-ui"]
 resolver = "3"
 
 [workspace.package]

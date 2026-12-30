@@ -1,0 +1,559 @@
+use crate::{
+    format::*,
+    library::{self, Batch, Library, Settings},
+};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Theme, ThemeMode,
+    input::{InputEvent, InputState},
+};
+use rustwire_glasswire::{
+    Cancel, Preview,
+    query::{self, Entry, Filter, View},
+};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    History,
+    Apps,
+    Hosts,
+    Settings,
+}
+
+#[derive(Default)]
+pub enum Transfer {
+    #[default]
+    Idle,
+    Working {
+        label: &'static str,
+        progress: Arc<AtomicUsize>,
+        stop: Cancel,
+    },
+    Ready(Box<Preview>),
+    Complete(String),
+    Problem(String),
+    Confirm(Batch),
+}
+impl Transfer {
+    pub fn working(&self) -> bool {
+        matches!(self, Self::Working { .. })
+    }
+    pub fn stop(&self) {
+        if let Self::Working { stop, .. } = self {
+            stop.store(true, Ordering::Relaxed)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Drag {
+    pub x: f32,
+    pub pan: bool,
+    pub initial: (i64, i64),
+}
+
+pub struct Desktop {
+    pub page: Page,
+    pub focus: FocusHandle,
+    pub search: Entity<InputState>,
+    pub from: Entity<InputState>,
+    pub to: Entity<InputState>,
+    pub custom: bool,
+    pub date_error: String,
+    pub library: Library,
+    pub prefs: Settings,
+    pub current: Option<Batch>,
+    pub loading: bool,
+    pub transfer: Transfer,
+    pub filter: Filter,
+    pub view: Arc<View>,
+    pub busy: bool,
+    pub error: String,
+    pub panel: bool,
+    pub selected: Option<usize>,
+    pub scope: Option<Entry>,
+    pub scroll: UniformListScrollHandle,
+    pub hover: Option<f32>,
+    pub drag: Option<Drag>,
+    pub chart_rect: Rc<Cell<Bounds<Pixels>>>,
+    pub overview_rect: Rc<Cell<Bounds<Pixels>>>,
+    pub overview: Arc<Vec<query::Sample>>,
+    pub nav_drag: bool,
+    pub show_down: bool,
+    pub show_up: bool,
+    pub preset: i64,
+    pub split: f32,
+    pub split_origin: Option<(f32, f32)>,
+    pub accent_note: String,
+    query_stop: Cancel,
+    sequence: u64,
+    save_generation: u64,
+    library_seq: u64,
+}
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        self.query_stop.store(true, Ordering::Relaxed);
+        self.transfer.stop()
+    }
+}
+
+impl Desktop {
+    pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索应用、主机，或输入 :端口"));
+        let from = cx.new(|cx| InputState::new(window, cx).placeholder("起始时间"));
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder("结束时间"));
+        cx.subscribe_in(&search, window, |s, field, e: &InputEvent, _, cx| {
+            if matches!(e, InputEvent::Change) {
+                s.search_for(field.read(cx).value().as_ref(), cx)
+            }
+        })
+        .detach();
+        for field in [&from, &to] {
+            cx.subscribe_in(field, window, |s, _, e: &InputEvent, w, cx| {
+                if matches!(e, InputEvent::PressEnter { .. }) {
+                    s.apply_custom(w, cx)
+                }
+            })
+            .detach();
+        }
+        cx.observe_window_appearance(window, |s, w, cx| {
+            if s.prefs.theme == 0 {
+                s.apply_theme(w, cx)
+            }
+        })
+        .detach();
+        cx.observe_window_bounds(window, |s, w, cx| {
+            let width = s.plot_width(w);
+            if width.abs_diff(s.filter.width) > 64 {
+                s.filter.width = width;
+                s.request(cx, true);
+            }
+            cx.notify()
+        })
+        .detach();
+
+        let mut s = Self {
+            page: Page::History,
+            focus,
+            search,
+            from,
+            to,
+            custom: false,
+            date_error: String::new(),
+            library: Library::default(),
+            prefs: Settings::default(),
+            current: None,
+            loading: true,
+            transfer: Transfer::Idle,
+            filter: Filter::default(),
+            view: Arc::default(),
+            busy: false,
+            error: String::new(),
+            panel: false,
+            selected: None,
+            scope: None,
+            scroll: UniformListScrollHandle::new(),
+            hover: None,
+            drag: None,
+            chart_rect: Rc::default(),
+            overview_rect: Rc::default(),
+            overview: Arc::default(),
+            nav_drag: false,
+            show_down: true,
+            show_up: true,
+            preset: 300,
+            split: 0.57,
+            split_origin: None,
+            accent_note: String::new(),
+            query_stop: Cancel::default(),
+            sequence: 0,
+            save_generation: 0,
+            library_seq: 0,
+        };
+        s.filter.width = s.plot_width(window);
+        s.load_library(root, None, window, cx);
+        s
+    }
+    fn plot_width(&self, window: &Window) -> usize {
+        let width = f32::from(window.viewport_size().width);
+        (width
+            - 116.
+            - if self.prefs.side && width > 850. {
+                76.
+            } else {
+                0.
+            })
+        .max(100.) as usize
+    }
+    pub fn apply_theme(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let theme = match self.prefs.theme {
+            1 => ThemeMode::Light,
+            2 => ThemeMode::Dark,
+            _ => w.appearance().into(),
+        };
+        Theme::change(theme, Some(w), cx);
+        cx.notify()
+    }
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if self.library.root.as_os_str().is_empty() {
+            return;
+        }
+        self.save_generation += 1;
+        let gen_id = self.save_generation;
+        let path = self.library.root.clone();
+        let prefs = self.prefs.clone();
+        let task = cx.background_spawn(async move { library::save(&path, &prefs) });
+        cx.spawn(async move |this, cx| {
+            if task.await.is_err() {
+                let _ = this.update(cx, |s, cx| {
+                    if s.save_generation == gen_id {
+                        s.accent_note = "设置未保存，目录不可写".into();
+                        cx.notify()
+                    }
+                });
+            }
+        })
+        .detach()
+    }
+
+    pub fn load_library(
+        &mut self,
+        root: Option<PathBuf>,
+        prefer: Option<String>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading = true;
+        self.library_seq += 1;
+        let id = self.library_seq;
+        let task = cx.background_spawn(async move { library::read(root) });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, move |s, w, cx| {
+                if s.library_seq != id {
+                    return;
+                }
+                s.loading = false;
+                match result {
+                    Ok((lib, prefs)) => {
+                        if id == 1 {
+                            s.prefs = prefs;
+                            s.apply_theme(w, cx);
+                        }
+                        let desired = prefer.as_ref().unwrap_or(&s.prefs.library_key);
+                        let batch = lib
+                            .batches
+                            .iter()
+                            .find(|b| !b.withdrawn && &b.key == desired)
+                            .or_else(|| lib.batches.iter().find(|b| !b.withdrawn))
+                            .cloned();
+                        s.library = lib;
+                        if let Some(batch) = batch {
+                            s.activate(batch, w, cx);
+                            if prefer.is_some() {
+                                s.page = Page::History;
+                                s.save(cx)
+                            }
+                        } else {
+                            s.current = None;
+                            s.page = Page::Settings;
+                            s.view = Arc::default();
+                            s.overview = Arc::default();
+                            s.query_stop.store(true, Ordering::Relaxed);
+                            s.busy = false;
+                        }
+                    }
+                    Err(e) => {
+                        s.page = Page::Settings;
+                        s.transfer = Transfer::Problem(format!("无法打开数据目录：{e}"))
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn activate(&mut self, b: Batch, w: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.library_key = b.key.clone();
+        self.clear_search(w, cx);
+        self.scope = None;
+        self.filter = Filter {
+            width: self.plot_width(w),
+            ..Default::default()
+        };
+        self.overview = Arc::default();
+        self.view = Arc::default();
+        let path = b.path.clone();
+        let source = b.key.clone();
+        self.current = Some(b);
+        let task = cx.background_spawn(async move { query::overview(&path, 1040) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(overview) = task.await {
+                let _ = this.update(cx, |s, cx| {
+                    if s.current.as_ref().is_some_and(|b| b.key == source) {
+                        s.overview = Arc::new(overview);
+                        cx.notify()
+                    }
+                });
+            }
+        })
+        .detach();
+        self.preset(300, cx);
+    }
+    pub fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.filter.search.clear();
+        self.filter.port = None;
+        self.filter.protocol = None;
+        if !self.search.read(cx).value().is_empty() {
+            self.search.update(cx, |v, cx| v.set_value("", w, cx));
+        }
+    }
+    fn search_for(&mut self, value: &str, cx: &mut Context<Self>) {
+        let q = value.trim();
+        let port = q.strip_prefix(':').and_then(|v| v.parse::<u16>().ok());
+        let protocol = q.strip_prefix('#').and_then(|v| v.parse::<i64>().ok());
+        let term = if port.is_some() || protocol.is_some() {
+            ""
+        } else {
+            q
+        };
+        if (
+            self.filter.search.as_str(),
+            self.filter.port,
+            self.filter.protocol,
+        ) == (term, port, protocol)
+        {
+            return;
+        }
+        self.filter.search = term.into();
+        self.filter.port = port;
+        self.filter.protocol = protocol;
+        self.filter.page = 0;
+        self.request(cx, true)
+    }
+    pub fn request(&mut self, cx: &mut Context<Self>, debounce: bool) {
+        let Some(batch) = &self.current else { return };
+        let path = batch.path.clone();
+        self.query_stop.store(true, Ordering::Relaxed);
+        let stop = Cancel::default();
+        self.query_stop = stop.clone();
+        self.sequence += 1;
+        let seq = self.sequence;
+        self.hover = None;
+        self.drag = None;
+        self.selected = None;
+        self.busy = true;
+        self.error.clear();
+        let f = self.filter.clone();
+        let executor = cx.background_executor().clone();
+        let task = cx.background_spawn(async move {
+            if debounce {
+                executor.timer(Duration::from_millis(145)).await;
+            }
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            Some(query::query(&path, &f, &stop))
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(result) = task.await else { return };
+            let _ = this.update(cx, |s, cx| {
+                if s.sequence != seq {
+                    return;
+                }
+                s.busy = false;
+                match result {
+                    Ok(view) => {
+                        s.view = Arc::new(view);
+                        s.scroll = UniformListScrollHandle::new();
+                    }
+                    Err(e) => {
+                        s.error = format!("无法查询：{e}");
+                        s.view = Arc::default()
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        if self.current.is_none() && page != Page::Settings {
+            return;
+        }
+        self.page = page;
+        self.custom = false;
+        self.focus.focus(w, cx);
+        if page == Page::Apps || page == Page::Hosts {
+            self.dimension(page == Page::Hosts, w, cx);
+        }
+        cx.notify()
+    }
+    pub fn dimension(&mut self, hosts: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.filter.hosts != hosts {
+            self.filter.hosts = hosts;
+            self.filter.page = 0;
+            self.filter.sort = 0;
+            self.filter.ascending = false;
+            if self.filter.port.is_none() && self.filter.protocol.is_none() {
+                self.clear_search(w, cx)
+            }
+            self.request(cx, false);
+        }
+        if self.page != Page::History {
+            self.page = if hosts { Page::Hosts } else { Page::Apps }
+        }
+        cx.notify();
+    }
+    pub fn preset(&mut self, seconds: i64, cx: &mut Context<Self>) {
+        if let Some(b) = &self.current {
+            self.preset = seconds;
+            let (a, z) = b.bounds;
+            self.span(
+                (
+                    if seconds == 0 {
+                        a
+                    } else {
+                        (z - seconds).max(a)
+                    },
+                    z,
+                ),
+                false,
+                cx,
+            );
+        }
+    }
+    pub fn span(&mut self, r: (i64, i64), custom: bool, cx: &mut Context<Self>) {
+        if custom {
+            self.preset = -1
+        }
+        self.custom = false;
+        self.filter.start = r.0;
+        self.filter.end = r.1;
+        self.filter.page = 0;
+        self.request(cx, false)
+    }
+    pub fn range(&self) -> (i64, i64) {
+        if self.busy || self.view.range.0 >= self.view.range.1 {
+            (self.filter.start, self.filter.end)
+        } else {
+            self.view.range
+        }
+    }
+    pub fn pan(&mut self, fraction: f64, cx: &mut Context<Self>) {
+        if let Some(b) = &self.current {
+            let (a, z) = self.range();
+            let span = z - a;
+            let r = fit(a + (fraction * span as f64) as i64, span, b.bounds);
+            self.span(r, true, cx)
+        }
+    }
+    pub fn zoom(&mut self, center: f64, factor: f64, cx: &mut Context<Self>) {
+        if let Some(b) = &self.current {
+            let (a, z) = self.range();
+            let len = z - a;
+            let next = ((len as f64 * factor).round() as i64).max(5);
+            let r = fit(
+                a + ((len - next) as f64 * center).round() as i64,
+                next,
+                b.bounds,
+            );
+            self.span(r, true, cx)
+        }
+    }
+    pub fn begin_custom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.custom = !self.custom;
+        self.date_error.clear();
+        if self.custom {
+            let (a, z) = self.range();
+            self.from.update(cx, |v, cx| {
+                v.set_value(stamp(a), w, cx);
+                v.focus(w, cx)
+            });
+            self.to.update(cx, |v, cx| v.set_value(stamp(z), w, cx));
+        }
+        cx.notify();
+    }
+    pub fn apply_custom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = &self.current {
+            match parse_span(
+                &self.from.read(cx).value(),
+                &self.to.read(cx).value(),
+                b.bounds,
+            ) {
+                Ok(r) => {
+                    self.focus.focus(w, cx);
+                    self.span(r, true, cx)
+                }
+                Err(e) => {
+                    self.date_error = e.to_string();
+                    cx.notify()
+                }
+            }
+        }
+    }
+    pub fn drill(&mut self, entry: Option<Entry>, w: &mut Window, cx: &mut Context<Self>) {
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.app.is_none() && e.host.is_none())
+        {
+            return;
+        }
+        self.clear_search(w, cx);
+        self.filter.app = entry.as_ref().and_then(|e| e.app);
+        self.filter.host = entry.as_ref().and_then(|e| e.host.clone());
+        if let Some(e) = &entry {
+            self.filter.hosts = e.app.is_some();
+        } else if let Some(e) = &self.scope {
+            self.filter.hosts = e.host.is_some();
+        }
+        self.scope = entry;
+        self.page = Page::History;
+        self.filter.page = 0;
+        self.panel = false;
+        self.request(cx, false);
+    }
+    pub fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.custom {
+            self.custom = false
+        } else if self.page == Page::Settings {
+            if !self.transfer.working() {
+                self.transfer = Transfer::Idle;
+                if self.current.is_some() {
+                    self.page = Page::History;
+                }
+            }
+        } else if !self.search.read(cx).value().is_empty() {
+            self.clear_search(w, cx);
+            self.filter.page = 0;
+            self.request(cx, false)
+        } else if self.selected.is_some() || self.panel {
+            self.selected = None;
+            self.panel = false
+        } else if self.scope.is_some() {
+            self.drill(None, w, cx)
+        } else {
+            self.preset(300, cx)
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+}

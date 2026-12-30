@@ -1,0 +1,523 @@
+use crate::{
+    format::*,
+    skin::*,
+    state::{Desktop, Page},
+};
+use gpui::{prelude::*, *};
+use gpui_component::{scroll::Scrollbar, tooltip::Tooltip};
+use gpui_kit_assets::IconName as I;
+use rustwire_glasswire::query::{Entry, PAGE};
+
+#[derive(Clone, Copy)]
+struct Layout {
+    cell: f32,
+    both: bool,
+    ratio: bool,
+    inline_hint: bool,
+}
+impl Layout {
+    fn for_width(width: f32) -> Self {
+        Self {
+            cell: if width >= 820. { 124. } else { 94. },
+            both: width >= 520.,
+            ratio: width > 700.,
+            inline_hint: width > 745.,
+        }
+    }
+}
+
+fn percent(v: f64, all: f64) -> String {
+    if all <= 0. {
+        return "0%".into();
+    }
+    let n = v * 100. / all;
+    if v > 0. && n < 0.01 {
+        "< 0.01%".into()
+    } else {
+        format!("{n:.2}%")
+    }
+}
+fn quantity(v: i64) -> String {
+    format!("{} B", count(v))
+}
+fn total(e: &Entry) -> f64 {
+    e.rx as f64 + e.tx as f64
+}
+
+impl Desktop {
+    fn sort_by(&mut self, sort: usize, cx: &mut Context<Self>) {
+        self.filter.ascending = if sort == self.filter.sort {
+            !self.filter.ascending
+        } else {
+            sort == 3
+        };
+        self.filter.sort = sort;
+        self.filter.page = 0;
+        self.request(cx, false)
+    }
+
+    fn rank_head(&self, p: Skin, layout: Layout, cx: &mut Context<Self>) -> Div {
+        let mut head = row()
+            .px(px(9.))
+            .flex_shrink_0()
+            .h(px(29.))
+            .border_b_1()
+            .border_color(p.stroke);
+        for (id, name) in [
+            (
+                3,
+                if self.filter.hosts {
+                    "远程主机"
+                } else {
+                    "应用名称"
+                },
+            ),
+            (1, "下载"),
+            (2, "上传"),
+            (0, "合计"),
+        ] {
+            if !layout.both && (id == 1 || id == 2) {
+                continue;
+            }
+            let active = id == self.filter.sort;
+            head = head.child(
+                row()
+                    .id(("column", id))
+                    .h_full()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .px(px(9.))
+                    .gap(px(5.))
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(p.soft))
+                    .text_color(if active { p.fg } else { p.muted })
+                    .hover(move |s| s.bg(p.hover))
+                    .when(id == 3, |s| s.flex_1().min_w_0())
+                    .when(id != 3, |s| s.w(px(layout.cell)).justify_end())
+                    .child(name)
+                    .when(active, |s| {
+                        s.child(
+                            icon(
+                                if self.filter.ascending {
+                                    I::ArrowUp
+                                } else {
+                                    I::ArrowDown
+                                },
+                                13.,
+                            )
+                            .text_color(p.accent),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| s.sort_by(id, cx))),
+            );
+        }
+        if layout.ratio {
+            head = head.child(label("占比", p.muted).w(px(96.)).pr(px(10.)).text_right())
+        }
+        head
+    }
+
+    fn rank_row(&self, i: usize, p: Skin, layout: Layout, cx: &mut Context<Self>) -> Stateful<Div> {
+        let entry = &self.view.rows[i];
+        let selected = self.selected == Some(i);
+        let title = entry.name.clone();
+        let all = self.view.rx as f64 + self.view.tx as f64;
+        let n = total(entry);
+        let active = entry.app.is_some() || entry.host.is_some();
+        let mut body = row()
+            .id(("record", i))
+            .w_full()
+            .h(px(30.))
+            .px(px(9.))
+            .cursor_pointer()
+            .when(selected, |s| s.bg(p.soft))
+            .hover(move |s| {
+                s.bg(if selected {
+                    p.accent.opacity(0.16)
+                } else {
+                    p.hover
+                })
+            })
+            .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                if s.busy {
+                    return;
+                }
+                s.focus.focus(w, cx);
+                if e.click_count() == 2 && active {
+                    if let Some(row) = s.view.rows.get(i) {
+                        s.drill(Some(row.clone()), w, cx)
+                    }
+                } else {
+                    s.selected = if s.selected == Some(i) { None } else { Some(i) };
+                    s.panel = s.selected.is_some();
+                    cx.notify()
+                }
+            }))
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .overflow_hidden()
+                    .child(
+                        icon(
+                            if selected {
+                                I::ChevronDown
+                            } else {
+                                I::ChevronRight
+                            },
+                            12.,
+                        )
+                        .text_color(p.muted),
+                    )
+                    .child(
+                        icon(
+                            if entry.app.is_some() {
+                                I::AppWindow
+                            } else {
+                                I::Globe
+                            },
+                            16.,
+                        )
+                        .text_color(if selected {
+                            p.accent
+                        } else {
+                            p.muted
+                        }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
+                            .child(title),
+                    )
+                    .when(layout.inline_hint && !entry.detail.is_empty(), |s| {
+                        let hint = if entry.app.is_some() {
+                            entry
+                                .detail
+                                .rsplit_once('\\')
+                                .map(|(a, _)| a.rsplit('\\').next().unwrap_or(""))
+                                .unwrap_or("")
+                        } else {
+                            entry.detail.split(" · ").next().unwrap_or("")
+                        };
+                        s.child(
+                            label(hint.to_owned(), p.muted)
+                                .truncate()
+                                .max_w(relative(0.48)),
+                        )
+                    }),
+            );
+        for (index, (v, color)) in [
+            (entry.rx as f64, p.blue),
+            (entry.tx as f64, p.teal),
+            (n, p.accent),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !layout.both && index != 2 {
+                continue;
+            }
+            let opacity = if all > 0. {
+                (v / all).sqrt() as f32 * if p.dark { 0.27 } else { 0.19 }
+            } else {
+                0.
+            };
+            let exact = match index {
+                0 => quantity(entry.rx),
+                1 => quantity(entry.tx),
+                _ => format!("{} B", entry.rx as u64 + entry.tx as u64),
+            };
+            body = body.child(
+                row()
+                    .id(("quantity", index))
+                    .w(px(layout.cell))
+                    .justify_end()
+                    .h_full()
+                    .pr(px(10.))
+                    .when(!selected, |s| s.bg(color.opacity(opacity)))
+                    .when(index == 2, |s| s.font_weight(FontWeight::MEDIUM))
+                    .child(amount(v))
+                    .tooltip(move |w, cx| Tooltip::new(exact.clone()).build(w, cx)),
+            );
+        }
+        if layout.ratio {
+            body = body.child(
+                label(percent(n, all), p.muted)
+                    .w(px(96.))
+                    .pr(px(10.))
+                    .text_right(),
+            );
+        }
+        body
+    }
+
+    fn page_buttons(&self, p: Skin, cx: &mut Context<Self>) -> Div {
+        let mut nav = row().gap(px(2.));
+        let page = self.filter.page;
+        if self.view.more || page != 0 {
+            nav = nav
+                .child(
+                    p.glyph("prev-page", I::ChevronLeft, "上一页", false)
+                        .when(page == 0, |s| s.opacity(0.4))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if page > 0 {
+                                s.filter.page = page - 1;
+                                s.request(cx, false)
+                            }
+                        })),
+                )
+                .child(label(
+                    format!("{} / {}", page + 1, self.view.matches.div_ceil(PAGE).max(1)),
+                    p.muted,
+                ))
+                .child(
+                    p.glyph("next-page", I::ChevronRight, "下一页", false)
+                        .when(!self.view.more, |s| s.opacity(0.4))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if s.view.more {
+                                s.filter.page += 1;
+                                s.request(cx, false)
+                            }
+                        })),
+                );
+        }
+        nav
+    }
+    fn side_panel(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let row_data = self.selected.and_then(|i| self.view.rows.get(i));
+        let mut panel = col()
+            .id("detail")
+            .overflow_y_scroll()
+            .border_l_1()
+            .border_color(p.stroke)
+            .h_full()
+            .w(px(width))
+            .flex_shrink_0()
+            .px(px(14.))
+            .py(px(10.))
+            .gap(px(10.));
+        let name = row_data.map(|e| e.name.as_str()).unwrap_or("所选区间");
+        let title_icon = match row_data {
+            Some(e) if e.host.is_some() => I::Globe,
+            Some(_) => I::AppWindow,
+            None => I::Clock,
+        };
+        let copy_text = row_data
+            .map(|e| format!("{}\n{}", e.name, e.detail))
+            .unwrap_or_else(|| {
+                let (a, z) = self.range();
+                format!(
+                    "{} / {}\n下载 {} B\n上传 {} B",
+                    stamp(a),
+                    stamp(z),
+                    self.view.rx,
+                    self.view.tx
+                )
+            });
+        panel = panel.child(
+            row()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .child(icon(title_icon, 20.).text_color(p.accent))
+                .child(
+                    div()
+                        .truncate()
+                        .flex_1()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.to_owned()),
+                )
+                .child(
+                    p.glyph("copy-detail", I::Copy, "复制详情", false)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                            s.accent_note = "已复制".into();
+                            cx.notify()
+                        })),
+                )
+                .child(
+                    p.glyph("close-detail", I::X, "关闭详情", false)
+                        .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
+                ),
+        );
+        let (rx, tx) = row_data
+            .map(|e| (e.rx, e.tx))
+            .unwrap_or((self.view.rx, self.view.tx));
+        let bytes = rx as f64 + tx as f64;
+        let frac = if bytes > 0. {
+            (rx as f64 / bytes) as f32
+        } else {
+            0.
+        };
+        if let Some(e) = row_data {
+            if e.app.is_some() || e.host.is_some() {
+                panel = panel.child(
+                    p.button("drill", true)
+                        .child(icon(I::ListFilter, 14.))
+                        .child(if e.app.is_some() {
+                            "仅看该应用与关联主机"
+                        } else {
+                            "仅看该主机与关联应用"
+                        })
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.drill(s.selected.and_then(|i| s.view.rows.get(i)).cloned(), w, cx)
+                        })),
+                );
+            }
+            if !e.detail.is_empty() {
+                panel = panel.child(
+                    col()
+                        .gap(px(2.))
+                        .child(label(
+                            if e.app.is_some() {
+                                "应用路径"
+                            } else {
+                                "备份中的域名映射"
+                            },
+                            p.muted,
+                        ))
+                        .child(div().text_size(px(12.)).child(e.detail.clone())),
+                );
+            }
+        } else {
+            let (a, z) = self.range();
+            for (name, v) in [
+                ("起始时间", stamp(a)),
+                ("结束时间", stamp(z)),
+                ("有记录", duration(self.view.covered)),
+            ] {
+                panel = panel.child(row().justify_between().child(label(name, p.muted)).child(v))
+            }
+        }
+        panel = panel
+            .child(p.line())
+            .child(
+                row()
+                    .justify_between()
+                    .child(label("区间合计", p.muted))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(amount(bytes)),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .h(px(5.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(if bytes > 0. { p.teal } else { p.stroke })
+                    .child(div().h_full().w(relative(frac)).bg(p.blue)),
+            );
+        for (name, ink, v) in [("下载", p.blue, rx), ("上传", p.teal, tx)] {
+            panel = panel.child(
+                row()
+                    .gap(px(6.))
+                    .child(sq(ink))
+                    .child(name)
+                    .child(fill_space())
+                    .child(quantity(v)),
+            )
+        }
+        panel
+    }
+    pub fn ranking(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel_width = (width * 0.28).clamp(258., 348.);
+        let space = if self.panel {
+            width - panel_width
+        } else {
+            width
+        };
+        let layout = Layout::for_width(space);
+        let hosts = self.filter.hosts;
+        let mut toolbar = row().h(px(42.)).flex_shrink_0().px(px(12.)).gap(px(3.));
+        if space > 488. {
+            toolbar = toolbar.child(div().font_weight(FontWeight::SEMIBOLD).mr(px(9.)).child(
+                if self.page == Page::History {
+                    "区间用量"
+                } else if hosts {
+                    "主机排行"
+                } else {
+                    "应用排行"
+                },
+            ));
+        }
+        if self.page == Page::History {
+            for (id, caption) in [(false, "应用"), (true, "主机")] {
+                let active = id == hosts;
+                toolbar = toolbar.child(
+                    p.button(("table-view", id as usize), active)
+                        .h(px(27.))
+                        .when(active, |s| s.bg(p.raised).border_color(p.stroke))
+                        .child(caption)
+                        .on_click(cx.listener(move |s, _, w, cx| s.dimension(id, w, cx))),
+                );
+            }
+        }
+        toolbar = toolbar
+            .child(label(format!("{} 项", count(self.view.matches as i64)), p.muted).ml(px(8.)))
+            .child(fill_space());
+        if space > 760. && !self.busy {
+            toolbar = toolbar.child(label("单击详情 · 双击反查", p.muted).mr(px(7.)));
+        }
+        toolbar = toolbar.child(self.page_buttons(p, cx));
+        let mut main = col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(toolbar)
+            .child(self.rank_head(p, layout, cx));
+        if self.view.rows.is_empty() || !self.error.is_empty() {
+            let message = if self.busy {
+                "查询中…"
+            } else if !self.error.is_empty() {
+                &self.error
+            } else if !self.filter.search.is_empty() {
+                "没有匹配项，按 Esc 清除搜索"
+            } else {
+                "该区间没有流量记录"
+            };
+            main = main.child(
+                row()
+                    .flex_1()
+                    .justify_center()
+                    .child(label(message.to_owned(), p.muted)),
+            );
+        } else {
+            let weak = cx.weak_entity();
+            let list = uniform_list("usage-rows", self.view.rows.len(), move |visible, _, cx| {
+                weak.update(cx, |s, cx| {
+                    visible
+                        .filter(|&i| i < s.view.rows.len())
+                        .map(|i| s.rank_row(i, p, layout, cx))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+            })
+            .track_scroll(&self.scroll)
+            .size_full();
+            main = main.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.scroll).viewport_from_layout()),
+            );
+        }
+        p.panel()
+            .flex()
+            .flex_row()
+            .min_h_0()
+            .flex_1()
+            .child(main)
+            .when(self.panel, |el| {
+                el.child(self.side_panel(p, panel_width, cx))
+            })
+    }
+}
