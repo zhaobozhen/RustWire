@@ -14,7 +14,18 @@ pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
         return Ok(());
     }
     let root = root.ok_or_else(|| anyhow::anyhow!("QA 需要显式指定 --library"))?;
-    if !no_capture(&env::var("RUSTWIRE_QA_VIEW").unwrap_or_default()) {
+    let scene = env::var("RUSTWIRE_QA_VIEW").unwrap_or_default();
+    if scene == "live-mixed" {
+        let copy = root
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("测试需独立库副本"))?
+            .join("qa-copy.txt");
+        anyhow::ensure!(
+            std::fs::read_to_string(copy)?.trim() == "RustWire disposable QA copy",
+            "请使用专用测试副本"
+        );
+    }
+    if !no_capture(&scene) {
         check_fixture(root)?;
     }
     Ok(())
@@ -94,7 +105,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
-            if scene == "live" {
+            if scene.starts_with("live") {
                 eprintln!("QA: opened");
             }
             for _ in 0..250 {
@@ -109,7 +120,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     break;
                 }
             }
-            if scene == "live" {
+            if scene.starts_with("live") {
                 eprintln!("QA: initial load");
             }
             cx.update(|window, cx| {
@@ -322,7 +333,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     break;
                 }
             }
-            if scene == "live" {
+            if scene.starts_with("live") {
                 eprintln!("QA: initial draw");
             }
             for _ in 0..3 {
@@ -349,6 +360,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     | "layout-reload"
                     | "drop"
                     | "live"
+                    | "live-mixed"
                     | "selection"
                     | "cycle"
                     | "import"
@@ -489,7 +501,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
     let mut trace = String::new();
     macro_rules! verify {
         ($name:expr,$test:expr) => {{
-            if scene == "live" {
+            if scene.starts_with("live") {
                 let _ = cx.update(|_, cx| {
                     let s = entity.read(cx);
                     eprintln!(
@@ -674,7 +686,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             .await;
         return trace;
     }
-    if scene == "live" {
+    if scene.starts_with("live") {
         eprintln!("QA: start live");
         cx.background_executor()
             .timer(Duration::from_millis(2400))
@@ -683,6 +695,88 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             && s.monitor.available
             && s.monitor.ok()
             && s.view.covered > 0);
+        if scene == "live-mixed" {
+            let before = cx
+                .update(|_, cx| entity.read(cx).monitor.status.generation)
+                .unwrap();
+            cx.update(|w, cx| entity.update(cx, |s, cx| s.switch_source(w, cx)))
+                .unwrap();
+            verify!("selected independent archive", |s| !s.is_native()
+                && !s.monitor.follow
+                && s.view.covered > 0
+                && s.view.matches > 0
+                && s.current
+                    .as_ref()
+                    .is_some_and(|b| s.view.bounds == b.bounds));
+            let totals = cx
+                .update(|_, cx| {
+                    let v = &entity.read(cx).view;
+                    (v.rx, v.tx, v.range)
+                })
+                .unwrap();
+            key!("ctrl-3");
+            verify!("archive host dimension", |s| !s.is_native()
+                && s.filter.hosts);
+            let unchanged = cx
+                .update(|_, cx| {
+                    let v = &entity.read(cx).view;
+                    (v.rx, v.tx, v.range) == totals
+                })
+                .unwrap();
+            writeln!(
+                trace,
+                "{} identical time and totals after dimension switch",
+                if unchanged { "PASS" } else { "FAIL" }
+            )
+            .unwrap();
+            key!("ctrl-1");
+            cx.background_executor()
+                .timer(Duration::from_millis(2100))
+                .await;
+            let updating = cx
+                .update(|_, cx| {
+                    let s = entity.read(cx);
+                    s.monitor.ok()
+                        && s.monitor.status.generation > before
+                        && !s.is_native()
+                        && (s.view.rx, s.view.tx, s.view.range) == totals
+                })
+                .unwrap();
+            writeln!(
+                trace,
+                "{} service advances without changing archive",
+                if updating { "PASS" } else { "FAIL" }
+            )
+            .unwrap();
+            // End on the native source even if several archive reads complete later.
+            cx.update(|w, cx| {
+                entity.update(cx, |s, cx| {
+                    for _ in 0..3 {
+                        s.switch_source(w, cx);
+                    }
+                })
+            })
+            .unwrap();
+            verify!("last source wins racing lookups", |s| s.is_native()
+                && s.monitor.follow
+                && s.view.covered > 0);
+            cx.background_executor()
+                .timer(Duration::from_millis(1700))
+                .await;
+            verify!("live history remains scoped to this service", |s| s
+                .is_native()
+                && s.monitor.status.bounds.is_some_and(|(first, end)| s
+                    .view
+                    .range
+                    .0
+                    >= first
+                    && (s.view.range.1 - end).abs() <= 8)
+                && s.view.range.1 - s.view.range.0 <= 300
+                && s.filter.app.is_none()
+                && s.filter.host.is_none()
+                && !s.filter.hosts);
+            return trace;
+        }
         let icons = cx
             .update(|_, cx| entity.read(cx).live_icons.count())
             .unwrap();
@@ -1333,7 +1427,7 @@ mod tests {
         assert!(check_fixture(&root).is_ok());
         std::fs::write(root.join("other.withdrawn"), []).unwrap();
         assert!(check_fixture(&root).is_err());
-        for scene in ["live", "live-soak", "real", "restore-copy"] {
+        for scene in ["live", "live-mixed", "live-soak", "real", "restore-copy"] {
             assert!(no_capture(scene))
         }
         assert!(!no_capture("inputs"));
