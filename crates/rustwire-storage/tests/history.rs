@@ -410,3 +410,151 @@ fn batch_error_reverts_all_seconds_and_caches() {
     let view = Reader::open(dir.path()).unwrap().query(&filter()).unwrap();
     assert_eq!((view.covered, view.rx, view.tx), (2, 20, 6));
 }
+#[test]
+fn adjacent_month_and_inactive_ticks_share_one_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    let mut invalid = tick(T + 1);
+    invalid.flows[0].bytes.tx = u64::MAX;
+    let inactive = Tick {
+        at: T,
+        state: CaptureState::MissingPrivilege,
+        ..Default::default()
+    };
+    assert!(store.batch(&[&tick(T - 1), &inactive, &invalid]).is_err());
+    assert_eq!(store.count(), 0);
+    assert!(store.bounds().unwrap().is_none());
+    assert_eq!(store.last_event().unwrap(), 0);
+    drop(store);
+    let mut store = Store::open(tmp.path()).unwrap();
+    assert!(store.bounds().unwrap().is_none());
+    let mut delayed = tick(T + 1);
+    delayed.flows.push(tick(T - 1).flows.remove(0));
+    store
+        .batch(&[&tick(T - 2), &inactive, &delayed, &tick(T + 2)])
+        .unwrap();
+    let r = Reader::open(tmp.path()).unwrap();
+    let v = r.query(&filter()).unwrap();
+    assert_eq!(
+        (v.rx, v.tx, v.covered, v.range),
+        (40, 12, 4, (T - 2, T + 3))
+    );
+    assert_eq!(v.rows.len(), 1);
+    assert_eq!(r.alerts(0, None, T + 4).unwrap().items.len(), 2);
+}
+
+#[test]
+fn rejected_shard_never_becomes_cached_as_valid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    drop(store);
+    let path = tmp.path().join("traffic-202401.sqlite");
+    let write_version = |v| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", v)
+            .unwrap()
+    };
+    write_version(99);
+    let mut store = Store::open(tmp.path()).unwrap();
+    let pair = [&tick(T + 1), &tick(T + 2)];
+    for _ in 0..2 {
+        assert!(store.batch(&pair).is_err());
+        assert_eq!(store.count(), 1);
+    }
+    write_version(1);
+    store.batch(&pair).unwrap();
+    assert_eq!(store.count(), 3);
+}
+
+#[test]
+fn rollups_never_mix_the_tcp_attribution_cutoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(tmp.path().join("index.sqlite")).unwrap();
+    db.execute_batch("DROP TABLE capture_meta").unwrap();
+    drop(db);
+    let mut s = Store::open(tmp.path()).unwrap();
+    for offset in [1, 2, 30, 310, 700] {
+        s.record(&tick(T + offset)).unwrap()
+    }
+    for elapsed in [2, 8, 92] {
+        s.compact(T + elapsed * 86400).unwrap();
+        let reader = Reader::open(tmp.path()).unwrap();
+        let aggregate = reader
+            .query(&Filter {
+                hosts: true,
+                ..filter()
+            })
+            .unwrap();
+        let unknown = aggregate.rows.iter().find(|r| r.host.is_none()).unwrap();
+        assert_eq!((unknown.rx, unknown.tx), (10, 0));
+        let known = reader
+            .query(&Filter {
+                port: Some(443),
+                ..filter()
+            })
+            .unwrap();
+        assert_eq!((known.rx, known.tx), (50, 18));
+        assert_eq!((aggregate.rx, aggregate.tx, aggregate.covered), (60, 18, 6));
+    }
+}
+
+#[test]
+fn time_reversal_cannot_overlap_a_closed_rollup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store
+        .batch(&[&tick(T), &tick(T + 3), &tick(T + 2 * 86400)])
+        .unwrap();
+    store.compact(T + 2 * 86400).unwrap();
+    assert!(store.record(&tick(T + 1)).is_err());
+    let view = Reader::open(tmp.path()).unwrap().query(&filter()).unwrap();
+    assert_eq!((view.rx, view.tx, view.covered), (30, 9, 3));
+}
+
+#[test]
+fn multi_tier_incremental_matches_one_shot_after_downtime() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mut incremental = Store::open(a.path()).unwrap();
+    let mut once = Store::open(b.path()).unwrap();
+    let times = [-92, -90, -89, -8, -7, -6, -2, -1, 0]
+        .into_iter()
+        .flat_map(|day| [0, 1, 20, 31, 590, 601, 3601, 83300].map(|s| T + day * 86400 + s));
+    let ticks = times.map(tick).collect::<Vec<_>>();
+    for store in [&mut incremental, &mut once] {
+        for chunk in ticks.chunks(8) {
+            store.batch(&chunk.iter().collect::<Vec<_>>()).unwrap();
+        }
+    }
+    for now in [
+        T + 86400,
+        T + 86400 + 3601,
+        T + 86400 + 7331,
+        T + 3 * 86400,
+        T + 8 * 86400,
+    ] {
+        incremental.compact(now).unwrap();
+    }
+    once.compact(T + 8 * 86400).unwrap();
+    for name in ["202310", "202312", "202401"] {
+        let read = |root: &std::path::Path| {
+            let db = rusqlite::Connection::open_with_flags(
+                root.join(format!("traffic-{name}.sqlite")),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            db.prepare("SELECT c.t,c.step,c.seconds,f.rx,f.tx FROM coverage c JOIN flow f USING(t,step) ORDER BY c.t")
+                .unwrap().query_map([],|r| Ok([r.get::<_, i64>(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?]))
+                .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        assert_eq!(read(a.path()), read(b.path()));
+    }
+    let v = Reader::open(a.path()).unwrap().query(&filter()).unwrap();
+    let n = ticks.len() as i64;
+    assert_eq!((v.rx, v.tx, v.covered), (10 * n, 3 * n, n));
+}

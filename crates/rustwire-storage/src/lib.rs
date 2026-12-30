@@ -10,7 +10,7 @@ pub use read::Reader;
 use rusqlite::{Connection, OptionalExtension, params};
 use rustwire_core::{CaptureState, Tick, ip_blob};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -177,7 +177,9 @@ impl Store {
                 &format!("ATTACH DATABASE ? AS {name}"),
                 [path.to_str().context("无效数据路径")?],
             )?;
-            self.attached.push(ym);
+            // Reserve the alias, not the month. Failed validation must force
+            // a DETACH on retry, never a hit in the fast path above.
+            self.attached.push(0);
             let version: i64 =
                 self.index
                     .query_row(&format!("PRAGMA {name}.user_version"), [], |r| r.get(0))?;
@@ -192,38 +194,37 @@ impl Store {
                 self.index
                     .execute_batch(&PART.replace("shard.", &format!("{name}.")))?;
             }
+            self.attached[i] = ym;
         }
         Ok(())
     }
     pub fn record(&mut self, tick: &Tick) -> Result<()> {
-        let result = self.record_inner(tick);
-        if result.is_err() {
-            // IDs assigned inside a rolled-back transaction must never escape.
-            self.cache.clear();
-            let _ = self.detach();
-        }
-        result
+        self.batch(&[tick])
     }
-    /// During catch-up, amortize sync overhead across up to sixteen ticks of
-    /// one calendar shard. Keep every original timestamp and attribution.
+    /// Plan every calendar shard before starting the transaction. SQLite's
+    /// full-sync rollback journals keep the attached months and index atomic,
+    /// including delayed ETW events and inactive seconds at midnight.
     pub fn batch(&mut self, ticks: &[&Tick]) -> Result<()> {
-        let Some(first) = ticks.first() else {
-            return Ok(());
-        };
-        let ym = month(first.at)?;
-        if ticks.len() == 1
-            || ticks.iter().any(|t| {
-                t.state != CaptureState::Active
-                    || month(t.at).ok() != Some(ym)
-                    || t.flows.iter().any(|f| month(f.at).ok() != Some(ym))
-            })
-        {
-            for tick in ticks {
-                self.record(tick)?;
-            }
+        if ticks.is_empty() {
             return Ok(());
         }
-        self.attach(&[ym])?;
+        let mut months = BTreeSet::new();
+        for tick in ticks {
+            let ym = month(tick.at)?;
+            if tick.state == CaptureState::Active {
+                months.insert(ym);
+            } else {
+                ensure!(tick.flows.is_empty(), "未采集时不能提交应用流量");
+            }
+            for flow in &tick.flows {
+                ensure!(
+                    (tick.at - 60..=tick.at + 1).contains(&flow.at),
+                    "拒绝超出回填窗口的事件"
+                );
+                months.insert(month(flow.at)?);
+            }
+        }
+        self.attach(&months.into_iter().collect::<Vec<_>>())?;
         let before = (self.previous, self.rows);
         self.index.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> Result<()> {
@@ -245,27 +246,22 @@ impl Store {
         let now = tick.at;
         let current = month(now)?;
         let ok = tick.state == CaptureState::Active;
-        ensure!(ok || tick.flows.is_empty(), "未采集时不能提交应用流量");
+        debug_assert!(!self.index.is_autocommit());
         let mut parts = BTreeMap::<i32, Vec<_>>::new();
         if ok {
             parts.entry(current).or_default();
         }
         for flow in &tick.flows {
             ensure!(
-                (now - 60..=now + 1).contains(&flow.at),
-                "拒绝超出回填窗口的事件"
-            );
-            ensure!(
                 !flow.endpoints.loopback() && matches!(flow.endpoints.protocol, 6 | 17),
                 "无效应用流量"
             );
             parts.entry(month(flow.at)?).or_default().push(flow);
         }
-        self.attach(&parts.keys().copied().collect::<Vec<_>>())?;
-        let tx = self.index.savepoint()?;
+        let tx = &self.index;
         if self.previous > 0 && self.previous + 1 < now {
             gap(
-                &tx,
+                tx,
                 self.previous + 1,
                 now,
                 if tick.dropped > 0 {
@@ -287,7 +283,7 @@ impl Store {
             None
         };
         if let Some(reason) = &issue {
-            gap(&tx, now, now + 1, reason)?;
+            gap(tx, now, now + 1, reason)?;
         }
         if !tick.aliases.is_empty() {
             let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO aliases VALUES(?,?,?)")?;
@@ -298,10 +294,28 @@ impl Store {
         if self.cache.len() > 8192 {
             self.cache.clear()
         }
-        let mut tracker = events::Tracker::new(&tx)?;
+        let mut tracker = events::Tracker::new(tx)?;
         let mut added = 0u64;
-        for (i, (ym, flows)) in parts.into_iter().enumerate() {
+        for (ym, flows) in parts {
+            let i = self
+                .attached
+                .binary_search(&ym)
+                .map_err(|_| anyhow::anyhow!("缺少已验证月份"))?;
             let name = alias(i);
+            // A large backward clock jump must not create 1s data on top
+            // of a closed bucket. The primary key makes this a nearest seek.
+            let mut prior = tx.prepare_cached(&format!(
+                "SELECT step>1 AND t+step>?1 FROM {name}.coverage WHERE t<=?1 ORDER BY t DESC LIMIT 1"
+            ))?;
+            let times: BTreeSet<_> = flows
+                .iter()
+                .map(|f| f.at)
+                .chain((ym == current).then_some(now))
+                .collect();
+            for t in times {
+                let overlaps: Option<bool> = prior.query_row([t], |r| r.get(0)).optional()?;
+                ensure!(overlaps != Some(true), "时钟回退到已归档的时间桶");
+            }
             let mut coverage = tx.prepare_cached(&format!(
                 "INSERT OR IGNORE INTO {name}.coverage VALUES(?,1,1)"
             ))?;
@@ -355,7 +369,7 @@ impl Store {
                 let b = flow.bytes;
                 tracker.volume(flow.at, b.total())?;
                 tracker.observe(
-                    &tx,
+                    tx,
                     flow.at,
                     id,
                     &ip_blob(remote.ip()),
@@ -379,15 +393,21 @@ impl Store {
                 hi = hi.max(at + 1)
             }
             tx.execute("INSERT OR IGNORE INTO migrated VALUES(?)", [ym])?;
-            tx.execute("INSERT INTO months(ym,start,end) VALUES(?,?,?) ON CONFLICT DO UPDATE SET start=MIN(start,excluded.start),end=MAX(end,excluded.end)",params![ym,lo,hi])?;
+            // A clock rollback into an empty old interval invalidates the
+            // incremental compaction watermark for this month.
+            tx.execute(
+                "INSERT INTO months(ym,start,end) VALUES(?,?,?)
+                 ON CONFLICT DO UPDATE SET start=MIN(start,excluded.start),end=MAX(end,excluded.end),
+                    rolled=CASE WHEN excluded.start<rolled-86400 THEN 0 ELSE rolled END",
+                params![ym,lo,hi],
+            )?;
         }
-        tracker.finish(&tx, now)?;
+        tracker.finish(tx, now)?;
         let count = self.rows.checked_add(added).context("采样数溢出")?;
         tx.execute(
             "UPDATE service SET last=?, rows=? WHERE id=1",
             params![now, count],
         )?;
-        tx.commit()?;
         self.previous = now;
         self.rows = count;
         Ok(())
