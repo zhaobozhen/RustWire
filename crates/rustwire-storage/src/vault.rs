@@ -9,7 +9,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
-    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     ptr::null_mut,
     sync::{
@@ -17,7 +20,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, GetDiskFreeSpaceExW,
+};
 
 const DB: &str = "vault.sqlite";
 const MAX_SNAPSHOTS: usize = 12;
@@ -103,6 +109,72 @@ fn files(root: &Path) -> Result<Vec<PathBuf>> {
     }
     Ok(all)
 }
+/// Once the temporary directory has its final name, TempDir alone cannot
+/// clean up after a failed catalog write. Move it back only when the catalog
+/// proves it isn't a live set or a snapshot. Never guess after an I/O error.
+struct PendingSet<'a> {
+    staging: &'a Path,
+    target: &'a Path,
+    id: u64,
+    published: bool,
+}
+impl<'a> PendingSet<'a> {
+    fn rename(staging: &'a Path, target: &'a Path, id: u64) -> Result<Self> {
+        ensure!(!target.try_exists()?, "数据集标识已占用");
+        fs::rename(staging, target)?;
+        Ok(Self {
+            staging,
+            target,
+            id,
+            published: false,
+        })
+    }
+    fn unlisted(&self) -> Result<bool> {
+        let base = self.target.parent().context("缺少数据集目录")?;
+        let db = read::open(&regular(base, DB)?)?;
+        Ok(db.query_row(
+            "SELECT slot!=?1 AND NOT EXISTS(SELECT 1 FROM copies WHERE slot=?1) FROM chosen WHERE id=1",
+            [self.id],|row|row.get(0))?)
+    }
+}
+impl Drop for PendingSet<'_> {
+    fn drop(&mut self) {
+        if !self.published && matches!(self.unlisted(), Ok(true)) && !self.staging.exists() {
+            let _ = fs::rename(self.target, self.staging);
+        }
+    }
+}
+
+fn reserve_removal(root: &Path, files: &[PathBuf]) -> Result<Vec<fs::File>> {
+    let mut count = 0;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        ensure!(files.contains(&entry.path()), "快照目录含有额外文件");
+        count += 1;
+    }
+    ensure!(count == files.len(), "快照文件已改变");
+    // Check every file's delete permission and sharing mode before changing
+    // the catalog. Retain the handles so a new reader cannot deny deletion.
+    files
+        .iter()
+        .map(|path| {
+            let file = fs::OpenOptions::new()
+                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let meta = file.metadata()?;
+            ensure!(
+                meta.is_file()
+                    && !meta.permissions().readonly()
+                    && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                "不可移除的快照文件"
+            );
+            Ok(file)
+        })
+        .collect()
+}
+
 fn check(cancel: &AtomicBool) -> Result<()> {
     ensure!(!cancel.load(Ordering::Relaxed), "操作已取消");
     Ok(())
@@ -152,10 +224,14 @@ fn space(dir: &Path) -> Result<u64> {
     );
     Ok(free)
 }
-fn verify(root: &Path, cancel: &AtomicBool) -> Result<()> {
+fn verify(root: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
     for file in files(root)? {
         check(cancel)?;
         let db = read::open(&file)?;
+        // Maintenance can take longer than an interactive query. Let the
+        // caller cancel a long quick_check from inside the SQLite VM.
+        let flag = cancel.clone();
+        db.progress_handler(10000, Some(move || flag.load(Ordering::Acquire)));
         ensure!(
             db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok",
             "备份完整性检查失败"
@@ -279,17 +355,25 @@ impl Store {
                 let root = dir(&self.base, slot)?;
                 if matches!(op, Operation::Forget { .. }) {
                     ensure!(slot != 0, "保留最初的回退版本");
+                    progress(10);
                     let set = files(&root)?;
                     ensure!(
                         copy_digest(&set, None, cancel)?.sum == expected,
                         "备份已变化"
                     );
+                    let handles = reserve_removal(&root, &set)?;
+                    progress(95);
                     check(cancel)?;
-                    catalog.execute("DELETE FROM copies WHERE slot=?", [slot])?;
+                    ensure!(
+                        catalog.execute("DELETE FROM copies WHERE slot=?", [slot])? == 1,
+                        "快照已改变"
+                    );
                     for file in set {
                         fs::remove_file(file)?
                     }
+                    drop(handles);
                     fs::remove_dir(root)?;
+                    progress(100);
                     return Ok(());
                 }
                 restore_hash = Some(expected);
@@ -344,7 +428,7 @@ impl Store {
         };
         let (a, z) = range(&self.index)?.unwrap_or_default();
         check(cancel)?;
-        fs::rename(scratch.path(), &target)?;
+        let mut pending = PendingSet::rename(scratch.path(), &target, id)?;
         let mut replacement = if switch {
             let mut next = Self::open_at(&target)?;
             next.base = self.base.clone();
@@ -353,6 +437,7 @@ impl Store {
             None
         };
         progress(95);
+        check(cancel)?;
         let tx = catalog.transaction()?;
         tx.execute(
             "INSERT INTO copies VALUES(?,?,?,?,?,?,?)",
@@ -362,6 +447,7 @@ impl Store {
             tx.execute("UPDATE chosen SET slot=?", [id])?;
         }
         tx.commit()?;
+        pending.published = true;
         if let Some(next) = replacement.take() {
             *self = next;
         }
@@ -396,7 +482,7 @@ pub fn checkpoint_upgrade(base: &Path, rollback: bool) -> Result<Option<u64>> {
     let temp = tempfile::Builder::new()
         .prefix("before-upgrade-")
         .tempdir_in(base)?;
-    let stop = AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
     let seal = copy_digest(&set, Some(temp.path()), &stop)?;
     verify(temp.path(), &stop)?;
     ensure!(
@@ -408,7 +494,7 @@ pub fn checkpoint_upgrade(base: &Path, rollback: bool) -> Result<Option<u64>> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_micros() as u64;
     let target = base.join(format!("set-{id}"));
-    fs::rename(temp.path(), &target)?;
+    let mut pending = PendingSet::rename(temp.path(), &target, id)?;
     catalog.execute(
         "INSERT INTO copies VALUES(?,?,?,?,?,?,?)",
         params![
@@ -425,6 +511,7 @@ pub fn checkpoint_upgrade(base: &Path, rollback: bool) -> Result<Option<u64>> {
             seal.sum
         ],
     )?;
+    pending.published = true;
     Ok(Some(id))
 }
 #[cfg(test)]

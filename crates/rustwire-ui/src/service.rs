@@ -209,6 +209,7 @@ impl Desktop {
                 p.button(("service-action", i), i == 0)
                     .child(text)
                     .on_click(cx.listener(move |s, _, _, cx| {
+                        s.management.confirm = None;
                         s.service.confirm = Some(action);
                         cx.notify()
                     })),

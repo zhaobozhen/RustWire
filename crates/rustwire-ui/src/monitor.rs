@@ -211,6 +211,8 @@ impl Desktop {
     ) {
         let connected = err.is_empty();
         let previous = self.monitor.available;
+        let session_changed = previous != connected
+            || (connected && self.monitor.status.service_started != status.service_started);
         let changed = previous != connected
             || status.state != self.monitor.status.state
             || status.store_error != self.monitor.status.store_error;
@@ -240,6 +242,9 @@ impl Desktop {
             self.monitor.samples.pop_front();
         }
         self.monitor.status = status;
+        if session_changed {
+            self.management_session(cx);
+        }
         if self.loading {
             return;
         }

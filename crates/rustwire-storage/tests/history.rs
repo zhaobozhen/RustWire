@@ -590,3 +590,131 @@ fn a_missing_coverage_row_cannot_silently_hide_bytes() {
     assert!(Reader::open(tmp.path()).unwrap().query(&filter()).is_err());
     assert!(Reader::open(tmp.path()).unwrap().overview().is_err());
 }
+
+#[test]
+fn last_accepted_cancel_cannot_publish_a_snapshot() {
+    use rustwire_core::Operation;
+    use rustwire_storage::backups;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    let flag = Arc::new(AtomicBool::new(false));
+    let result = store.maintain(
+        Operation::Clear {
+            start: T,
+            end: T + 1,
+        },
+        &flag,
+        |n| {
+            // Simulate a cancellation accepted immediately before the writer
+            // took the lock to publish its final commit fence.
+            if n == 95 {
+                flag.store(true, Ordering::Release)
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert!(backups(dir.path()).unwrap().is_empty());
+    assert_eq!(store.count(), 1);
+    assert!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .all(|p| !p.unwrap().path().is_dir())
+    );
+}
+
+#[test]
+fn a_catalog_write_failure_does_not_leave_published_directories() {
+    use rustwire_core::Operation;
+    use rustwire_storage::{backups, checkpoint_upgrade};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    let stop = std::sync::Arc::default();
+    store.maintain(Operation::Backup, &stop, |_| {}).unwrap();
+    let before = backups(dir.path()).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("vault.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail BEFORE INSERT ON copies BEGIN SELECT RAISE(ABORT,'full'); END",
+    )
+    .unwrap();
+    drop(db);
+    for op in [
+        Operation::Backup,
+        Operation::Clear {
+            start: T,
+            end: T + 1,
+        },
+        Operation::Restore {
+            slot: before[0].slot,
+        },
+    ] {
+        assert!(store.maintain(op, &stop, |_| {}).is_err());
+        assert_eq!(store.count(), 1);
+    }
+    drop(store);
+    assert!(checkpoint_upgrade(dir.path(), false).is_err());
+    let list = backups(dir.path()).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].slot, before[0].slot);
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|f| f.as_ref().unwrap().path().is_dir())
+            .count(),
+        1
+    );
+    let v = Reader::open(dir.path()).unwrap().query(&filter()).unwrap();
+    assert_eq!((v.rx, v.tx), (10, 3));
+}
+
+#[test]
+fn failed_forget_preserves_the_snapshot_and_its_catalog_entry() {
+    use rustwire_core::Operation;
+    use rustwire_storage::backups;
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    let stop = std::sync::Arc::default();
+    store.maintain(Operation::Backup, &stop, |_| {}).unwrap();
+    let slot = backups(dir.path()).unwrap()[0].slot;
+    let root = dir.path().join(format!("set-{slot}"));
+    let file = root.join("traffic-202401.sqlite");
+    let blocker = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&file)
+        .unwrap();
+    assert!(
+        store
+            .maintain(Operation::Forget { slot }, &stop, |_| {})
+            .is_err()
+    );
+    assert_eq!(backups(dir.path()).unwrap().len(), 1);
+    assert!(root.join("index.sqlite").is_file());
+    drop(blocker);
+    let extra = root.join("unrelated");
+    std::fs::write(&extra, b"do not delete").unwrap();
+    assert!(
+        store
+            .maintain(Operation::Forget { slot }, &stop, |_| {})
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&extra).unwrap(), b"do not delete");
+    assert!(file.is_file() && root.join("index.sqlite").is_file());
+    assert_eq!(backups(dir.path()).unwrap().len(), 1);
+    std::fs::remove_file(extra).unwrap();
+    store
+        .maintain(Operation::Restore { slot }, &stop, |_| {})
+        .unwrap();
+    store
+        .maintain(Operation::Forget { slot }, &stop, |_| {})
+        .unwrap();
+    assert!(!root.exists());
+    assert_eq!(store.count(), 1);
+}

@@ -27,6 +27,8 @@ pub struct Management {
     pub(crate) confirm: Option<Operation>,
     pub(crate) task: Option<Job>,
     pub(crate) waiting: bool,
+    vault_read: u64,
+    session: u64,
     writing: bool,
     stop: Cancel,
     message: String,
@@ -264,17 +266,38 @@ impl Desktop {
         if !self.modern_service() {
             return;
         }
+        self.management.vault_read += 1;
+        let revision = self.management.vault_read;
         let worker = cx.background_spawn(async move { call(Request::Vault) });
         cx.spawn(async move |this, cx| {
             let Ok(Reply::Vault(list)) = worker.await else {
                 return;
             };
             let _ = this.update(cx, |s, cx| {
+                if s.management.vault_read != revision {
+                    return;
+                }
                 s.management.backups = list;
                 cx.notify()
             });
         })
         .detach()
+    }
+    pub(crate) fn management_session(&mut self, cx: &mut Context<Self>) {
+        self.management.session += 1;
+        self.management.vault_read += 1;
+        self.management.waiting = false;
+        self.management.confirm = None;
+        self.service.confirm = None;
+        self.management.backups.clear();
+        if self.monitor.available {
+            if self.monitor.status.maintenance.is_none() {
+                self.management.task = None;
+            }
+            if self.page == Page::Settings {
+                self.load_vault(cx);
+            }
+        }
     }
 
     pub fn update_job(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -309,11 +332,21 @@ impl Desktop {
         cx.notify()
     }
     pub(crate) fn admin_request(&mut self, q: Request, cx: &mut Context<Self>) {
-        if self.management.waiting
+        if !self.modern_service()
+            || self.management.waiting
             || matches!(&q,Request::Manage(op) if self.management.confirm.as_ref()!=Some(op))
         {
             return;
         }
+        if let Request::Manage(Operation::Clear { start, end }) = &q
+            && (!self.is_native() || self.busy || self.view.range != (*start, *end))
+        {
+            self.management.confirm = None;
+            self.management.message = "选区已变化，请重新确认本机记录范围。".into();
+            cx.notify();
+            return;
+        }
+        let session = self.management.session;
         self.management.waiting = true;
         self.management.confirm = None;
         self.management.message.clear();
@@ -321,6 +354,9 @@ impl Desktop {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
+                if s.management.session != session {
+                    return;
+                }
                 s.management.waiting = false;
                 match result {
                     Ok(Reply::Job(j)) => s.management.task = Some(j),
@@ -334,6 +370,7 @@ impl Desktop {
     }
 
     pub(crate) fn ask(&mut self, op: Operation, cx: &mut Context<Self>) {
+        self.service.confirm = None;
         self.management.confirm = Some(op);
         self.management.message.clear();
         self.settings_scroll.set_offset(Point::default());

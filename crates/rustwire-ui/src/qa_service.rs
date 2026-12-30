@@ -240,6 +240,29 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
         .task
         .is_none()
         && !s.management.waiting);
+    change(cx, entity, |s, w, cx| {
+        s.change_page(Page::Settings, w, cx);
+        s.ask(Operation::Clear { start: a, end: z }, cx);
+        s.back(w, cx);
+    });
+    test!(
+        "escape cancels pending maintenance first",
+        cx.update(|_, cx| {
+            let s = entity.read(cx);
+            s.page == Page::Settings && s.management.confirm.is_none()
+        })
+        .unwrap()
+    );
+    change(cx, entity, |s, w, cx| {
+        s.ask(Operation::Clear { start: a, end: z }, cx);
+        s.change_page(Page::History, w, cx);
+        s.change_page(Page::Settings, w, cx);
+    });
+    test!(
+        "navigation discards old confirmation",
+        cx.update(|_, cx| entity.read(cx).management.confirm.is_none())
+            .unwrap()
+    );
     job!("create snapshot", Operation::Backup);
     expect!("snapshot listing", |s| s.management.backups.len() == 1);
     let slot = cx
@@ -264,9 +287,14 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
     expect!("pre-change copies retained", |s| s.management.backups.len()
         == 2
         && s.management.backups.iter().all(|b| b.slot != slot));
+    change(cx, entity, |s, _, cx| s.ask(Operation::Backup, cx));
     let other = bus.clone();
     cx.background_spawn(async move { other.disconnect() }).await;
     expect!("broken subscription shown", |s| !s.monitor.available);
+    expect!(
+        "lost session invalidates confirmation and stale vault",
+        |s| s.management.confirm.is_none() && s.management.backups.is_empty()
+    );
     let other = bus.clone();
     test!(
         "reopen test pipe",
@@ -274,6 +302,7 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
             .await
     );
     expect!("client reconnects", |s| s.monitor.ok()
+        && s.management.backups.len() == 2
         && s.monitor.status.detailed_overview
         && s.monitor.status.generation > 320);
     change(cx, entity, |s, w, cx| s.switch_source(w, cx));

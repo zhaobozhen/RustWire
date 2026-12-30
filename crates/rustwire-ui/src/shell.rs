@@ -550,7 +550,7 @@ impl Render for Desktop {
                     cx.notify()
                 } else if s.current.is_some() {
                     if matches!(s.page, Page::Adapters | Page::Settings | Page::Events) {
-                        s.page = Page::History
+                        s.change_page(Page::History, w, cx)
                     }
                     s.search.update(cx, |v, cx| v.focus(w, cx));
                     cx.notify();

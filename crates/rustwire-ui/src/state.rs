@@ -354,6 +354,7 @@ impl Desktop {
     }
 
     pub fn activate(&mut self, b: Batch, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_actions();
         if matches!(b.origin, crate::monitor::Origin::Archive(_)) {
             self.prefs.library_key = b.key.clone();
             if self.monitor.started {
@@ -600,6 +601,11 @@ impl Desktop {
             cx.background_spawn(async move { drop(v) }).detach();
         }
     }
+    fn dismiss_actions(&mut self) -> bool {
+        let service = self.service.confirm.take().is_some();
+        let storage = self.management.confirm.take().is_some();
+        service || storage
+    }
     pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         if self.current.is_none()
             && !matches!(
@@ -616,7 +622,7 @@ impl Desktop {
             self.connections.cancel()
         }
         if page != Page::Settings {
-            self.service.confirm = None;
+            self.dismiss_actions();
         }
         if page != self.page {
             self.probe.clear();
@@ -853,6 +859,11 @@ impl Desktop {
         if self.custom {
             self.custom = false
         } else if self.page == Page::Settings {
+            if self.dismiss_actions() {
+                self.focus.focus(w, cx);
+                cx.notify();
+                return;
+            }
             if !self.transfer.working() {
                 self.clear_job(cx);
                 if self.current.is_some() {
