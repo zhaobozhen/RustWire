@@ -169,25 +169,23 @@ impl Desktop {
                         )
                         .text_color(p.muted),
                     )
-                    .child(
-                        if let Some(pic) = entry.app.and_then(|id| self.icons.get(&id)) {
-                            img(pic.clone())
-                                .size(px(16.))
-                                .flex_shrink_0()
-                                .into_any_element()
-                        } else {
-                            icon(
-                                if entry.app.is_some() {
-                                    I::AppWindow
-                                } else {
-                                    I::Globe
-                                },
-                                16.,
-                            )
-                            .text_color(if selected { p.accent } else { p.muted })
+                    .child(if let Some(pic) = self.row_icon(entry) {
+                        img(pic.clone())
+                            .size(px(16.))
+                            .flex_shrink_0()
                             .into_any_element()
-                        },
-                    )
+                    } else {
+                        icon(
+                            if entry.app.is_some() {
+                                I::AppWindow
+                            } else {
+                                I::Globe
+                            },
+                            16.,
+                        )
+                        .text_color(if selected { p.accent } else { p.muted })
+                        .into_any_element()
+                    })
                     .child(
                         div()
                             .truncate()
@@ -323,21 +321,16 @@ impl Desktop {
             row()
                 .gap(px(6.))
                 .flex_shrink_0()
-                .child(
-                    if let Some(pic) = row_data
-                        .and_then(|e| e.app)
-                        .and_then(|id| self.icons.get(&id))
-                    {
-                        img(pic.clone())
-                            .size(px(21.))
-                            .flex_shrink_0()
-                            .into_any_element()
-                    } else {
-                        icon(title_icon, 20.)
-                            .text_color(p.accent)
-                            .into_any_element()
-                    },
-                )
+                .child(if let Some(pic) = row_data.and_then(|e| self.row_icon(e)) {
+                    img(pic.clone())
+                        .size(px(21.))
+                        .flex_shrink_0()
+                        .into_any_element()
+                } else {
+                    icon(title_icon, 20.)
+                        .text_color(p.accent)
+                        .into_any_element()
+                })
                 .child(
                     div()
                         .truncate()

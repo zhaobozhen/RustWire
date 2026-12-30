@@ -277,7 +277,7 @@ impl Desktop {
                     cx.notify()
                 })),
             )
-            .child(icon(I::AppWindow, 15.).text_color(p.accent))
+            .child(self.process_icon(&m.table.rows[g.members[0]].app, I::AppWindow, p.accent, 16.))
             .child(
                 div()
                     .id(("group-name", index))

@@ -97,6 +97,7 @@ pub struct Desktop {
     pub view: Arc<View>,
     pub brand: Arc<RenderImage>,
     pub icons: std::collections::HashMap<i64, Arc<RenderImage>>,
+    pub live_icons: crate::live_icons::LiveIcons,
     pub busy: bool,
     pub error: String,
     pub panel: bool,
@@ -210,6 +211,7 @@ impl Desktop {
                 .expect("bundled Windows icon"),
             )])),
             icons: Default::default(),
+            live_icons: Default::default(),
             busy: false,
             error: String::new(),
             panel: false,
@@ -585,6 +587,7 @@ impl Desktop {
                             }
                         }
                         s.view = Arc::new(view);
+                        s.refresh_live_icons(cx);
                         s.refresh_probe(cx);
                         if !s.monitor.follow {
                             s.scroll = UniformListScrollHandle::new()

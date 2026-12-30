@@ -192,6 +192,7 @@ impl Desktop {
                     return;
                 }
                 model.replace(table, rates);
+                s.refresh_live_icons(cx);
                 cx.notify()
             });
         })
@@ -284,10 +285,12 @@ impl Desktop {
                 }
                 cx.notify()
             }))
-            .child(
-                icon(if c.state == 5 { I::Globe } else { I::Network }, 14.)
-                    .text_color(if c.state == 5 { p.teal } else { p.muted }),
-            )
+            .child(self.process_icon(
+                &c.app,
+                if c.state == 5 { I::Globe } else { I::Network },
+                if c.state == 5 { p.teal } else { p.muted },
+                16.,
+            ))
             .child(
                 div()
                     .px(px(7.))
@@ -357,7 +360,7 @@ impl Desktop {
             .child(
                 row()
                     .gap(px(8.))
-                    .child(icon(I::AppWindow, 17.).text_color(p.accent))
+                    .child(self.process_icon(&c.app, I::AppWindow, p.accent, 18.))
                     .child(
                         div()
                             .min_w_0()

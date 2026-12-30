@@ -8,6 +8,7 @@ mod format;
 mod hover;
 mod legacy;
 mod library;
+mod live_icons;
 mod manage;
 mod monitor;
 mod navigation;
