@@ -350,7 +350,7 @@ impl Desktop {
                     p.glyph("copy-detail", I::Copy, "复制详情", false)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                            s.accent_note = "已复制".into();
+                            s.toast("已复制", cx);
                             cx.notify()
                         })),
                 )

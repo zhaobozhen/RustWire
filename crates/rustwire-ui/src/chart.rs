@@ -4,7 +4,7 @@ use crate::{
     state::{Desktop, Drag},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Sizable, input::Input};
+
 use gpui_kit_assets::IconName as I;
 use rustwire_glasswire::query::Sample;
 use std::sync::Arc;
@@ -353,10 +353,11 @@ impl Desktop {
             .when_some(cursor.filter(|_| height > 90.), |s, x| {
                 let t = instant(x, span).min(span.1 - 1);
                 let reading = sample(&self.plot().points, t);
+                let merged = reading.is_some_and(|s| s.intervals > 1);
                 let mut tip = col()
                     .absolute()
                     .top(px(5.))
-                    .w(px(172.))
+                    .w(px(if merged { 214. } else { 172. }))
                     .px(px(10.))
                     .py(px(5.))
                     .border_1()
@@ -365,16 +366,46 @@ impl Desktop {
                     .rounded(px(6.))
                     .when(x < 0.55, |s| s.left(relative(x)).ml(px(12.)))
                     .when(x >= 0.55, |s| s.right(relative(1. - x)).mr(px(12.)))
-                    .child(label(stamp(t), p.muted));
+                    .child(label(
+                        if let Some(v) = reading.filter(|s| s.intervals > 1) {
+                            if date(v.time) == date(v.end) {
+                                format!("{} 至 {}", stamp(v.time), time(v.end, "%H:%M:%S"))
+                            } else {
+                                format!("{} 至 {}", date(v.time), date(v.end))
+                            }
+                        } else {
+                            stamp(t)
+                        },
+                        p.muted,
+                    ));
                 if let Some(v) = reading {
-                    for (ink, name, val) in [(p.blue, "下载", v.rx), (p.teal, "上传", v.tx)] {
+                    if merged {
                         tip = tip.child(
                             row()
-                                .gap(px(6.))
+                                .justify_between()
+                                .child(label(
+                                    format!("{} 桶", count(i64::from(v.intervals))),
+                                    p.muted,
+                                ))
+                                .child(label("平均 / 峰值", p.muted)),
+                        );
+                    }
+                    for (ink, name, val, sum) in [
+                        (p.blue, "下载", v.rx, v.bytes_in),
+                        (p.teal, "上传", v.tx, v.bytes_out),
+                    ] {
+                        let value = if merged {
+                            format!("{} / {}", rate(sum as f64 / v.observed as f64), rate(val))
+                        } else {
+                            rate(val)
+                        };
+                        tip = tip.child(
+                            row()
+                                .gap(px(5.))
                                 .child(sq(ink))
                                 .child(label(name, p.fg))
                                 .child(fill_space())
-                                .child(label(rate(val), p.fg)),
+                                .child(label(value, p.fg)),
                         )
                     }
                 } else {
@@ -488,27 +519,6 @@ impl Desktop {
             }))
             .child(graph)
     }
-    fn dates(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut bar = row().flex_shrink_0().h(px(40.)).px(px(10.)).gap(px(5.));
-        if width > 780. {
-            bar = bar.child(label("从", p.muted))
-        }
-        bar.child(div().w(px(179.)).child(Input::new(&self.from).small()))
-            .child(label("至", p.muted))
-            .child(div().w(px(179.)).child(Input::new(&self.to).small()))
-            .child(
-                p.primary("confirm-time")
-                    .child("应用")
-                    .on_click(cx.listener(|s, _, w, cx| s.apply_custom(w, cx))),
-            )
-            .child(
-                p.glyph("close-date", I::X, "取消", false)
-                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
-            )
-            .when(width > 980., |s| {
-                s.child(label("本地时间，单填日期包含当天", p.muted))
-            })
-    }
     pub fn graph(
         &self,
         p: Skin,
@@ -599,24 +609,13 @@ impl Desktop {
                 })),
             );
         }
-        let custom_space = if self.custom {
-            if self.date_error.is_empty() { 40. } else { 62. }
-        } else {
-            0.
-        };
-        let plot_height = height - 97. - custom_space;
+        let plot_height = height - 97.;
         p.panel()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .h(px(height.max(142. + custom_space)))
+            .h(px(height.max(142.)))
             .child(tools)
-            .when(self.custom, |s| {
-                s.child(self.dates(p, width, cx))
-                    .when(!self.date_error.is_empty(), |s| {
-                        s.child(label(self.date_error.clone(), p.warning).px(px(12.)))
-                    })
-            })
             .child(self.graph_plot(p, width - 108., plot_height, cx))
             .child(ranges.child(p.sep()).child(self.navigator(p, cx)))
     }
@@ -632,6 +631,7 @@ mod tests {
             end: 150,
             rx: 400.,
             tx: 100.,
+            ..Sample::default()
         };
         let b = Sample {
             time: 200,

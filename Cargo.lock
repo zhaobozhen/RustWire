@@ -4395,6 +4395,7 @@ dependencies = [
  "gpui_platform_windows",
  "image",
  "rustwire-glasswire",
+ "tempfile",
 ]
 
 [[package]]

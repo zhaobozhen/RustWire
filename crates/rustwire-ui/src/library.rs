@@ -87,15 +87,15 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
             else {
                 continue;
             };
-            match query::bounds(&path) {
-                Ok(bounds) => batches.push(Batch {
+            match query::identity(&path) {
+                Ok((actual, bounds)) if actual == key => batches.push(Batch {
                     key: key.to_owned(),
                     size: file.metadata()?.len(),
                     path,
                     bounds,
                     withdrawn,
                 }),
-                Err(_) => skipped += 1,
+                _ => skipped += 1,
             }
         }
         batches.sort_by_key(|b| (b.withdrawn, std::cmp::Reverse(b.bounds.1)));
@@ -120,7 +120,11 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
         usize::from(prefs.side),
         prefs.library_key
     );
-    fs::write(path, text)?;
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -137,9 +141,36 @@ pub fn toggle(batch: &Batch) -> Result<()> {
     );
     ensure!(!new.try_exists()?, "已有同名批次");
     ensure!(
-        query::bounds(&batch.path)? == batch.bounds,
+        query::identity(&batch.path)? == (batch.key.clone(), batch.bounds),
         "批次已发生变化，请先重新载入"
     );
     fs::rename(&batch.path, new).context("无法切换批次，请先关闭其他占用该历史库的程序")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preferences_replace_atomically_and_ignore_unrelated_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Library");
+        let mut s = Settings {
+            theme: 2,
+            side: true,
+            library_key: "b".repeat(64),
+        };
+        save(&root, &s).unwrap();
+        let path = root.join("not-a-rustwire-file.sqlite");
+        fs::write(&path, b"keep").unwrap();
+        let (lib, old) = read(Some(root.clone())).unwrap();
+        assert!(lib.batches.is_empty() && old.side);
+        s.side = false;
+        save(&root, &s).unwrap();
+        let (_, new) = read(Some(root)).unwrap();
+        assert_eq!(new.theme, 2);
+        assert!(!new.side);
+        assert_eq!(new.library_key, s.library_key);
+        assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
 }

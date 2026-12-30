@@ -104,19 +104,21 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             if matches!(
                 scene.as_str(),
                 "inputs"
+                    | "drop"
                     | "selection"
                     | "cycle"
                     | "import"
                     | "preview"
                     | "problem"
                     | "present"
+                    | "restore-copy"
                     | "real"
                     | "bench"
             ) {
                 let report = workflow(cx, &entity, &scene).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
-            if scene == "real" {
+            if matches!(scene.as_str(), "real" | "restore-copy") {
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
@@ -249,6 +251,38 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             .unwrap();
         }};
     }
+    if scene == "drop" {
+        cx.update(|w, cx| {
+            let path = entity
+                .read(cx)
+                .library
+                .root
+                .parent()
+                .unwrap()
+                .join("backup");
+            let paths = ExternalPaths([path].into_iter().collect());
+            let position = point(px(150.), px(180.));
+            w.dispatch_event(
+                PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+                cx,
+            );
+        })
+        .unwrap();
+        verify!("drop enters preview without importing", |s| matches!(
+            s.transfer,
+            Transfer::Ready(_)
+        ) && s.page
+            == Page::Settings);
+        return trace;
+    }
     if scene == "problem" {
         verify!("preflight error", |s| matches!(
             s.transfer,
@@ -375,6 +409,44 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         .unwrap();
         return trace;
     }
+    if scene == "restore-copy" {
+        let admitted = cx
+            .update(|_, cx| {
+                let s = entity.read(cx);
+                s.library.root.ends_with("restore-copy/Library")
+                    && s.library.batches.len() == 2
+                    && s.current.is_some()
+            })
+            .unwrap();
+        if !admitted {
+            trace.push_str("FAIL requires two independent copies\n");
+            return trace;
+        }
+        let batch = cx
+            .update(|_, cx| entity.read(cx).current.clone().unwrap())
+            .unwrap();
+        cx.update(|w, cx| entity.update(cx, |s, cx| s.toggle_batch(batch.clone(), w, cx)))
+            .unwrap();
+        verify!("other batch remains readable", |s| s.current.is_some()
+            && s.view.covered > 0
+            && s.library.batches.iter().filter(|b| b.withdrawn).count() == 1);
+        cx.update(|w, cx| {
+            entity.update(cx, |s, cx| {
+                if let Some(b) = s
+                    .library
+                    .batches
+                    .iter()
+                    .find(|b| b.key == batch.key && b.withdrawn)
+                {
+                    s.toggle_batch(b.clone(), w, cx)
+                }
+            })
+        })
+        .unwrap();
+        verify!("both batches restored", |s| s.view.covered > 0
+            && s.library.batches.iter().all(|b| !b.withdrawn));
+        return trace;
+    }
     if scene == "real" {
         cx.update(|_, cx| {
             let s = entity.read(cx);
@@ -483,9 +555,58 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
     key!("escape");
     verify!("escape search", |s| s.view.matches == 16
         && s.filter.search.is_empty());
+    key!("ctrl-f");
+    settle(cx, entity).await;
+    for key in ["o", "r", "b", "i", "t", ".", "t", "e", "s", "t"] {
+        key!(key);
+    }
+    verify!("domain search switches to hosts", |s| s.filter.hosts
+        && s.view.matches == 1);
+    key!("escape");
+    key!("ctrl-2");
+    key!("ctrl-1");
+    settle(cx, entity).await;
+    key!("ctrl-f");
+    settle(cx, entity).await;
+    for key in [":", "8", "4", "4", "3"] {
+        key!(key);
+    }
+    verify!("port query", |s| s.filter.port == Some(8443)
+        && s.view.matches == 4);
+    key!("escape");
+    key!("ctrl-l");
+    settle(cx, entity).await;
+    // This coordinate is on the range bar, relative to the painted plot.
+    let y = cx
+        .update(|_, cx| {
+            let b = entity.read(cx).chart_rect.get();
+            f32::from(b.origin.y + b.size.height) + 39.
+        })
+        .unwrap();
+    click!(319., y, 1);
+    verify!("open calendar", |s| s.custom);
+    if cx.update(|_, cx| entity.read(cx).custom).unwrap() {
+        click!(854., 428., 1);
+        click!(925., 428., 1);
+        click!(460., 171., 1);
+        verify!("apply dates", |s| !s.custom
+            && s.view.range.1 - s.view.range.0 >= 86400);
+    }
     key!("ctrl-l");
     key!("0");
     verify!("full range", |s| s.view.matches == 190 && s.view.more);
+    let (x, y) = cx
+        .update(|w, cx| {
+            let b = entity.read(cx).chart_rect.get();
+            (
+                f32::from(w.viewport_size().width) - 42.,
+                f32::from(b.origin.y + b.size.height) + 96.,
+            )
+        })
+        .unwrap();
+    click!(x, y, 1);
+    verify!("paging", |s| s.filter.page == 1 && s.view.rows.len() == 40);
+    key!("ctrl-l");
     key!("end");
     verify!("reset", |s| s.view.matches == 16 && s.page == Page::History);
     trace

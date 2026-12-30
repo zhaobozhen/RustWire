@@ -404,6 +404,8 @@ impl Render for Desktop {
             .child(self.toolbar(p, width, side, cx));
         if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
+        } else if self.custom && self.current.is_some() {
+            main = main.child(self.calendar_page(p, work, height, cx));
         } else if self.current.is_some() {
             let room = height - 172.;
             let graph_h = if self.page == Page::History {
@@ -429,6 +431,21 @@ impl Render for Desktop {
             .line_height(px(19.))
             .id("workspace")
             .key_context("RustWire")
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
+                if s.transfer.working() || s.loading {
+                    return;
+                }
+                s.change_page(Page::Settings, w, cx);
+                s.clear_job(cx);
+                if let [source] = paths.paths() {
+                    s.preflight(source.clone(), cx);
+                } else {
+                    s.transfer = crate::state::Transfer::Problem(
+                        "一次请选择一个 GlassWire 备份目录或数据库文件。".into(),
+                    );
+                    cx.notify();
+                }
+            }))
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &Find, w, cx| {
                 if s.current.is_some() {

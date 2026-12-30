@@ -33,7 +33,7 @@ impl Desktop {
             return;
         }
         self.change_page(Page::Settings, w, cx);
-        self.transfer = Transfer::Idle;
+        self.clear_job(cx);
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: !directory,
             directories: directory,
@@ -100,6 +100,7 @@ impl Desktop {
         if self.transfer.working() {
             return;
         }
+        self.settings_scroll.set_offset(Point::default());
         let task = self.progress("正在核对文件和流量分片", cx);
         let stop = task.stop.clone();
         let cancelled = stop.clone();
@@ -156,7 +157,7 @@ impl Desktop {
                 match result {
                     Ok(report) => {
                         s.transfer = Transfer::Complete(report);
-                        s.accent_note = "已核对流量".into();
+                        s.toast("已核对流量", cx);
                         s.load_library(Some(s.library.root.clone()), Some(key), w, cx)
                     }
                     Err(e) => {
@@ -292,7 +293,7 @@ impl Desktop {
                     p.button("cancel-preview", false)
                         .child("取消")
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.transfer = Transfer::Idle;
+                            s.clear_job(cx);
                             cx.notify()
                         })),
                 ),
@@ -302,7 +303,7 @@ impl Desktop {
         let mut body = col().gap(px(10.));
         match &self.transfer {
             Transfer::Idle => {}
-            Transfer::Ready(v) => body = body.child(p.line()).child(self.preview(v, p, cx)),
+            Transfer::Ready(v) => body = body.child(self.preview(v, p, cx)),
             Transfer::Working {
                 label: title,
                 progress,
@@ -373,7 +374,7 @@ impl Desktop {
                         .child(
                             p.glyph("dismiss", I::X, "关闭提示", false)
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    s.transfer = Transfer::Idle;
+                                    s.clear_job(cx);
                                     cx.notify()
                                 })),
                         ),
@@ -397,7 +398,7 @@ impl Desktop {
                             ))
                             .child(p.button("leave", false).child("保留").on_click(cx.listener(
                                 |s, _, _, cx| {
-                                    s.transfer = Transfer::Idle;
+                                    s.clear_job(cx);
                                     cx.notify()
                                 },
                             ))),
@@ -409,16 +410,54 @@ impl Desktop {
     pub fn settings(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let empty = self.current.is_none();
         let busy = self.transfer.working() || self.loading;
-        let mut source=p.panel().flex().flex_col().gap(px(12.)).p(px(18.)).flex_shrink_0()
-        .child(row().gap(px(9.)).child(icon(I::Database,18.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("GlassWire 历史数据")))
-        .child(div().text_color(p.muted).child("选择含 glasswire.db 和 stats 文件夹的静态备份。RustWire 只读原件，导入后可以离线查看。"))
-        .child(row().gap(px(10.)).when(busy,|s|s.opacity(0.5))
-            .child(p.primary("pick-dir").child(icon(I::FolderOpen,16.)).child("选择备份目录").on_click(cx.listener(|s,_,w,cx|s.choose(true,w,cx))))
-            .child(p.button("pick-file",false).bg(p.raised).border_color(p.stroke).child("选择数据库文件").on_click(cx.listener(|s,_,w,cx|s.choose(false,w,cx))))
-            .when(width>770.,|s|s.child(label("主库或单个统计分片",p.muted))));
+        let title = row()
+            .gap(px(9.))
+            .child(icon(I::Database, 18.).text_color(p.accent))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(15.))
+                    .child("GlassWire 历史数据"),
+            );
+        let actions = row()
+            .gap(px(10.))
+            .when(busy, |s| s.opacity(0.5))
+            .child(
+                p.primary("pick-dir")
+                    .child(icon(I::FolderOpen, 16.))
+                    .child("选择备份目录")
+                    .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
+            )
+            .child(
+                p.button("pick-file", false)
+                    .bg(p.raised)
+                    .border_color(p.stroke)
+                    .child("选择数据库文件")
+                    .on_click(cx.listener(|s, _, w, cx| s.choose(false, w, cx))),
+            )
+            .when(width > 770., |s| {
+                s.child(label("或将目录、主库、单个统计分片拖入窗口", p.muted))
+            });
+        let mut source = p
+            .panel()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(18.))
+            .flex_shrink_0();
+        if matches!(
+            self.transfer,
+            Transfer::Idle | Transfer::Problem(_) | Transfer::Complete(_)
+        ) {
+            source = source
+                .child(title)
+                .child(div().text_color(p.muted).child(
+                    "选择或拖入含 glasswire.db 和 stats 的静态备份。原件只读，导入后可离线查看。",
+                ))
+                .child(actions);
+        }
         if !matches!(self.transfer, Transfer::Idle) {
-            source = source.child(self.jobs(p, cx))
+            source = source.child(self.jobs(p, cx));
         }
         let mut list = p
             .panel()
@@ -493,6 +532,7 @@ impl Desktop {
                                 if toggle.withdrawn {
                                     s.toggle_batch(toggle.clone(), w, cx)
                                 } else {
+                                    s.settings_scroll.set_offset(Point::default());
                                     s.transfer = Transfer::Confirm(toggle.clone());
                                     cx.notify()
                                 }
@@ -518,7 +558,7 @@ impl Desktop {
                     p.glyph("copy-location", I::Copy, "复制数据目录", false)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            s.accent_note = "已复制".into();
+                            s.toast("已复制", cx);
                             cx.notify()
                         })),
                 ),
@@ -568,14 +608,49 @@ impl Desktop {
                             }))
                     })),
             );
-        col().id("settings-scroll").overflow_y_scroll().items_center().flex_1().min_h_0()
-         .child(col().w_full().max_w(px(920.)).px(px(8.)).py(px(15.)).gap(px(14.)).flex_shrink_0()
-            .child(row().gap(px(10.)).child(div().text_size(px(23.)).line_height(px(32.)).font_weight(FontWeight::SEMIBOLD)
-               .child(if empty{"导入流量历史"}else{"设置"}))
-               .child(fill_space())
-               .when(!empty,|s|s.child(p.button("return-history",false).child(icon(I::ArrowLeft,15.)).child("返回历史")
-                    .on_click(cx.listener(|s,_,w,cx|s.change_page(Page::History,w,cx))))))
+        let heading = row()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(23.))
+                    .line_height(px(32.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if empty {
+                        "导入流量历史"
+                    } else {
+                        "设置"
+                    }),
+            )
+            .child(fill_space())
+            .when(!empty, |s| {
+                s.child(
+                    p.button("return-history", false)
+                        .child(icon(I::ArrowLeft, 15.))
+                        .child("返回历史")
+                        .on_click(cx.listener(|s, _, w, cx| s.change_page(Page::History, w, cx))),
+                )
+            });
+        let content=col().w_full().max_w(px(920.)).px(px(8.)).py(px(15.))
+            .gap(px(14.)).flex_shrink_0().child(heading)
             .child(source).child(list).child(display)
-            .child(div().text_size(px(12.)).text_color(p.muted).child("Ctrl+F 搜索 · Ctrl+O 导入 · Ctrl+I 详情 · Ctrl+B 导航 · Ctrl+L 聚焦图表 · Esc 返回")))
+            .child(div().text_size(px(12.)).text_color(p.muted)
+                .child("Ctrl+F 搜索 · Ctrl+O 导入 · Ctrl+I 详情 · Ctrl+B 导航 · Ctrl+L 聚焦图表 · Esc 返回"));
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                col()
+                    .id("settings-scroll")
+                    .overflow_y_scroll()
+                    .items_center()
+                    .size_full()
+                    .track_scroll(&self.settings_scroll)
+                    .child(content),
+            )
+            .child(
+                gpui_component::scroll::Scrollbar::vertical(&self.settings_scroll)
+                    .viewport_from_layout(),
+            )
     }
 }

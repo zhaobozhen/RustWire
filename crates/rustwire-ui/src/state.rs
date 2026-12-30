@@ -77,6 +77,7 @@ pub struct Desktop {
     pub from: Entity<InputState>,
     pub to: Entity<InputState>,
     pub custom: bool,
+    pub calendar: crate::calendar::Calendar,
     pub date_error: String,
     pub library: Library,
     pub prefs: Settings,
@@ -95,6 +96,7 @@ pub struct Desktop {
     pub detail_stop: Cancel,
     pub scope: Option<Entry>,
     pub scroll: UniformListScrollHandle,
+    pub settings_scroll: ScrollHandle,
     pub hover: Option<f32>,
     pub drag: Option<Drag>,
     pub chart_rect: Rc<Cell<Bounds<Pixels>>>,
@@ -111,6 +113,7 @@ pub struct Desktop {
     query_stop: Cancel,
     sequence: u64,
     save_generation: u64,
+    settings_writer: Arc<std::sync::Mutex<u64>>,
     library_seq: u64,
 }
 
@@ -167,6 +170,7 @@ impl Desktop {
             from,
             to,
             custom: false,
+            calendar: Default::default(),
             date_error: String::new(),
             library: Library::default(),
             prefs: Settings::default(),
@@ -192,6 +196,7 @@ impl Desktop {
             detail_stop: Cancel::default(),
             scope: None,
             scroll: UniformListScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
             hover: None,
             drag: None,
             chart_rect: Rc::default(),
@@ -208,6 +213,7 @@ impl Desktop {
             query_stop: Cancel::default(),
             sequence: 0,
             save_generation: 0,
+            settings_writer: Default::default(),
             library_seq: 0,
         };
         s.filter.width = s.plot_width(window);
@@ -242,7 +248,15 @@ impl Desktop {
         let gen_id = self.save_generation;
         let path = self.library.root.clone();
         let prefs = self.prefs.clone();
-        let task = cx.background_spawn(async move { library::save(&path, &prefs) });
+        let writer = self.settings_writer.clone();
+        let task = cx.background_spawn(async move {
+            let mut last = writer.lock().unwrap_or_else(|p| p.into_inner());
+            if *last >= gen_id {
+                return Ok(());
+            }
+            *last = gen_id;
+            library::save(&path, &prefs)
+        });
         cx.spawn(async move |this, cx| {
             if task.await.is_err() {
                 let _ = this.update(cx, |s, cx| {
@@ -328,12 +342,21 @@ impl Desktop {
         let path = b.path.clone();
         let source = b.key.clone();
         self.current = Some(b);
-        let task = cx.background_spawn(async move { query::overview(&path, 1040) });
+        self.calendar = Default::default();
+        let task = cx.background_spawn(async move {
+            let overview = query::overview(&path, 1040)?;
+            let intervals = query::coverage(&path, &Cancel::default())?;
+            Ok::<_, anyhow::Error>((
+                overview,
+                crate::calendar::Calendar::from_intervals(&intervals),
+            ))
+        });
         cx.spawn(async move |this, cx| {
-            if let Ok(overview) = task.await {
+            if let Ok((overview, calendar)) = task.await {
                 let _ = this.update(cx, |s, cx| {
                     if s.current.as_ref().is_some_and(|b| b.key == source) {
                         s.overview = Arc::new(overview);
+                        s.calendar.coverage = calendar.coverage;
                         cx.notify()
                     }
                 });
@@ -354,6 +377,16 @@ impl Desktop {
         let q = value.trim();
         let port = q.strip_prefix(':').and_then(|v| v.parse::<u16>().ok());
         let protocol = q.strip_prefix('#').and_then(|v| v.parse::<i64>().ok());
+        let (q, dimension) = search_dimension(q);
+        let change_dimension = dimension.is_some_and(|hosts| self.filter.hosts != hosts);
+        if let Some(hosts) = dimension.filter(|_| change_dimension) {
+            self.filter.hosts = hosts;
+            self.filter.sort = 0;
+            self.filter.ascending = false;
+            if matches!(self.page, Page::Hosts | Page::Apps) {
+                self.page = if hosts { Page::Hosts } else { Page::Apps }
+            }
+        }
         let term = if port.is_some() || protocol.is_some() {
             ""
         } else {
@@ -364,17 +397,35 @@ impl Desktop {
             self.filter.port,
             self.filter.protocol,
         ) == (term, port, protocol)
+            && !change_dimension
         {
             return;
         }
-        if self.filter.port != port || self.filter.protocol != protocol {
-            self.pinned = None;
+        if (self.filter.port != port || self.filter.protocol != protocol)
+            && self.pinned.take().is_some()
+        {
+            self.preset = -1;
         }
         self.filter.search = term.into();
         self.filter.port = port;
         self.filter.protocol = protocol;
         self.filter.page = 0;
         self.request(cx, true)
+    }
+    pub(crate) fn toast(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.accent_note = text.to_owned();
+        cx.notify();
+        let note = self.accent_note.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.accent_note == note {
+                    s.accent_note.clear();
+                    cx.notify()
+                }
+            });
+        })
+        .detach()
     }
     pub fn select_row(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         self.detail_stop.store(true, Ordering::Relaxed);
@@ -465,9 +516,18 @@ impl Desktop {
         .detach();
         cx.notify()
     }
+    pub(crate) fn clear_job(&mut self, cx: &mut Context<Self>) {
+        // Drop snapshot file guards and WAL scratch space outside the render thread.
+        if let Transfer::Ready(v) = std::mem::take(&mut self.transfer) {
+            cx.background_spawn(async move { drop(v) }).detach();
+        }
+    }
     pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         if self.current.is_none() && page != Page::Settings {
             return;
+        }
+        if self.page == Page::Settings && page != Page::Settings && !self.transfer.working() {
+            self.clear_job(cx)
         }
         self.page = page;
         self.custom = false;
@@ -608,6 +668,7 @@ impl Desktop {
         self.date_error.clear();
         if self.custom {
             let (a, z) = self.range();
+            self.calendar.open((a, z));
             self.from.update(cx, |v, cx| {
                 v.set_value(stamp(a), w, cx);
                 v.focus(w, cx)
@@ -663,7 +724,7 @@ impl Desktop {
             self.custom = false
         } else if self.page == Page::Settings {
             if !self.transfer.working() {
-                self.transfer = Transfer::Idle;
+                self.clear_job(cx);
                 if self.current.is_some() {
                     self.page = Page::History;
                 }
@@ -684,5 +745,44 @@ impl Desktop {
         }
         self.focus.focus(w, cx);
         cx.notify();
+    }
+}
+
+fn search_dimension(q: &str) -> (&str, Option<bool>) {
+    if let Some(v) = q.strip_prefix("app:") {
+        return (v.trim(), Some(false));
+    }
+    if let Some(v) = q.strip_prefix("host:") {
+        return (v.trim(), Some(true));
+    }
+    if q.parse::<std::net::IpAddr>().is_ok() {
+        return (q, Some(true));
+    }
+    let value = q.to_ascii_lowercase();
+    if value.ends_with(".exe") || value.contains('\\') {
+        return (q, Some(false));
+    }
+    if let Some((prefix, ext)) = value.rsplit_once('.')
+        && !prefix.is_empty()
+        && ext.len() > 1
+        && ext.chars().all(|c| c.is_ascii_alphabetic())
+        && !value.contains([' ', '/', ':'])
+    {
+        return (q, Some(true));
+    }
+    (q, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_dimension;
+    #[test]
+    fn switch_dimension_on_unambiguous_queries() {
+        assert_eq!(search_dimension("orbit.exe"), ("orbit.exe", Some(false)));
+        assert_eq!(search_dimension("app:foo.org"), ("foo.org", Some(false)));
+        assert_eq!(search_dimension("2001:db8::1").1, Some(true));
+        assert_eq!(search_dimension("demo.test").1, Some(true));
+        assert_eq!(search_dimension(":443").1, None);
+        assert_eq!(search_dimension("hello").1, None);
     }
 }

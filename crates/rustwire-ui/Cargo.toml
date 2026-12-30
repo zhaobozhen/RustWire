@@ -19,6 +19,7 @@ gpui-component = "=1.1.0"
 gpui-kit-assets = "=1.1.0"
 chrono = "0.4"
 anyhow = "1"
+tempfile = "3"
 rustwire-glasswire = { path = "../rustwire-glasswire" }
 
 [build-dependencies]

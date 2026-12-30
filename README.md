@@ -2,15 +2,19 @@
 
 Windows 原生网络流量监控与历史分析工具。选中流量曲线上的一个峰值，找出当时传输数据的应用，再追到它访问的主机和端口。历史记录保存在本机。
 
-**状态：0.1.0 开发中，未发布。** 第一版是可离线使用的 GlassWire 历史查看器，不需要安装采集服务。开机采集属于 0.2.0，不要把打开过历史库误认为已开始监控。
+**0.1.0 · Windows x64** 是已通过本机验收的离线历史查看器，尚未公开发布。无需管理员权限，不会启动采集、安装服务或修改防火墙。实时监控和开机采集安排在 0.2.0。
+
+## 快速开始
+
+从本地便携包完整解压到可写目录，双击 `RustWire.exe`。如果程序旁的 `Library` 已有导入批次，会直接打开历史；否则在「设置」选择或拖入 GlassWire 备份，预检后确认导入。请只分享空白 ZIP，不要分享含私人历史的程序目录。
 
 ## 打开桌面版
 
-运行 `target\release\rustwire-desktop.exe`（便携包内为 `RustWire.exe`）。首次启动在「设置」选择 GlassWire 备份目录，核对时间、原始精度和空间后确认。每次只查看一个来源，避免叠加统计。可在本机历史库中切换、撤销和恢复批次。
+源码构建后运行 `target\release\rustwire-desktop.exe`。每次只查看一个来源，避免叠加统计。可在「设置 → 本机历史库」中切换、撤销和恢复批次。撤销保留可恢复文件，不删除原始备份。
 
 - 默认查看**备份结束前 5 分钟**。单击图表固定时间点，拖选区间后表格同步刷新，点「放大到所选」放大，Esc 清除选区。滚轮以指针为中心缩放，Shift 拖动平移，双击回到全部，右键回到最近 5 分钟。概览条可平移选框或拖动较宽选框的端点。
-- 时间为本地时间；自定义范围只填日期时包含结束日。以秒为单位的时间区间不包含终点。存在夏令时歧义时可使用带时差的 ISO 时间。Ctrl+L 聚焦图表后，左右键逐点移动（Shift 加速）、上下键选择行、Enter 反查、Home 首点、End 最近、0 全部。
-- 单击表格行展开详情，双击应用或主机反查另一侧。搜索框筛选列表，`:443` 按远程端口限定数据，`#数字` 按原始协议编号筛选。域名来自历史映射，不做在线解析。
+- 「自定义」日历的色条显示每天的记录覆盖时间。单击两天选定范围，双击选择整天。时间为本地时间；只填日期时包含结束日。以秒为单位的时间区间不包含终点。存在夏令时歧义时可使用带时差的 ISO 时间。Ctrl+L 聚焦图表后，左右键逐点移动（Shift 加速）、上下键选择行、Enter 反查、Home 首点、End 最近、0 全部。
+- 单击表格行展开详情，双击应用或主机反查另一侧。搜索支持名称、路径、域名和 IP，`app:` 和 `host:` 可指定列表；普通关键词不改变图表统计。`:443` 按远程端口限定数据，`#数字` 按原始协议编号筛选。域名来自历史映射，不做在线解析。
 - `Ctrl+1/2/3` 切换历史、应用和主机，`Ctrl+F` 搜索、`Ctrl+O` 导入、`Ctrl+I` 详情、`Ctrl+B` 切换导航、`Ctrl+L` 聚焦图表、`Esc` 返回。
 - 默认使用 `%LOCALAPPDATA%\RustWire\Library`。可执行文件旁已有 `Library` 目录则启用便携模式；开发时可传 `--library <目录>` 隔离测试。不要将有数据的便携目录分享给他人。
 
@@ -35,7 +39,7 @@ New-Item -ItemType Directory -Force .local | Out-Null
 
 v3 历史库包含离线解析的应用名、路径、备份内嵌的可用应用图标、IPv4/IPv6 端点和域名映射。不会执行历史路径中的软件，也不会联网获取图标。v2 历史库可继续只读打开，不会自动升级。映射来自整份备份，不能证明当时访问了具体域名。保留原始备份；dev.1 的 v1 文件仍可以命令行校验，查看新维度请导入新文件。
 
-## 产品设计
+## 产品方向（含后续版本）
 
 - **一条时间轴**：实时、5 分钟、1 小时、24 小时、7 天、30 天、全部和自定义。拖选区间联动统计表；应用与主机可反向过滤曲线。
 - **一份本地历史**：保留原始字节数、时间精度和来源。不同精度的同一段流量只计算一次。未采集与零流量分开显示。
@@ -51,7 +55,7 @@ v3 历史库包含离线解析的应用名、路径、备份内嵌的可用应�
 
 ## 开发
 
-面向 Windows 10/11 x64。安装稳定版 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 Windows SDK。在仓库根目录运行：
+面向 Windows 10/11 x64。使用 Rust 2024、GPUI、GPUI Kit、D3D11 与 SQLite。安装稳定版 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 Windows SDK。在仓库根目录运行：
 
 ```powershell
 cargo fmt --all -- --check
@@ -59,5 +63,27 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --release --locked
 ```
+
+本地验收使用 Rust 1.101.0 和 Windows 11。便携构建在独立 PowerShell 会话设置 `$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'`，再运行 `cargo build --workspace --release --locked --target x86_64-pc-windows-msvc`。分发只取两个程序、快速开始说明、第三方声明、校验清单和**空** Library 目录，禁止递归打包已使用的数据目录。
+
+### 隔离验证
+
+以下命令只用合成样本，首次运行时 `.local/demo` 应不存在。QA 构建使用独立目标目录，避免替换日常运行的程序。
+
+```powershell
+cargo run --release --locked -p rustwire-glasswire --example sample -- .local/demo
+cargo run --release --locked -p rustwire-ui -- --library .local/demo/Library
+
+# 回归：GPUI 进程内输入、D3D11 截图与断言记录。只对合成样本启用。
+New-Item -ItemType Directory -Force .local/qa | Out-Null
+$env:RUSTWIRE_QA_DIR = (Resolve-Path .local/qa).Path
+$env:RUSTWIRE_QA_SIZE = '1200x780'
+$env:RUSTWIRE_QA_VIEW = 'inputs'
+cargo run --release --locked --target-dir target/qa -p rustwire-ui --features ui-qa -- --library .local/demo/Library
+Get-Content .local/qa/tests.log
+if (Select-String -Path .local/qa/tests.log -Pattern '^FAIL') { throw '输入回归失败' }
+```
+
+独立计时：`cargo run --release --locked -p rustwire-glasswire --example measure -- <历史库.sqlite>`。大样本压测和验收口径见 [开发路线](docs/ROADMAP.md)。
 
 开发约定见 [AGENTS.md](AGENTS.md)。功能状态以路线中的完成项和实际测试结果为准。

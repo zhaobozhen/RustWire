@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod calendar;
 mod chart;
 mod format;
 mod library;
