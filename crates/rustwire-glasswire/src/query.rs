@@ -32,8 +32,14 @@ pub struct Entry {
 pub struct Sample {
     pub time: i64,
     pub end: i64,
+    // The line preserves the peak of each direction. Amounts permit exact
+    // averages over observed time, excluding gaps hidden inside one pixel.
     pub rx: f64,
     pub tx: f64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub observed: i64,
+    pub intervals: u32,
 }
 #[derive(Default)]
 pub struct View {
@@ -133,16 +139,26 @@ pub fn detail(path: &Path, f: &Filter, entry: &Entry, cancel: &Cancel) -> Result
 }
 
 pub fn bounds(path: &Path) -> Result<(i64, i64)> {
+    Ok(identity(path)?.1)
+}
+
+pub fn identity(path: &Path) -> Result<(String, (i64, i64))> {
     let db = open(path)?;
     ensure!(
         (2..=3).contains(&db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?),
         "历史库来自旧版本，请将完整备份导入新的文件"
     );
-    let (a, b): (i64, i64) = db.query_row("SELECT start_utc,end_utc FROM imports", [], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })?;
+    let (key, a, b): (String, i64, i64) = db.query_row(
+        "SELECT fingerprint,start_utc,end_utc FROM imports",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    ensure!(
+        key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+        "历史库标识无效"
+    );
     ensure!(a >= 0 && a < b && b <= 253402300800, "无效时间边界");
-    Ok((a, b))
+    Ok((key, (a, b)))
 }
 
 fn edge(db: &Connection, x: i64, end: bool) -> Result<i64> {
@@ -216,7 +232,12 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
         if p.end == 0 {
             p.time = t
         }
+        ensure!(p.end <= t, "时间桶重叠");
         p.end = t + s;
+        p.bytes_in = p.bytes_in.checked_add(rx).context("接收溢出")?;
+        p.bytes_out = p.bytes_out.checked_add(tx).context("发送溢出")?;
+        p.observed += s;
+        p.intervals += 1;
         p.rx = p.rx.max(rx as f64 / s as f64);
         p.tx = p.tx.max(tx as f64 / s as f64);
         view.max_step = view.max_step.max(s);
@@ -349,4 +370,30 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
         }
     }
     Ok(view)
+}
+
+/// A compact coverage index. The client owns calendar/time-zone decisions.
+/// Adjacent buckets can be collapsed without filling any gap.
+pub fn coverage(path: &Path, cancel: &Cancel) -> Result<Vec<(i64, i64)>> {
+    let db = open(path)?;
+    watch(&db, cancel);
+    let mut stmt = db.prepare("SELECT timestamp,step FROM timeline ORDER BY timestamp")?;
+    let mut rows = stmt.query([])?;
+    let mut intervals: Vec<(i64, i64)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let start = row.get::<_, i64>(0)?;
+        let step = row.get::<_, i64>(1)?;
+        ensure!(
+            (0..253402300800).contains(&start) && matches!(step, 1 | 30 | 600),
+            "历史时间桶无效"
+        );
+        if let Some((_, end)) = intervals.last_mut()
+            && *end == start
+        {
+            *end += step;
+        } else {
+            intervals.push((start, start + step));
+        }
+    }
+    Ok(intervals)
 }

@@ -99,6 +99,18 @@ impl Snapshot {
             Ok(())
         };
         check()?;
+        #[cfg(windows)]
+        if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
+            use std::path::Prefix;
+            ensure!(
+                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+                "只支持本地磁盘上的静态备份"
+            );
+        }
+        ensure!(
+            path.try_exists()?,
+            "找不到备份，请选择包含 glasswire.db 和 stats 的文件夹"
+        );
         let single = path.is_file()
             && !path
                 .file_name()
@@ -111,6 +123,25 @@ impl Snapshot {
         } else {
             path
         };
+        if single {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("文件名无效")?;
+            ensure!(
+                name.starts_with("glasswire_stats_") && name.ends_with(".db"),
+                "请选择 glasswire.db 或保留原文件名的 GlassWire 统计分片"
+            );
+        } else {
+            ensure!(
+                root.join("glasswire.db").is_file(),
+                "所选文件夹缺少主库 glasswire.db"
+            );
+            ensure!(
+                root.join("stats").is_dir(),
+                "只有主库无法还原流量，请同时提供同一份备份下的 stats 文件夹"
+            );
+        }
         let files = if single {
             single_inventory(path)?
         } else {
@@ -174,8 +205,14 @@ impl Snapshot {
                 std::io::copy(&mut File::open(root.join(key))?, &mut File::create_new(to)?)?;
             }
             for key in files.keys().filter(|k| k.ends_with(".db")) {
-                if files.contains_key(&format!("{key}-wal")) {
-                    recover(&dest(key))?
+                if let Some((len, _)) = files.get(&format!("{key}-wal")) {
+                    if *len == 0 {
+                        // A completed TRUNCATE checkpoint leaves a zero-length
+                        // companion. Remove it only from our isolated snapshot.
+                        fs::remove_file(dest(&format!("{key}-wal")))?;
+                    } else {
+                        recover(&dest(key))?
+                    }
                 }
             }
             if single {

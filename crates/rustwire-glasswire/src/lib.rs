@@ -185,6 +185,27 @@ fn check_history(db: &Connection) -> Result<(String, String)> {
         "SELECT MIN(timestamp),MAX(timestamp+step),COUNT(*),SUM(inbound_bytes),SUM(outbound_bytes) FROM traffic",
         [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
     ensure!((start, end, rows, rx, tx) == totals, "历史库对账失败");
+    ensure!(
+        db.query_row("SELECT COUNT(*) FROM imports", [], |r| r.get::<_, i64>(0))? == 1,
+        "历史库必须对应一个独立批次"
+    );
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= 2 {
+        for table in ["timeline", "app_hour", "host_day", "app_day"] {
+            if !db.table_exists(None, table)? {
+                ensure!(
+                    version == 2 && matches!(table, "app_day" | "host_day"),
+                    "历史库缺少 {table}"
+                );
+                continue;
+            }
+            let sum: (i64, i64) =
+                db.query_row(&format!("SELECT SUM(rx),SUM(tx) FROM {table}"), [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+            ensure!((rx, tx) == sum, "{table} 汇总与明细不一致");
+        }
+    }
     Ok((
         key,
         format!(
@@ -250,6 +271,7 @@ impl Preview {
         if output.try_exists()? {
             let (key, summary) = check_history(&open(output)?).context("目标已存在，拒绝覆盖")?;
             ensure!(key == source.fingerprint, "目标属于另一个批次，拒绝覆盖");
+            snap.verify()?;
             return Ok(format!("此备份已经导入，新增 0 条。{summary}"));
         }
 
@@ -299,7 +321,29 @@ impl Preview {
             }
             return Err(e);
         }
+        notify(source.parts.len(), source.parts.len() + 1);
         let (key, summary) = check_history(&db)?;
+        {
+            let mut stmt =
+                db.prepare("SELECT timestamp,step,rx,tx FROM timeline ORDER BY timestamp")?;
+            let mut rows = stmt.query([])?;
+            for planned in &plan.selected {
+                let row = rows.next()?.context("暂存批次缺少时间桶")?;
+                let actual: (i64, i64, i64, i64) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+                ensure!(
+                    actual
+                        == (
+                            planned.time,
+                            planned.step,
+                            planned.counts.rx,
+                            planned.counts.tx
+                        ),
+                    "暂存批次与预检时间桶不一致"
+                );
+            }
+            ensure!(rows.next()?.is_none(), "暂存批次有额外时间桶");
+        }
         ensure!(key == source.fingerprint, "批次校验不一致");
         db.close().map_err(|(_, e)| e)?;
         snap.verify()?;

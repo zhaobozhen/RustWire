@@ -407,3 +407,125 @@ fn restores_icon_from_known_nested_bgra_field() {
     assert_eq!((*id, *size, pixels.len()), (-17, 16, 1024));
     assert_eq!(&pixels[..4], &[0, 120, 230, 255]);
 }
+
+#[test]
+fn abrupt_process_exit_leaves_a_resumable_job() {
+    const CHILD: &str = "RUSTWIRE_INTERRUPTION_TEST_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let src = dir.join("测试 #100%");
+        let out = dir.join("test.sqlite");
+        assert_eq!(fs::read(dir.join("fixture")).unwrap(), b"disposable-test");
+        let stop = Cancel::default();
+        let preview = prepare(&src, &stop, |_, _| {}).unwrap();
+        let stage = out.with_extension(format!("{}.rwtmp", preview.fingerprint()));
+        preview
+            .publish(&out, &stop, |n, _| {
+                if n == 1 {
+                    // Crash in a second uncommitted transaction. No Rust destructors
+                    // run; SQLite must undo this partial change on the next process.
+                    let db = Connection::open(&stage).unwrap();
+                    db.execute_batch(
+                        "PRAGMA cache_size=1;BEGIN IMMEDIATE;UPDATE traffic SET inbound_bytes=900;
+                CREATE TABLE interrupted AS SELECT zeroblob(100000);",
+                    )
+                    .unwrap();
+                    std::process::exit(91)
+                }
+            })
+            .unwrap();
+        panic!("child did not reach the interruption");
+    }
+    let (tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(0, 5, 3)]);
+    add(&src, 1, 2, &[(2, 10, 8)]);
+    fs::write(tmp.path().join("fixture"), b"disposable-test").unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "abrupt_process_exit_leaves_a_resumable_job"])
+        .env(CHILD, tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        status.status.code(),
+        Some(91),
+        "{}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+    assert!(!out.exists());
+    let mut steps = Vec::new();
+    let stop = Cancel::default();
+    prepare(&src, &stop, |_, _| {})
+        .unwrap()
+        .publish(&out, &stop, |n, _| steps.push(n))
+        .unwrap();
+    assert_eq!(steps[0], 1);
+    let v = query(&out, &Filter::default(), &stop).unwrap();
+    assert_eq!((v.rx, v.tx), (15, 11));
+    assert!(
+        !Connection::open(out)
+            .unwrap()
+            .table_exists(None, "interrupted")
+            .unwrap()
+    );
+}
+
+#[test]
+fn detects_damaged_rollups_and_protects_other_batches() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(0, 20, 15)]);
+    import(&src, &out).unwrap();
+    let db = Connection::open(&out).unwrap();
+    db.execute("UPDATE app_day SET rx=99", []).unwrap();
+    drop(db);
+    let original = fs::read(&out).unwrap();
+    assert!(summary(&out).unwrap_err().to_string().contains("app_day"));
+    assert!(import(&src, &out).is_err());
+    assert_eq!(fs::read(out).unwrap(), original);
+}
+
+#[test]
+fn peak_aggregation_does_not_count_an_unobserved_interval() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(0, 100, 400), (2, 150, 10)]);
+    import(&src, &out).unwrap();
+    let v = query(
+        &out,
+        &Filter {
+            width: 1,
+            ..Default::default()
+        },
+        &Cancel::default(),
+    )
+    .unwrap();
+    let point = v.points[0];
+    assert_eq!((point.rx, point.tx), (150., 400.));
+    assert_eq!(
+        (
+            point.bytes_in,
+            point.bytes_out,
+            point.observed,
+            point.intervals
+        ),
+        (250, 410, 2, 2)
+    );
+    assert_eq!(
+        rustwire_glasswire::query::coverage(&out, &Cancel::default()).unwrap(),
+        vec![(0, 1), (2, 3)]
+    );
+}
+
+#[test]
+fn empty_checkpoint_is_handled_without_touching_original() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(0, 20, 15)]);
+    let wal = src.join("stats/glasswire_stats_1sec_0.db-wal");
+    fs::write(&wal, []).unwrap();
+    import(&src, &out).unwrap();
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+    assert_eq!(
+        query(&out, &Filter::default(), &Cancel::default())
+            .unwrap()
+            .tx,
+        15
+    );
+}

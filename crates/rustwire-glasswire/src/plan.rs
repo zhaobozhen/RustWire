@@ -104,6 +104,10 @@ impl Plan {
             report.shards[level] += 1;
             let db = open(&shard.path)?;
             crate::watch(&db, cancel);
+            ensure!(
+                db.table_exists(None, "traffic_stats")?,
+                "缺少 traffic_stats 表"
+            );
             db.prepare("SELECT remote_host,remote_port,remote_host_region,protocol,flags,threat_level FROM traffic_stats LIMIT 0")?;
             let mut stmt = db.prepare(
                 "SELECT timestamp,COUNT(*),SUM(inbound_bytes),SUM(outbound_bytes),

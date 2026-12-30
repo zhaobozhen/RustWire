@@ -151,6 +151,9 @@ impl Source {
         let main = dir.join("glasswire.db");
         check_static(&main).context("主库 glasswire.db 不可用")?;
         let db = open(&main)?;
+        for table in ["applications", "hostnames", "stats_databases"] {
+            ensure!(db.table_exists(None, table)?, "主库缺少 {table} 表");
+        }
         db.prepare("SELECT id,data FROM applications LIMIT 0")?;
         db.prepare("SELECT address,hostname FROM hostnames LIMIT 0")?;
         let mut stmt =
