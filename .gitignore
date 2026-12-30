@@ -1,0 +1,15 @@
+/target/
+/dist/
+/Library/
+*.rwlock
+*.rwtmp-*
+*.withdrawn
+/.local/
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.etl
+*.pdb
+GlassWire-History/
+*.rwtmp
