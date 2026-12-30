@@ -99,11 +99,10 @@ cargo build --workspace --release --locked
 
 ### 隔离验证
 
-以下命令只用合成样本，首次运行时 `.local/demo` 应不存在。QA 构建使用独立目标目录，避免替换日常运行的程序。
+以下命令使用合成样本，首次运行时 `.local/demo` 应不存在，缺少的父目录由 sample 创建。截图模式须显式指定 `--library`，并核对生成器写在 Library 外的 `synthetic-fixture.txt` 与库中的批次。缺标记或混入其他批次时拒绝截图。QA 构建使用独立目标目录，避免替换日常运行的程序。
 
 ```powershell
 cargo run --release --locked -p rustwire-glasswire --example sample -- .local/demo
-cargo run --release --locked -p rustwire-ui -- --library .local/demo/Library
 
 # 回归：GPUI 进程内输入、D3D11 截图与断言记录。只对合成样本启用。
 New-Item -ItemType Directory -Force .local/qa | Out-Null
@@ -114,6 +113,19 @@ cargo run --release --locked --target-dir target/qa -p rustwire-ui --features ui
 Get-Content .local/qa/tests.log
 if (Select-String -Path .local/qa/tests.log -Pattern '^FAIL') { throw '输入回归失败' }
 ```
+
+**实机只读长测**：在已有服务的普通用户会话中运行。以下模式不截图、不记录进程名或端点，每秒强制绘制一次，每 5 分钟轮换流量、应用、主机、连接、网卡、事件。使用新的空目录，避免碰到日常偏好文件。字段 `render_us` 仅计 GPUI 帧构建用时，不是显示器上屏时间；进程内存和句柄需另外从 Windows 采样。
+
+```powershell
+$run = New-Item -ItemType Directory -Path (Join-Path .local ("live-" + [guid]::NewGuid()))
+$env:RUSTWIRE_QA_DIR = $run.FullName
+$env:RUSTWIRE_QA_VIEW = 'live-soak'
+$env:RUSTWIRE_QA_DURATION = '1800' # 秒；10 至 259200
+cargo run --release --locked --target-dir target/qa -p rustwire-ui --features ui-qa -- --library (Join-Path $run.FullName 'Library')
+Import-Csv (Join-Path $run.FullName 'view.csv') | Group-Object page,online,query_error
+```
+
+以上 QA 环境变量只在启用 `ui-qa` 的构建生效。结束后关闭测试用 PowerShell。常规开发构建传 `--library` 只改变离线目录，服务可用时仍会连接本机，不可用于合成截图。
 
 独立计时：`cargo run --release --locked -p rustwire-glasswire --example measure -- <历史库.sqlite>`。大样本压测和验收口径见 [开发路线](docs/ROADMAP.md)。
 

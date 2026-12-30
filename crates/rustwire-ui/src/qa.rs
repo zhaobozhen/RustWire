@@ -3,6 +3,50 @@ use crate::state::{Desktop, Page};
 use gpui::*;
 use std::{env, path::PathBuf, time::Duration};
 
+fn no_capture(scene: &str) -> bool {
+    scene.starts_with("live") || matches!(scene, "real" | "restore-copy")
+}
+
+/// Fail closed if a QA build is accidentally pointed at a personal library.
+/// The sample generator writes its selected fingerprint outside Library.
+pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
+    if env::var_os("RUSTWIRE_QA_DIR").is_none() {
+        return Ok(());
+    }
+    let root = root.ok_or_else(|| anyhow::anyhow!("QA 需要显式指定 --library"))?;
+    if !no_capture(&env::var("RUSTWIRE_QA_VIEW").unwrap_or_default()) {
+        check_fixture(root)?;
+    }
+    Ok(())
+}
+
+fn check_fixture(root: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let marker = root
+        .parent()
+        .context("合成样本目录无效")?
+        .join("synthetic-fixture.txt");
+    let key = std::fs::read_to_string(marker).context("只允许对 sample 生成的合成目录截图")?;
+    ensure!(
+        key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()),
+        "合成标记无效"
+    );
+    let expected = format!("glasswire-{key}");
+    for entry in std::fs::read_dir(root)? {
+        let path = entry?.path();
+        if matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("sqlite" | "withdrawn")
+        ) {
+            ensure!(
+                path.file_stem().and_then(|s| s.to_str()) == Some(&expected),
+                "请勿在截图样本中混入其他批次"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn window_size(default: Size<Pixels>) -> Size<Pixels> {
     let Ok(dim) = env::var("RUSTWIRE_QA_SIZE") else {
         return default;
@@ -30,6 +74,16 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
     window.resize(desired);
     window
         .spawn(cx, async move |cx| {
+            if scene == "live-soak" {
+                let duration = std::env::var("RUSTWIRE_QA_DURATION")
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(60)
+                    .clamp(10, 259200);
+                soak(cx, &entity, &folder, duration).await;
+                let _ = cx.update(|w, _| w.remove_window());
+                return;
+            }
             for _ in 0..250 {
                 executor.timer(Duration::from_millis(80)).await;
                 let ready = cx
@@ -274,7 +328,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let report = workflow(cx, &entity, &scene).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
-            if scene.starts_with("live") || matches!(scene.as_str(), "real" | "restore-copy") {
+            if no_capture(&scene) {
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
@@ -872,4 +926,108 @@ fn request_frames(
             request_frames(w, entity, ticks)
         }
     })
+}
+
+/// No screenshots or row contents in this run. Only exercise the app's own
+/// offscreen drawing and read-only live queries; never start a service action.
+async fn soak(
+    cx: &mut AsyncWindowContext,
+    entity: &Entity<Desktop>,
+    folder: &std::path::Path,
+    seconds: u64,
+) {
+    use std::{io::Write, time::Instant};
+    let path = folder.join("view.csv");
+    let Ok(mut log) = std::fs::File::create_new(&path) else {
+        return;
+    };
+    if writeln!(
+        log, "seconds,page,service_generation,online,coverage,query_error,visible_rows,render_us,queue_drops"
+    ).is_err() {
+        return;
+    }
+    let started = Instant::now();
+    let mut previous = 0;
+    let pages = [
+        Page::History,
+        Page::Apps,
+        Page::Hosts,
+        Page::Connections,
+        Page::Adapters,
+        Page::Events,
+    ];
+    while started.elapsed().as_secs() < seconds {
+        cx.background_executor()
+            .timer(Duration::from_millis(1000))
+            .await;
+        let elapsed = started.elapsed().as_secs();
+        let current = (elapsed / 300) as usize % pages.len();
+        if current != previous {
+            previous = current;
+            if cx
+                .update(|w, cx| {
+                    entity.update(cx, |s, cx| {
+                        s.change_page(pages[current], w, cx);
+                        if current == 0 {
+                            s.preset(300, cx)
+                        }
+                    })
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+        let data = cx.update(|w, cx| {
+            let before = Instant::now();
+            w.refresh();
+            w.draw(cx).clear(cx);
+            let elapsed = before.elapsed().as_micros();
+            let s = entity.read(cx);
+            let count = match s.page {
+                Page::Connections => s.connections.visible(),
+                Page::Adapters => s.monitor.status.interfaces.len(),
+                Page::Events => s.alerts.feed.items.len(),
+                _ => s.view.matches,
+            };
+            format!(
+                "{:?},{},{},{},{},{},{},{}",
+                s.page,
+                s.monitor.status.generation,
+                u8::from(s.monitor.ok()),
+                s.view.covered,
+                u8::from(!s.error.is_empty()),
+                count,
+                elapsed,
+                s.monitor.status.dropped
+            )
+        });
+        let Ok(data) = data else { break };
+        if writeln!(log, "{elapsed},{data}").is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_fixture, no_capture};
+
+    #[test]
+    fn only_an_isolated_synthetic_library_can_be_captured() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Library");
+        std::fs::create_dir(&root).unwrap();
+        assert!(check_fixture(&root).is_err());
+        let key = "a".repeat(64);
+        std::fs::write(tmp.path().join("synthetic-fixture.txt"), &key).unwrap();
+        std::fs::write(root.join(format!("glasswire-{key}.sqlite")), []).unwrap();
+        assert!(check_fixture(&root).is_ok());
+        std::fs::write(root.join("other.withdrawn"), []).unwrap();
+        assert!(check_fixture(&root).is_err());
+        for scene in ["live", "live-soak", "real", "restore-copy"] {
+            assert!(no_capture(scene))
+        }
+        assert!(!no_capture("inputs"));
+    }
 }

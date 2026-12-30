@@ -41,6 +41,10 @@ fn main() -> Result<()> {
             .nth(1)
             .context("请指定新的合成样本目录")?,
     );
+    if let Some(parent) = root.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    // Never reuse a user's library, even if it looks empty.
     fs::create_dir(&root)?;
     let source = root.join("backup");
     fs::create_dir_all(source.join("stats"))?;
@@ -162,7 +166,9 @@ fn main() -> Result<()> {
     drop(main);
     let stop = Cancel::default();
     let preview = prepare(&source, &stop, |_, _| {})?;
-    let path = lib.join(format!("glasswire-{}.sqlite", preview.fingerprint()));
+    let key = preview.fingerprint().to_owned();
+    let path = lib.join(format!("glasswire-{key}.sqlite"));
     println!("{}", preview.publish(&path, &stop, |_, _| {})?);
+    fs::write(root.join("synthetic-fixture.txt"), key)?;
     Ok(())
 }

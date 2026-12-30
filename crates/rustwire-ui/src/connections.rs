@@ -145,7 +145,7 @@ impl Desktop {
         }
         if cfg!(feature = "ui-qa")
             && std::env::var_os("RUSTWIRE_QA_DIR").is_some()
-            && std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|s| !s.starts_with("live"))
+            && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|s| s.starts_with("live"))
         {
             return;
         }

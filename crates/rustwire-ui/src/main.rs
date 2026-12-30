@@ -51,6 +51,8 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    #[cfg(feature = "ui-qa")]
+    qa::check_source(library.as_deref())?;
     app.run(move |cx| {
         gpui_component::init(cx);
         cx.bind_keys([
