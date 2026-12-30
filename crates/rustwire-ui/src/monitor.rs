@@ -50,12 +50,20 @@ impl Origin {
             },
         }
     }
-    pub fn overview(&self, detailed: bool) -> Result<Overview> {
+    pub fn overview(&self, detailed: bool, stop: &Cancel) -> Result<Overview> {
+        let check = || -> Result<()> {
+            anyhow::ensure!(
+                !stop.load(std::sync::atomic::Ordering::Relaxed),
+                "查询已过期"
+            );
+            Ok(())
+        };
+        check()?;
         match self {
             Self::Archive(path) => Ok((
-                query::overview(path, rustwire_core::OVERVIEW_WIDTH)?,
+                query::overview_with_cancel(path, rustwire_core::OVERVIEW_WIDTH, stop)?,
                 Some(
-                    query::coverage(path, &Cancel::default())?
+                    query::coverage(path, stop)?
                         .into_iter()
                         .map(|(a, z)| (a, z, z - a))
                         .collect(),
@@ -71,8 +79,9 @@ impl Origin {
                         width: rustwire_core::OVERVIEW_WIDTH,
                         ..Default::default()
                     },
-                    &Cancel::default(),
+                    stop,
                 )?;
+                check()?;
                 match call(Request::Coverage)? {
                     Reply::Coverage(intervals) => {
                         let (a, z) = history.range;

@@ -529,3 +529,25 @@ fn empty_checkpoint_is_handled_without_touching_original() {
         15
     );
 }
+
+#[test]
+fn cancelled_navigator_does_not_open_an_obsolete_file() {
+    use rustwire_glasswire::query::{coverage, overview_with_cancel};
+    let canceled = rustwire_glasswire::Cancel::default();
+    canceled.store(true, std::sync::atomic::Ordering::Release);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("not-opened.sqlite");
+    assert!(
+        overview_with_cancel(&path, 128, &canceled)
+            .unwrap_err()
+            .to_string()
+            .contains("取消")
+    );
+    assert!(
+        coverage(&path, &canceled)
+            .unwrap_err()
+            .to_string()
+            .contains("取消")
+    );
+    assert!(!path.exists());
+}

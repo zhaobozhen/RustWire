@@ -115,6 +115,7 @@ pub struct Desktop {
     pub overview_rect: Rc<Cell<Bounds<Pixels>>>,
     pub overview: Arc<Vec<query::Sample>>,
     overview_seq: u64,
+    overview_stop: Cancel,
     overview_pending: bool,
     overview_at: i64,
     pub nav_drag: Option<NavigatorDrag>,
@@ -136,6 +137,7 @@ pub struct Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.query_stop.store(true, Ordering::Relaxed);
+        self.overview_stop.store(true, Ordering::Relaxed);
         self.detail_stop.store(true, Ordering::Relaxed);
         self.probe.clear();
         self.transfer.stop()
@@ -229,6 +231,7 @@ impl Desktop {
             overview_rect: Rc::default(),
             overview: Arc::default(),
             overview_seq: 0,
+            overview_stop: Cancel::default(),
             overview_pending: false,
             overview_at: 0,
             nav_drag: None,
@@ -344,6 +347,7 @@ impl Desktop {
                             s.view = Arc::default();
                             s.overview = Arc::default();
                             s.query_stop.store(true, Ordering::Relaxed);
+                            s.overview_stop.store(true, Ordering::Relaxed);
                             s.busy = false;
                         }
                     }
@@ -409,13 +413,21 @@ impl Desktop {
             }
         }
         self.overview_seq += 1;
+        self.overview_stop.store(true, Ordering::Relaxed);
+        self.overview_stop = Cancel::default();
+        let stop = self.overview_stop.clone();
         let seq = self.overview_seq;
         self.overview_pending = true;
         self.overview_at = z;
         let path = batch.origin.clone();
         let source = batch.key.clone();
+        let executor = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
-            let (overview, intervals) = path.overview(detailed)?;
+            // Let the visible range start first. Coalesce repeated source
+            // changes before consuming a pipe slot or scanning an archive.
+            executor.timer(Duration::from_millis(100)).await;
+            let (overview, intervals) = path.overview(detailed, &stop)?;
+            anyhow::ensure!(!stop.load(Ordering::Relaxed), "查询已过期");
             let coverage =
                 intervals.and_then(|runs| crate::calendar::DayCoverage::from_runs(&runs));
             Ok::<_, anyhow::Error>((overview, coverage))
@@ -594,6 +606,13 @@ impl Desktop {
                         }
                     }
                     Err(e) => {
+                        #[cfg(feature = "ui-qa")]
+                        if std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
+                            let os = e
+                                .downcast_ref::<std::io::Error>()
+                                .and_then(|e| e.raw_os_error());
+                            eprintln!("QA: query failed native={} os={os:?}", s.is_native());
+                        }
                         s.probe.clear();
                         s.error = format!("无法查询：{e}");
                         s.view = Arc::default()

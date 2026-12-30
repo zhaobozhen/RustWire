@@ -21,7 +21,7 @@ Windows 原生网络流量监控与历史分析工具。选中流量曲线上的
 
 **旧后台可以继续运行。** 更新桌面端不会替你安装或更换服务。0.2.0 的 TCP 接收端点不可靠，保留接收总量，归属不明的远端不作猜测。服务和桌面端版本可分别在「设置 → 本机监控」和底部状态栏查看。
 
-[随包使用说明](docs/QUICKSTART.txt) · [开发路线及验收记录](docs/ROADMAP.md) · [交互设计](docs/DESIGN.md)
+[随包使用说明](docs/QUICKSTART.txt) · [开发路线及验收记录](docs/ROADMAP.md) · [交互设计](docs/DESIGN.md) · [实机复测步骤](docs/ACCEPTANCE.md)
 
 ## 时间轴与快捷键
 
@@ -147,6 +147,8 @@ if (Select-String -Path .local/qa/tests.log -Pattern '^FAIL') { throw '输入回
 ```
 
 **混合来源验证**：仅在临时目录复制一份已导入的历史库，保持 `Library/glasswire-<指纹>.sqlite` 布局，不复制旧设置。在 Library 的上级目录创建 `qa-copy.txt`，写入 `RustWire disposable QA copy`，用 `--library` 指定这份副本。设置 `RUSTWIRE_QA_VIEW=live-mixed` 和新的 `RUSTWIRE_QA_DIR`，运行同一个 QA 构建。此模式需要正在采集的服务，只写临时副本的偏好设置，不截图、不修改服务库。检查 `tests.log` 的来源切换、收发量和过期查询断言。
+
+改为 `live-burst` 可连续执行 6 组快速切换。启动旧服务查询期间切换来源时，过期概览在排队或读取时取消；若所有管道实例正忙，客户端只在发送请求前有限等待，不重发可能已经生效的操作。独立核对本机稳定区间可用 `cargo run --release --locked -p rustwire-ipc --example verify_live -- --recent`。
 
 **实机只读长测**：在已有服务的普通用户会话中运行。以下模式不截图、不记录进程名或端点，每秒强制绘制一次，每 5 分钟轮换流量、应用、主机、连接、网卡、事件。使用新的空目录，避免碰到日常偏好文件。字段 `render_us` 仅计 GPUI 帧构建用时，不是显示器上屏时间；进程内存和句柄需另外从 Windows 采样。
 

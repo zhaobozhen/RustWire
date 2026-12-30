@@ -239,6 +239,68 @@ mod tests {
         assert!(serde_json::from_str::<Request>(r#"{"DeleteFile":{"path":"anything"}}"#).is_err());
     }
     #[test]
+    fn a_busy_subscription_does_not_drop_other_one_shot_requests() {
+        use std::sync::{Barrier, atomic::AtomicUsize, mpsc::sync_channel};
+        // One worker, one healthy long poll and multiple readers competing
+        // for the next available slot. No access to the installed monitor.
+        let name = format!(r"\\.\pipe\RustWire.Busy.{}", std::process::id());
+        let (ready, entered) = sync_channel(1);
+        let total = Arc::new(AtomicUsize::new(0));
+        let processed = total.clone();
+        let _server = Server::bind(
+            &name,
+            &security::current_sid().unwrap(),
+            1,
+            Arc::new(move |req| {
+                processed.fetch_add(1, Ordering::Relaxed);
+                if matches!(req, Request::Subscribe { .. }) {
+                    ready.send(()).unwrap();
+                    thread::sleep(Duration::from_millis(1120));
+                } else {
+                    thread::sleep(Duration::from_millis(35));
+                }
+                Reply::Coverage(vec![])
+            }),
+        )
+        .unwrap();
+        let pid = std::process::id();
+        let start = Barrier::new(6);
+        thread::scope(|s| {
+            let listener = s.spawn(|| exchange(&name, pid, Request::Subscribe { after: 0 }));
+            entered.recv_timeout(Duration::from_secs(2)).unwrap();
+            let attempts = (0..6)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        exchange(&name, pid, Request::Status)
+                    })
+                })
+                .collect::<Vec<_>>();
+            listener.join().unwrap().unwrap();
+            for result in attempts {
+                result.join().unwrap().unwrap();
+            }
+        });
+        assert_eq!(total.load(Ordering::Relaxed), 7);
+    }
+    #[test]
+    fn waiting_for_a_pipe_has_an_absolute_timeout() {
+        let name = format!(r"\\.\pipe\RustWire.Timeout.{}", std::process::id());
+        let acl = security::pipe_security(&security::current_sid().unwrap(), true).unwrap();
+        let _server = Channel::server(&name, &acl, true).unwrap();
+        let first = Channel::client(&name, std::process::id()).unwrap();
+        let now = std::time::Instant::now();
+        let error = Channel::client(&name, std::process::id())
+            .err()
+            .expect("one instance only");
+        assert!(
+            matches!(error.raw_os_error(),Some(code) if code==ERROR_SEM_TIMEOUT as i32)
+                || error.kind() == io::ErrorKind::TimedOut
+        );
+        assert!(now.elapsed() < Duration::from_secs(5));
+        drop(first);
+    }
+    #[test]
     fn isolated_frames() {
         let replies = roundtrip(
             Arc::new(|_| Reply::Coverage(vec![(1, 2); 10000])),

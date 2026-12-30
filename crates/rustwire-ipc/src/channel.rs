@@ -64,14 +64,27 @@ impl Channel {
                 )
             })
         };
-        let pipe = match open() {
-            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
-                if unsafe { WaitNamedPipeW(name.as_ptr(), 800) } == 0 {
-                    return Err(io::Error::last_os_error());
+        // A subscription legitimately holds a worker for up to 1.5 s.
+        // WaitNamedPipe does not reserve the next instance, so a competing
+        // client can win between wait and open. One bounded deadline, only
+        // before sending anything: never replay a request or a mutation.
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        let pipe = loop {
+            match open() {
+                Ok(pipe) => break pipe,
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                    // Win32 interprets zero as the server default, not a poll.
+                    let wait_ms = left.as_millis().max(1) as u32;
+                    if unsafe { WaitNamedPipeW(name.as_ptr(), wait_ms) } == 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                 }
-                open()?
+                Err(e) => return Err(e),
             }
-            v => v?,
         };
         let mut pid = 0;
         if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0

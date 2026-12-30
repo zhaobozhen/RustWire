@@ -110,11 +110,15 @@ fn edge(db: &Connection, x: i64, end: bool) -> Result<i64> {
 }
 
 pub fn overview(path: &Path, width: usize) -> Result<Vec<Sample>> {
+    overview_with_cancel(path, width, &Cancel::default())
+}
+
+pub fn overview_with_cancel(path: &Path, width: usize, stop: &Cancel) -> Result<Vec<Sample>> {
     let selected = Filter {
         width,
         ..Default::default()
     };
-    Ok(load(path, &selected, &Cancel::default(), Projection::Timeline)?.points)
+    Ok(load(path, &selected, stop, Projection::Timeline)?.points)
 }
 pub fn query(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
     load(path, f, cancel, Projection::Full)
@@ -133,6 +137,10 @@ enum Projection {
 }
 
 fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Result<View> {
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "查询已取消"
+    );
     let bounds = bounds(path)?;
     let db = open(path)?;
     watch(&db, cancel);
@@ -323,6 +331,10 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
 /// A compact coverage index. The client owns calendar/time-zone decisions.
 /// Adjacent buckets can be collapsed without filling any gap.
 pub fn coverage(path: &Path, cancel: &Cancel) -> Result<Vec<(i64, i64)>> {
+    ensure!(
+        !cancel.load(std::sync::atomic::Ordering::Relaxed),
+        "查询已取消"
+    );
     let db = open(path)?;
     watch(&db, cancel);
     let mut stmt = db.prepare("SELECT timestamp,step FROM timeline ORDER BY timestamp")?;

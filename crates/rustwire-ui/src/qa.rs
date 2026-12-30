@@ -15,7 +15,7 @@ pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
     }
     let root = root.ok_or_else(|| anyhow::anyhow!("QA 需要显式指定 --library"))?;
     let scene = env::var("RUSTWIRE_QA_VIEW").unwrap_or_default();
-    if scene == "live-mixed" {
+    if matches!(scene.as_str(), "live-mixed" | "live-burst") {
         let copy = root
             .parent()
             .ok_or_else(|| anyhow::anyhow!("测试需独立库副本"))?
@@ -361,6 +361,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     | "drop"
                     | "live"
                     | "live-mixed"
+                    | "live-burst"
                     | "selection"
                     | "cycle"
                     | "import"
@@ -695,7 +696,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             && s.monitor.available
             && s.monitor.ok()
             && s.view.covered > 0);
-        if scene == "live-mixed" {
+        if matches!(scene, "live-mixed" | "live-burst") {
             let before = cx
                 .update(|_, cx| entity.read(cx).monitor.status.generation)
                 .unwrap();
@@ -749,17 +750,39 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             )
             .unwrap();
             // End on the native source even if several archive reads complete later.
-            cx.update(|w, cx| {
-                entity.update(cx, |s, cx| {
-                    for _ in 0..3 {
-                        s.switch_source(w, cx);
-                    }
+            let turns = if scene == "live-burst" { 6 } else { 1 };
+            for turn in 0..turns {
+                cx.update(|w, cx| {
+                    entity.update(cx, |s, cx| {
+                        for _ in 0..if turn == 0 { 3 } else { 4 } {
+                            s.switch_source(w, cx)
+                        }
+                    })
                 })
-            })
-            .unwrap();
-            verify!("last source wins racing lookups", |s| s.is_native()
-                && s.monitor.follow
-                && s.view.covered > 0);
+                .unwrap();
+                verify!("last source wins racing lookups", |s| s.is_native()
+                    && s.monitor.follow
+                    && s.view.covered > 0);
+                cx.update(|_, cx| {
+                    let s = entity.read(cx);
+                    eprintln!(
+                        "QA: turn={} native={} follow={} connected={} busy={} error={} coverage={}",
+                        turn,
+                        s.is_native(),
+                        s.monitor.follow,
+                        s.monitor.available,
+                        s.busy,
+                        !s.error.is_empty(),
+                        s.view.covered
+                    );
+                })
+                .unwrap();
+                if turns > 1 {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1400))
+                        .await;
+                }
+            }
             cx.background_executor()
                 .timer(Duration::from_millis(1700))
                 .await;
@@ -1427,7 +1450,14 @@ mod tests {
         assert!(check_fixture(&root).is_ok());
         std::fs::write(root.join("other.withdrawn"), []).unwrap();
         assert!(check_fixture(&root).is_err());
-        for scene in ["live", "live-mixed", "live-soak", "real", "restore-copy"] {
+        for scene in [
+            "live",
+            "live-mixed",
+            "live-burst",
+            "live-soak",
+            "real",
+            "restore-copy",
+        ] {
             assert!(no_capture(scene))
         }
         assert!(!no_capture("inputs"));
