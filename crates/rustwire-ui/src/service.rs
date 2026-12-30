@@ -127,6 +127,10 @@ fn launch(action: Action) -> Result<()> {
 }
 impl Desktop {
     fn run_service_action(&mut self, action: Action, cx: &mut Context<Self>) {
+        // Instrumented UI runs must never open Windows elevation prompts.
+        if cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
+            return;
+        }
         if self.service.pending || self.service.confirm != Some(action) {
             return;
         }

@@ -323,6 +323,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 })
                 .unwrap();
             }
+            if scene == "service-fixture" {
+                let report = crate::qa_service::workflow(cx, &entity).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
             if matches!(
                 scene.as_str(),
                 "inputs"
@@ -390,6 +394,22 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 Err(e) | Ok((Err(e), _)) => {
                     std::fs::write(folder.join("error.log"), format!("{e:#}")).unwrap();
                 }
+            }
+            if scene == "service-fixture" {
+                use std::io::Write;
+                let ok = cx
+                    .background_spawn(async { crate::qa_service::shutdown().is_ok() })
+                    .await;
+                let mut log = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(folder.join("tests.log"))
+                    .unwrap();
+                writeln!(
+                    log,
+                    "{} close isolated handles and remove temporary history",
+                    if ok { "PASS" } else { "FAIL" }
+                )
+                .unwrap();
             }
             let _ = cx.update(|w, _| w.remove_window());
         })

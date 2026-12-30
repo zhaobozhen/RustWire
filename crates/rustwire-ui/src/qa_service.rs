@@ -1,0 +1,307 @@
+//! End-to-end, deliberately unavailable in shipping builds. The only
+//! writable client here targets a separate, fixed-name *test* pipe served by
+//! this PID. A missing, closed or dropped test endpoint must never fall back.
+use crate::state::{Desktop, Page};
+use anyhow::{Context as _, Result, ensure};
+use gpui::{AppContext, AsyncWindowContext, Context, Entity, Window};
+use rustwire_core::{Kind, Operation, Reply, Request};
+use rustwire_service::engine::fixture::Simulation;
+use std::{
+    env,
+    fmt::Write,
+    sync::{Arc, OnceLock, Weak},
+    time::Duration,
+};
+
+static BUS: OnceLock<Weak<Simulation>> = OnceLock::new();
+
+pub fn start() -> Result<Option<Arc<Simulation>>> {
+    if env::var_os("RUSTWIRE_QA_DIR").is_some()
+        && env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-fixture")
+    {
+        let sim = Arc::new(Simulation::start()?);
+        ensure!(BUS.set(Arc::downgrade(&sim)).is_ok(), "测试后端已初始化");
+        Ok(Some(sim))
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn shutdown() -> Result<()> {
+    BUS.get()
+        .and_then(Weak::upgrade)
+        .context("隔离服务不存在")?
+        .shutdown()
+}
+
+pub fn call(req: Request) -> Result<Reply> {
+    if let Some(weak) = BUS.get() {
+        return weak.upgrade().context("测试后端已关闭")?.call(req);
+    }
+    if env::var_os("RUSTWIRE_QA_DIR").is_some() {
+        let live = env::var("RUSTWIRE_QA_VIEW").is_ok_and(|s| s.starts_with("live"));
+        ensure!(
+            live && read_only(&req),
+            "合成测试不访问实际服务，联动测试只读"
+        );
+    }
+    rustwire_ipc::call(req)
+}
+
+fn read_only(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Status
+            | Request::Subscribe { .. }
+            | Request::History(_)
+            | Request::Detail { .. }
+            | Request::Coverage
+            | Request::Overview
+            | Request::Alerts { .. }
+            | Request::Vault
+            | Request::Rates { .. }
+    )
+}
+
+fn change(
+    cx: &mut AsyncWindowContext,
+    entity: &Entity<Desktop>,
+    op: impl FnOnce(&mut Desktop, &mut Window, &mut Context<Desktop>),
+) {
+    cx.update(|w, cx| entity.update(cx, |s, cx| op(s, w, cx)))
+        .unwrap();
+}
+
+async fn wait(
+    cx: &mut AsyncWindowContext,
+    entity: &Entity<Desktop>,
+    ready: impl Fn(&Desktop) -> bool,
+) -> bool {
+    for n in 0..200 {
+        cx.background_executor()
+            .timer(Duration::from_millis(40))
+            .await;
+        if cx
+            .update(|w, cx| {
+                if n % 5 == 0 {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                }
+                ready(entity.read(cx))
+            })
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn rates() -> bool {
+    use rustwire_collector::connections::{Connection, Snapshot, SocketKey};
+    let mut table = Snapshot::default();
+    for birth in [133900000000000001, 133900000000000002] {
+        table.rows.push(Connection {
+            key: SocketKey {
+                pid: 2400,
+                birth,
+                local: "192.0.2.10:51730".parse().unwrap(),
+                remote: Some("203.0.113.27:443".parse().unwrap()),
+                protocol: 6,
+            },
+            app: rustwire_core::Process {
+                pid: 2400,
+                created: birth,
+                path: "Orbit Browser.exe".into(),
+            },
+            state: 5,
+            bytes: None,
+        });
+    }
+    crate::connections::wire_rates(&mut table)
+        && table.rows[0]
+            .bytes
+            .is_some_and(|b| b.rx > 0 && b.tx == 130_000)
+        && table.rows[1].bytes.is_none()
+}
+
+pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {
+    let Some(bus) = BUS.get().and_then(Weak::upgrade) else {
+        return "FAIL uninitialized synthetic service".into();
+    };
+    let mut report = String::new();
+    macro_rules! test {
+        ($name:expr,$cond:expr) => {{
+            let passed = $cond;
+            writeln!(report, "{} {}", if passed { "PASS" } else { "FAIL" }, $name).unwrap();
+            if !passed {
+                return report;
+            }
+        }};
+    }
+    macro_rules! expect {
+        ($name:expr,$cond:expr) => {
+            test!($name, wait(cx, entity, $cond).await)
+        };
+    }
+    macro_rules! job {
+        ($name:expr, $op:expr) => {{
+            let op = $op;
+            change(cx, entity, |s, w, cx| {
+                s.change_page(Page::Settings, w, cx);
+                s.ask(op, cx);
+            });
+            expect!("operation awaits confirmation", |s| s.management.confirm
+                == Some(op)
+                && !s.management.waiting);
+            change(cx, entity, |s, _, cx| {
+                s.admin_request(Request::Manage(op), cx)
+            });
+            expect!($name, |s| !s.management.waiting
+                && s.management.task.as_ref().is_some_and(|j| j.op == op
+                    && j.finished
+                    && j.success
+                    && j.percent == 100));
+        }};
+    }
+    let a = bus.anchor - 180;
+    let z = a + 20;
+    expect!("simulated status, stream and calendar", |s| s.monitor.ok()
+        && s.is_native()
+        && s.modern_service()
+        && s.monitor.status.detailed_overview
+        && s.calendar.coverage.is_some()
+        && s.view.covered == 300
+        && s.view.matches == 2);
+    test!(
+        "TCP rate and PID reuse over authenticated IPC",
+        cx.background_spawn(async { rates() }).await
+    );
+    change(cx, entity, |s, w, cx| s.change_page(Page::Hosts, w, cx));
+    expect!("time-scoped DNS associated with IP", |s| !s.busy
+        && s.view.rows.iter().any(|r| r.name == "203.0.113.27"
+            && r.detail.contains("assets.orbit.test")
+            && r.detail.contains("系统 DNS")));
+    change(cx, entity, |s, w, cx| s.change_page(Page::Events, w, cx));
+    expect!("first use and host events", |s| !s.alerts.busy
+        && s.alerts.feed.items.len() == 4);
+    change(cx, entity, |s, _, cx| {
+        s.alerts.editing = true;
+        s.alerts.draft = s.alerts.feed.policy.clone();
+        s.alerts.draft.quota = true;
+        s.alerts.draft.monthly_bytes = 1_000_000;
+        s.alerts.draft.bytes_per_second = 2_000;
+        s.save_policy(cx);
+    });
+    expect!("saved policy on writer", |s| !s.alerts.busy
+        && !s.alerts.editing
+        && s.alerts.feed.policy.quota);
+    expect!("quota and spike roundtrip", |s| s
+        .alerts
+        .feed
+        .items
+        .iter()
+        .any(|e| e.kind == Kind::Quota)
+        && s.alerts.feed.items.iter().any(|e| e.kind == Kind::Spike));
+    change(cx, entity, |s, w, cx| {
+        let host = s
+            .alerts
+            .feed
+            .items
+            .iter()
+            .find(|e| e.kind == Kind::Host && e.host.as_deref() == Some("203.0.113.27"))
+            .cloned()
+            .unwrap();
+        s.event_go(&host, w, cx)
+    });
+    expect!("event opens related time and endpoint", |s| !s.busy
+        && s.page == Page::History
+        && s.filter.hosts
+        && s.view.matches == 1
+        && s.view.covered == 60);
+    change(cx, entity, |s, w, cx| {
+        s.live(w, cx);
+        s.span((a, z), true, cx);
+    });
+    expect!("freeze exact selection", |s| !s.busy
+        && s.view.range == (a, z)
+        && s.view.covered == 20);
+    let bytes = cx
+        .update(|_, cx| {
+            let v = &entity.read(cx).view;
+            (v.rx, v.tx)
+        })
+        .unwrap();
+    change(cx, entity, |s, _, cx| {
+        s.admin_request(Request::Manage(Operation::Backup), cx)
+    });
+    expect!("unconfirmed command ignored", |s| s
+        .management
+        .task
+        .is_none()
+        && !s.management.waiting);
+    job!("create snapshot", Operation::Backup);
+    expect!("snapshot listing", |s| s.management.backups.len() == 1);
+    let slot = cx
+        .update(|_, cx| entity.read(cx).management.backups[0].slot)
+        .unwrap();
+    job!("clear full buckets", Operation::Clear { start: a, end: z });
+    change(cx, entity, |s, _, cx| s.span((a, z), true, cx));
+    expect!("removed interval is a gap, not an idle period", |s| !s.busy
+        && s.view.range == (a, z)
+        && s.view.covered == 0
+        && s.view.matches == 0
+        && s.view.rx == 0
+        && s.view.tx == 0
+        && s.error.is_empty());
+    job!("restore snapshot", Operation::Restore { slot });
+    change(cx, entity, |s, _, cx| s.span((a, z), true, cx));
+    expect!("restored totals, no double count", |s| !s.busy
+        && s.view.range == (a, z)
+        && s.view.covered == 20
+        && (s.view.rx, s.view.tx) == bytes);
+    job!("forget temporary snapshot", Operation::Forget { slot });
+    expect!("pre-change copies retained", |s| s.management.backups.len()
+        == 2
+        && s.management.backups.iter().all(|b| b.slot != slot));
+    let other = bus.clone();
+    cx.background_spawn(async move { other.disconnect() }).await;
+    expect!("broken subscription shown", |s| !s.monitor.available);
+    let other = bus.clone();
+    test!(
+        "reopen test pipe",
+        cx.background_spawn(async move { other.reconnect().is_ok() })
+            .await
+    );
+    expect!("client reconnects", |s| s.monitor.ok()
+        && s.monitor.status.detailed_overview
+        && s.monitor.status.generation > 320);
+    change(cx, entity, |s, w, cx| s.switch_source(w, cx));
+    expect!("offline source independent", |s| !s.busy
+        && !s.is_native()
+        && s.view.matches == 16);
+    change(cx, entity, |s, w, cx| s.switch_source(w, cx));
+    expect!("live source restored", |s| !s.busy
+        && s.is_native()
+        && s.monitor.follow
+        && s.view.matches == 2);
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn real_qa_session_is_read_only() {
+        for req in [
+            Request::Manage(Operation::Backup),
+            Request::Manage(Operation::Restore { slot: 1 }),
+            Request::Manage(Operation::Clear { start: 0, end: 1 }),
+            Request::Settings(Default::default()),
+            Request::CancelJob { job: 1 },
+        ] {
+            assert!(!read_only(&req))
+        }
+        assert!(read_only(&Request::Status));
+    }
+}

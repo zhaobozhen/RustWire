@@ -9,7 +9,7 @@ name = "rustwire-desktop"
 path = "src/main.rs"
 
 [features]
-ui-qa = ["gpui/test-support", "gpui_platform_windows/test-support", "image/png"]
+ui-qa = ["gpui/test-support", "gpui_platform_windows/test-support", "image/png", "dep:rustwire-service"]
 
 [dependencies]
 image = { version = "0.25.10", default-features = false }
@@ -27,6 +27,7 @@ rustwire-glasswire.workspace = true
 rustwire-core.workspace = true
 rustwire-collector.workspace = true
 rustwire-ipc.workspace = true
+rustwire-service = {path="../rustwire-service", optional=true, features=["qa-backend"]}
 raw-window-handle = "0.6.2"
 windows-sys = { workspace=true,features=[
  "Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_LibraryLoader","Win32_Graphics_Gdi",

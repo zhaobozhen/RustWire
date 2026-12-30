@@ -12,6 +12,13 @@ mod monitor;
 mod navigation;
 #[cfg(feature = "ui-qa")]
 mod qa;
+#[cfg(feature = "ui-qa")]
+mod qa_service;
+
+#[cfg(feature = "ui-qa")]
+use qa_service::call;
+#[cfg(not(feature = "ui-qa"))]
+use rustwire_ipc::call;
 mod service;
 mod settings;
 mod shell;
@@ -57,6 +64,8 @@ fn main() -> anyhow::Result<()> {
     };
     #[cfg(feature = "ui-qa")]
     qa::check_source(library.as_deref())?;
+    #[cfg(feature = "ui-qa")]
+    let _simulation = qa_service::start()?;
     app.run(move |cx| {
         gpui_component::init(cx);
         cx.bind_keys([

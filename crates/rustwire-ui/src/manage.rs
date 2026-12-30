@@ -1,5 +1,6 @@
 //! User-file operations stay in the unelevated viewer. Service maintenance is
 //! a typed operation on service-owned snapshot IDs, never a user-provided path.
+use crate::call;
 use crate::{
     format::*,
     library,
@@ -12,7 +13,6 @@ use gpui::{prelude::*, *};
 use gpui_kit_assets::IconName as I;
 use rustwire_core::{Backup, Filter, Job, Operation, Reply, Request};
 use rustwire_glasswire::{Cancel, query, summary};
-use rustwire_ipc::call;
 use std::{
     fs,
     io::Write,
@@ -24,9 +24,9 @@ use tempfile::NamedTempFile;
 #[derive(Default)]
 pub struct Management {
     pub(crate) backups: Vec<Backup>,
-    confirm: Option<Operation>,
-    task: Option<Job>,
-    waiting: bool,
+    pub(crate) confirm: Option<Operation>,
+    pub(crate) task: Option<Job>,
+    pub(crate) waiting: bool,
     writing: bool,
     stop: Cancel,
     message: String,
@@ -308,8 +308,10 @@ impl Desktop {
         }
         cx.notify()
     }
-    fn admin_request(&mut self, q: Request, cx: &mut Context<Self>) {
-        if self.management.waiting {
+    pub(crate) fn admin_request(&mut self, q: Request, cx: &mut Context<Self>) {
+        if self.management.waiting
+            || matches!(&q,Request::Manage(op) if self.management.confirm.as_ref()!=Some(op))
+        {
             return;
         }
         self.management.waiting = true;
@@ -331,7 +333,7 @@ impl Desktop {
         .detach()
     }
 
-    fn ask(&mut self, op: Operation, cx: &mut Context<Self>) {
+    pub(crate) fn ask(&mut self, op: Operation, cx: &mut Context<Self>) {
         self.management.confirm = Some(op);
         self.management.message.clear();
         self.settings_scroll.set_offset(Point::default());

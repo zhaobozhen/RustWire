@@ -4467,6 +4467,7 @@ dependencies = [
  "rustwire-core",
  "rustwire-glasswire",
  "rustwire-ipc",
+ "rustwire-service",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

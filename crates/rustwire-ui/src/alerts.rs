@@ -1,3 +1,4 @@
+use crate::call;
 use crate::{
     format::*,
     skin::*,
@@ -7,7 +8,6 @@ use gpui::{prelude::*, *};
 use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 use rustwire_core::{Alert, Feed, Filter, Kind, Policy, Reply, Request, Status};
-use rustwire_ipc::call;
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Default)]
@@ -298,7 +298,7 @@ impl Desktop {
         .detach();
     }
 
-    fn save_policy(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_policy(&mut self, cx: &mut Context<Self>) {
         let rules = self.alerts.draft.clone();
         if let Err(e) = rules.validate() {
             self.alerts.error = e.to_string();
@@ -337,7 +337,7 @@ impl Desktop {
         .detach();
     }
 
-    fn event_go(&mut self, event: &Alert, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn event_go(&mut self, event: &Alert, w: &mut Window, cx: &mut Context<Self>) {
         if !self.monitor.available {
             return;
         }

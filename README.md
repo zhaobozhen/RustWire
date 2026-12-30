@@ -135,6 +135,20 @@ Import-Csv (Join-Path $run.FullName 'view.csv') | Group-Object page,online,query
 
 以上 QA 环境变量只在启用 `ui-qa` 的构建生效。结束后关闭测试用 PowerShell。常规开发构建传 `--library` 只改变离线目录，服务可用时仍会连接本机，不可用于合成截图。
 
+**隔离服务联调**：不需要安装或更新后台。使用上面 sample 生成的新合成目录，在独立进程内预载 320 秒合成流量，接入实际入队、数据库、命名管道与 GPUI 交互逻辑。替代的是 ETW 输入和 SCM 宿主，不代表已在真实后台验证这些功能。临时管道与正式管道不同，断开时不回退到正式管道。启用 QA 目录时禁止提权和对真实服务发送写操作。
+
+```powershell
+$run = New-Item -ItemType Directory -Path (Join-Path .local ("fixture-" + [guid]::NewGuid()))
+$env:RUSTWIRE_QA_DIR = $run.FullName
+$env:RUSTWIRE_QA_VIEW = 'service-fixture'
+$env:RUSTWIRE_QA_SIZE = '1200x780'
+cargo run --release --locked --target-dir target/qa -p rustwire-ui --features ui-qa -- --library .local/demo/Library
+if ($LASTEXITCODE) { throw '测试程序退出异常' }
+$checks = Get-Content (Join-Path $run.FullName 'tests.log') -ErrorAction Stop
+if (($checks -match '^FAIL') -or ($checks -notcontains 'PASS close isolated handles and remove temporary history')) { throw '隔离联调未完成' }
+$checks
+```
+
 独立计时：`cargo run --release --locked -p rustwire-glasswire --example measure -- <历史库.sqlite>`。大样本压测和验收口径见 [开发路线](docs/ROADMAP.md)。
 
 ### 发行构建

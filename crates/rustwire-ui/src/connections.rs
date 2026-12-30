@@ -38,7 +38,7 @@ fn matches_mode(c: &Connection, kind: usize) -> bool {
     }
 }
 
-fn wire_rates(table: &mut Snapshot) -> bool {
+pub(crate) fn wire_rates(table: &mut Snapshot) -> bool {
     let start = Instant::now();
     let mut rates = Vec::new();
     let mut revision = 0;
@@ -49,7 +49,7 @@ fn wire_rates(table: &mut Snapshot) -> bool {
             next,
             revision: rev,
             rows,
-        }) = rustwire_ipc::call(Request::Rates { after, revision })
+        }) = crate::call(Request::Rates { after, revision })
         else {
             return false;
         };

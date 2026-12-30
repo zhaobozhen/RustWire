@@ -1,10 +1,10 @@
 //! Compatibility projection for the already running 0.2.0 service.
 //! Its TCP inbound IP and port describe this machine, not the peer. Never
 //! infer the missing peer or subtract one peak rate from a different peak.
+use crate::call;
 use anyhow::{Result, bail, ensure};
 use rustwire_core::{Detail, Entry, Filter, PAGE, Port, Reply, Request, View};
 use rustwire_glasswire::Cancel;
-use rustwire_ipc::call;
 use std::{collections::HashMap, sync::atomic::Ordering};
 
 fn history(f: &Filter) -> Result<View> {

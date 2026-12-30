@@ -1,3 +1,4 @@
+use crate::call;
 use crate::{
     format::*,
     library::Batch,
@@ -10,7 +11,6 @@ use gpui_kit_assets::IconName as I;
 use rustwire_collector::AdapterMonitor;
 use rustwire_core::{CaptureState, Detail, Entry, Filter, Reply, Request, Sample, Status, View};
 use rustwire_glasswire::{Cancel, query};
-use rustwire_ipc::call;
 use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 /// The origin is a type rather than a service-accessible file path.
@@ -144,7 +144,14 @@ fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     (
         Status {
             at: rustwire_core::now(),
-            interfaces: local.sample().unwrap_or_default(),
+            interfaces: if cfg!(feature = "ui-qa")
+                && std::env::var_os("RUSTWIRE_QA_DIR").is_some()
+                && std::env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-fixture")
+            {
+                Vec::new()
+            } else {
+                local.sample().unwrap_or_default()
+            },
             ..Default::default()
         },
         msg.into(),
@@ -161,7 +168,10 @@ impl Desktop {
     }
     pub fn watch(&mut self, w: &Window, cx: &mut Context<Self>) {
         let qa = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
-        if qa && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|v| v.starts_with("live")) {
+        if qa
+            && !std::env::var("RUSTWIRE_QA_VIEW")
+                .is_ok_and(|v| v.starts_with("live") || v == "service-fixture")
+        {
             return;
         }
         if !qa {
