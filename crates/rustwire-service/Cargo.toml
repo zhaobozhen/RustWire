@@ -1,0 +1,18 @@
+[package]
+name = "rustwire-service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustwire-core.workspace=true
+rustwire-collector.workspace=true
+rustwire-storage.workspace=true
+rustwire-ipc.workspace=true
+anyhow.workspace=true
+tempfile.workspace=true
+windows-sys={ workspace=true,features=[
+  "Win32_Security","Win32_Security_Authorization","Win32_System_Services",
+  "Win32_UI_Shell","Win32_Storage_FileSystem","Win32_System_Com","Win32_System_Threading",
+  "Win32_System_ProcessStatus"
+]}

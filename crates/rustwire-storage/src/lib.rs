@@ -1,0 +1,332 @@
+//! Native history. The capture service is the sole writer; UI clients only
+//! receive bounded typed query results. Imported files are never attached.
+mod read;
+mod rollup;
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Datelike};
+pub use read::Reader;
+use rusqlite::{Connection, OptionalExtension, params};
+use rustwire_core::{CaptureState, Tick, ip_blob};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const INDEX:&str="
+CREATE TABLE IF NOT EXISTS apps(
+  id INTEGER PRIMARY KEY, identity TEXT NOT NULL UNIQUE,name TEXT NOT NULL,path TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS months(
+  ym INTEGER PRIMARY KEY, start INTEGER NOT NULL,end INTEGER NOT NULL, rolled INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE IF NOT EXISTS gaps(
+  id INTEGER PRIMARY KEY,start INTEGER NOT NULL,end INTEGER NOT NULL,reason TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS gap_end ON gaps(end);
+CREATE TABLE IF NOT EXISTS days(day INTEGER PRIMARY KEY,rx INTEGER NOT NULL,tx INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS interfaces(luid TEXT PRIMARY KEY,name TEXT,physical INTEGER,last_seen INTEGER) STRICT;
+CREATE TABLE IF NOT EXISTS service(id INTEGER PRIMARY KEY CHECK(id=1), last INTEGER NOT NULL,rows INTEGER NOT NULL) STRICT;
+INSERT OR IGNORE INTO service VALUES(1,0,0);
+PRAGMA user_version=1;
+";
+const PART:&str="
+CREATE TABLE IF NOT EXISTS shard.flow(
+ t INTEGER NOT NULL,step INTEGER NOT NULL,app INTEGER NOT NULL,host BLOB NOT NULL,
+ port INTEGER NOT NULL,proto INTEGER NOT NULL,rx INTEGER NOT NULL CHECK(rx>=0),tx INTEGER NOT NULL CHECK(tx>=0),
+ PRIMARY KEY(t,step,app,host,port,proto)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS shard.ix_app ON flow(app,t);
+CREATE INDEX IF NOT EXISTS shard.ix_host ON flow(host,t);
+CREATE TABLE IF NOT EXISTS shard.coverage(
+ t INTEGER PRIMARY KEY,step INTEGER NOT NULL,seconds INTEGER NOT NULL CHECK(seconds<=step)
+) STRICT;
+CREATE TABLE IF NOT EXISTS shard.adapters(
+ t INTEGER NOT NULL,step INTEGER NOT NULL,luid TEXT NOT NULL,rx INTEGER NOT NULL,tx INTEGER NOT NULL,
+ PRIMARY KEY(t,step,luid)
+) STRICT, WITHOUT ROWID;
+PRAGMA shard.user_version=1;
+";
+
+pub struct Store {
+    root: PathBuf,
+    index: Connection,
+    attached: Vec<i32>,
+    previous: i64,
+    rows: u64,
+    cache: std::collections::HashMap<String, i64>,
+}
+fn month(t: i64) -> Result<i32> {
+    let d = DateTime::from_timestamp(t, 0).context("时间超出支持范围")?;
+    ensure!((1970..=9999).contains(&d.year()), "月份无效");
+    Ok(d.year() * 100 + d.month() as i32)
+}
+fn regular(root: &Path, name: &str) -> Result<PathBuf> {
+    let path = root.join(name);
+    ensure!(
+        !path.is_symlink() && (!path.try_exists()? || path.is_file()),
+        "不支持的服务库路径"
+    );
+    Ok(path)
+}
+fn shard_path(root: &Path, ym: i32) -> Result<PathBuf> {
+    ensure!(
+        (197001..=999912).contains(&ym) && (1..=12).contains(&(ym % 100)),
+        "无效的分片"
+    );
+    regular(root, &format!("traffic-{ym:06}.sqlite"))
+}
+
+fn gap(db: &Connection, a: i64, z: i64, reason: &str) -> Result<()> {
+    if z <= a {
+        return Ok(());
+    }
+    if db.execute(
+        "UPDATE gaps SET end=?2 WHERE id=(SELECT MAX(id) FROM gaps) AND end=?1 AND reason=?3",
+        params![a, z, reason],
+    )? == 0
+    {
+        db.execute(
+            "INSERT INTO gaps(start,end,reason) VALUES(?,?,?)",
+            params![a, z, reason],
+        )?;
+    }
+    Ok(())
+}
+impl Store {
+    pub fn open(root: &Path) -> Result<Self> {
+        ensure!(!root.is_symlink(), "历史目录不可重定向");
+        fs::create_dir_all(root)?;
+        let index = Connection::open(regular(root, "index.sqlite")?)?;
+        index.busy_timeout(Duration::from_secs(2))?;
+        index.execute_batch(
+            "PRAGMA trusted_schema=OFF;PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL;",
+        )?;
+        let version: i64 = index.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(matches!(version, 0 | 1), "服务库版本不兼容");
+        index.execute_batch(INDEX)?;
+        let (previous, rows) =
+            index.query_row("SELECT last,rows FROM service WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        Ok(Self {
+            root: root.to_owned(),
+            index,
+            previous,
+            rows,
+            attached: Vec::new(),
+            cache: Default::default(),
+        })
+    }
+    pub fn count(&self) -> u64 {
+        self.rows
+    }
+    pub fn bounds(&self) -> Result<Option<(i64, i64)>> {
+        range(&self.index)
+    }
+    fn detach(&mut self) -> Result<()> {
+        while let Some(i) = self.attached.len().checked_sub(1) {
+            let name = alias(i);
+            self.index
+                .execute_batch(&format!("DETACH DATABASE {name}"))?;
+            self.attached.pop();
+        }
+        Ok(())
+    }
+    fn attach(&mut self, parts: &[i32]) -> Result<()> {
+        if self.attached == parts {
+            return Ok(());
+        }
+        ensure!(parts.len() <= 3, "不接受跨多个月份的同一批采样");
+        self.detach()?;
+        for (i, ym) in parts.iter().copied().enumerate() {
+            let path = shard_path(&self.root, ym)?;
+            let name = alias(i);
+            let registered = self
+                .index
+                .query_row("SELECT 1 FROM months WHERE ym=?", [ym], |r| {
+                    r.get::<_, u8>(0)
+                })
+                .optional()?
+                .is_some();
+            ensure!(!registered || path.is_file(), "已登记的月份文件丢失");
+            self.index.execute(
+                &format!("ATTACH DATABASE ? AS {name}"),
+                [path.to_str().context("无效数据路径")?],
+            )?;
+            self.attached.push(ym);
+            let version: i64 =
+                self.index
+                    .query_row(&format!("PRAGMA {name}.user_version"), [], |r| r.get(0))?;
+            ensure!(
+                version == 1 || (!registered && version == 0),
+                "月份库模式不兼容"
+            );
+            self.index.execute_batch(&format!(
+                "PRAGMA {name}.journal_mode=DELETE;PRAGMA {name}.synchronous=FULL;"
+            ))?;
+            if version == 0 {
+                self.index
+                    .execute_batch(&PART.replace("shard.", &format!("{name}.")))?;
+            }
+        }
+        Ok(())
+    }
+    pub fn record(&mut self, tick: &Tick) -> Result<()> {
+        let result = self.record_inner(tick);
+        if result.is_err() {
+            // IDs assigned inside a rolled-back transaction must never escape.
+            self.cache.clear();
+            let _ = self.detach();
+        }
+        result
+    }
+    fn record_inner(&mut self, tick: &Tick) -> Result<()> {
+        let now = tick.at;
+        let current = month(now)?;
+        let ok = tick.state == CaptureState::Active;
+        ensure!(ok || tick.flows.is_empty(), "未采集时不能提交应用流量");
+        let mut parts = BTreeMap::<i32, Vec<_>>::new();
+        if ok {
+            parts.entry(current).or_default();
+        }
+        for flow in &tick.flows {
+            ensure!(
+                (now - 60..=now + 1).contains(&flow.at),
+                "拒绝超出回填窗口的事件"
+            );
+            ensure!(
+                !flow.endpoints.loopback() && matches!(flow.endpoints.protocol, 6 | 17),
+                "无效应用流量"
+            );
+            parts.entry(month(flow.at)?).or_default().push(flow);
+        }
+        self.attach(&parts.keys().copied().collect::<Vec<_>>())?;
+        let tx = self.index.transaction()?;
+        if self.previous > 0 && self.previous + 1 < now {
+            gap(
+                &tx,
+                self.previous + 1,
+                now,
+                if tick.dropped > 0 {
+                    "队列溢出"
+                } else {
+                    "暂停或服务中断"
+                },
+            )?;
+        }
+        let issue = if !ok {
+            Some(tick.state.description())
+        } else if tick.lost > 0 {
+            Some("ETW 丢事件".into())
+        } else if tick.dropped > 0 {
+            Some("队列溢出".into())
+        } else if tick.stalled || now < self.previous {
+            Some("睡眠或时间变化".into())
+        } else {
+            None
+        };
+        if let Some(reason) = &issue {
+            gap(&tx, now, now + 1, reason)?;
+        }
+        if self.cache.len() > 8192 {
+            self.cache.clear()
+        }
+        let mut added = 0u64;
+        for (i, (ym, flows)) in parts.into_iter().enumerate() {
+            let name = alias(i);
+            let mut coverage = tx.prepare_cached(&format!(
+                "INSERT OR IGNORE INTO {name}.coverage VALUES(?,1,1)"
+            ))?;
+            let mut append = tx
+                .prepare_cached(&format!(
+                "INSERT INTO {name}.flow(t,step,app,host,port,proto,rx,tx) VALUES(?,1,?,?,?,?,?,?)
+                ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx"))?;
+            let mut day=tx.prepare_cached("INSERT INTO days VALUES(?,?,?) ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx")?;
+            let mut lo = i64::MAX;
+            let mut hi = 0;
+            if ym == current {
+                if issue.is_none() {
+                    coverage.execute([now])?;
+                }
+                lo = now;
+                hi = now + 1;
+                let mut adapters = tx.prepare_cached(&format!(
+                    "INSERT INTO {name}.adapters VALUES(?,1,?,?,?)
+                    ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx"
+                ))?;
+                for a in tick
+                    .interfaces
+                    .iter()
+                    .filter(|a| a.valid && a.bytes.total() > 0)
+                {
+                    let key = a.luid.to_string();
+                    tx.execute("INSERT INTO interfaces VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET
+                          name=excluded.name,physical=excluded.physical,last_seen=excluded.last_seen",
+                          params![key,a.name,a.physical,now])?;
+                    adapters.execute(params![now, key, a.bytes.rx, a.bytes.tx])?;
+                }
+            }
+            for flow in flows {
+                let proc = &flow.app;
+                let identity = proc.identity();
+                let id = if let Some(id) = self.cache.get(&identity) {
+                    *id
+                } else {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO apps(identity,name,path) VALUES(?,?,?)",
+                        params![identity, proc.name(), proc.path],
+                    )?;
+                    let id =
+                        tx.query_row("SELECT id FROM apps WHERE identity=?", [&identity], |r| {
+                            r.get(0)
+                        })?;
+                    self.cache.insert(identity, id);
+                    id
+                };
+                let remote = flow.endpoints.remote;
+                let b = flow.bytes;
+                let at = flow.at;
+                coverage.execute([at])?;
+                append.execute(params![
+                    at,
+                    id,
+                    ip_blob(remote.ip()),
+                    remote.port(),
+                    flow.endpoints.protocol,
+                    b.rx,
+                    b.tx
+                ])?;
+                day.execute(params![at / 86400 * 86400, b.rx, b.tx])?;
+                added += 1;
+                lo = lo.min(at);
+                hi = hi.max(at + 1)
+            }
+            tx.execute("INSERT INTO months(ym,start,end) VALUES(?,?,?) ON CONFLICT DO UPDATE SET start=MIN(start,excluded.start),end=MAX(end,excluded.end)",params![ym,lo,hi])?;
+        }
+        let count = self.rows.checked_add(added).context("采样数溢出")?;
+        tx.execute(
+            "UPDATE service SET last=?, rows=? WHERE id=1",
+            params![now, count],
+        )?;
+        tx.commit()?;
+        self.previous = now;
+        self.rows = count;
+        Ok(())
+    }
+}
+fn alias(i: usize) -> String {
+    if i == 0 {
+        "shard".into()
+    } else {
+        format!("shard{i}")
+    }
+}
+fn range(db: &Connection) -> Result<Option<(i64, i64)>> {
+    let (a, b): (Option<i64>, Option<i64>) =
+        db.query_row("SELECT min(start),max(end) FROM months", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    Ok(a.zip(b))
+}

@@ -9,8 +9,9 @@ name = "rustwire"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1"
+anyhow.workspace = true
+rustwire-core.workspace = true
 csv = "1"
-rusqlite = { version = "0.37", features = ["bundled","hooks"] }
+rusqlite.workspace = true
 sha2 = "0.10"
 tempfile = "3"

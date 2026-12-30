@@ -3,59 +3,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params_from_iter, types::Value};
 use std::path::Path;
 
-#[derive(Clone, Debug, Default)]
-pub struct Filter {
-    pub start: i64,
-    pub end: i64,
-    pub width: usize,
-    pub app: Option<i64>,
-    pub host: Option<Vec<u8>>,
-    pub protocol: Option<i64>,
-    pub port: Option<u16>,
-    pub ascending: bool,
-    pub hosts: bool,
-    pub page: usize,
-    pub sort: usize,
-    pub search: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Entry {
-    pub name: String,
-    pub detail: String,
-    pub app: Option<i64>,
-    pub host: Option<Vec<u8>>,
-    pub rx: i64,
-    pub tx: i64,
-}
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Sample {
-    pub time: i64,
-    pub end: i64,
-    // The line preserves the peak of each direction. Amounts permit exact
-    // averages over observed time, excluding gaps hidden inside one pixel.
-    pub rx: f64,
-    pub tx: f64,
-    pub bytes_in: i64,
-    pub bytes_out: i64,
-    pub observed: i64,
-    pub intervals: u32,
-}
-#[derive(Default)]
-pub struct View {
-    pub bounds: (i64, i64),
-    pub range: (i64, i64),
-    pub covered: i64,
-    pub max_step: i64,
-    pub matches: usize,
-    pub rows: Vec<Entry>,
-    pub icons: Vec<(i64, u32, Vec<u8>)>,
-    pub points: Vec<Sample>,
-    pub more: bool,
-    pub rx: i64,
-    pub tx: i64,
-}
-pub const PAGE: usize = 150;
+pub use rustwire_core::{Detail, Entry, Filter, PAGE, Port, Sample, View};
 
 fn conditions(f: &Filter, start: i64, end: i64) -> (String, Vec<Value>) {
     let mut args = vec![Value::Integer(start), Value::Integer(end)];
@@ -72,21 +20,6 @@ fn conditions(f: &Filter, start: i64, end: i64) -> (String, Vec<Value>) {
         }
     }
     (cond, args)
-}
-
-#[derive(Debug, Default)]
-pub struct Detail {
-    pub first: i64,
-    pub end: i64,
-    pub peers: usize,
-    pub endpoints: Vec<Port>,
-}
-#[derive(Debug)]
-pub struct Port {
-    pub number: Option<i64>,
-    pub protocol: Option<i64>,
-    pub rx: i64,
-    pub tx: i64,
 }
 
 /// Look only at the selected row, in the same interval and scope as the table.

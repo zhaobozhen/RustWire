@@ -1,11 +1,25 @@
 [workspace]
-members = ["crates/rustwire-glasswire", "crates/rustwire-ui"]
+members = ["crates/rustwire-*"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
-version = "0.1.0"
+version = "0.2.0"
 publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = "0.4"
+rusqlite = { version = "0.37", features = ["bundled", "hooks", "backup"] }
+tempfile = "3"
+windows-sys = {version = "0.61.2", features = ["Win32_Foundation"]}
+rustwire-core = { path = "crates/rustwire-core" }
+rustwire-glasswire = { path = "crates/rustwire-glasswire" }
+rustwire-collector = { path = "crates/rustwire-collector" }
+rustwire-storage = { path = "crates/rustwire-storage" }
+rustwire-ipc = { path = "crates/rustwire-ipc" }
 
 [profile.dev]
 debug = 0

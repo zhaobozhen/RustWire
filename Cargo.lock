@@ -4372,19 +4372,72 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "rustwire-collector"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "rustwire-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustwire-core"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "serde",
+]
+
+[[package]]
 name = "rustwire-glasswire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "csv",
  "rusqlite",
+ "rustwire-core",
  "sha2 0.10.9",
  "tempfile",
 ]
 
 [[package]]
+name = "rustwire-ipc"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "rustwire-core",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustwire-service"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "rustwire-collector",
+ "rustwire-core",
+ "rustwire-ipc",
+ "rustwire-storage",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustwire-storage"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "rustwire-core",
+ "tempfile",
+]
+
+[[package]]
 name = "rustwire-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",

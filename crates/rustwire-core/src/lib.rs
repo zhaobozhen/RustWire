@@ -1,0 +1,330 @@
+//! Shared, serializable domain types. No Win32, SQL or UI dependencies.
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Filter {
+    pub start: i64,
+    pub end: i64,
+    pub width: usize,
+    pub app: Option<i64>,
+    pub host: Option<Vec<u8>>,
+    pub protocol: Option<i64>,
+    pub port: Option<u16>,
+    pub ascending: bool,
+    pub hosts: bool,
+    pub page: usize,
+    pub sort: usize,
+    pub search: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Entry {
+    pub name: String,
+    pub detail: String,
+    pub app: Option<i64>,
+    pub host: Option<Vec<u8>>,
+    pub rx: i64,
+    pub tx: i64,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default)]
+pub struct Sample {
+    pub time: i64,
+    pub end: i64,
+    // The line preserves the peak of each direction. Amounts permit exact
+    // averages over observed time, excluding gaps hidden inside one pixel.
+    pub rx: f64,
+    pub tx: f64,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub observed: i64,
+    pub intervals: u32,
+}
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct View {
+    pub bounds: (i64, i64),
+    pub range: (i64, i64),
+    pub covered: i64,
+    pub max_step: i64,
+    pub matches: usize,
+    pub gaps: Vec<Gap>,
+    pub rows: Vec<Entry>,
+    #[serde(skip)]
+    pub icons: Vec<(i64, u32, Vec<u8>)>,
+    pub points: Vec<Sample>,
+    pub more: bool,
+    pub rx: i64,
+    pub tx: i64,
+}
+pub const PAGE: usize = 150;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Gap {
+    pub start: i64,
+    pub end: i64,
+    pub reason: String,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Status {
+    pub at: i64,
+    pub generation: u64,
+    pub state: CaptureState,
+    pub process_events: bool,
+    pub interfaces: Vec<Interface>,
+    pub totals: Bytes,
+    pub loopback: Bytes,
+    pub lost: u64,
+    pub dropped: u64,
+    pub store_error: bool,
+    pub bounds: Option<(i64, i64)>,
+    pub service_started: i64,
+    pub stored_rows: u64,
+    pub version: String,
+}
+/// Requests never carry file paths, free-form expressions, or column names.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub enum Request {
+    Status,
+    Subscribe {
+        after: u64,
+    },
+    History(Filter),
+    Detail {
+        filter: Filter,
+        app: Option<i64>,
+        host: Option<Vec<u8>>,
+    },
+    Coverage,
+}
+#[derive(Serialize, Deserialize, Debug)]
+pub enum Reply {
+    Status(Status),
+    History(View),
+    Detail(Detail),
+    Coverage(Vec<(i64, i64)>),
+    Error(String),
+}
+impl Filter {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.start >= 0
+                && self.end >= 0
+                && self.end <= 253402300800
+                && (self.end == 0 || self.start < self.end),
+            "时间范围无效"
+        );
+        ensure!(
+            self.width > 0
+                && self.width <= 8192
+                && self.page <= 200000
+                && self.sort <= 3
+                && self.search.len() <= 1024,
+            "请求过大"
+        );
+        ensure!(
+            self.host.as_deref().is_none_or(|v| blob_ip(v).is_some()),
+            "主机格式无效"
+        );
+        ensure!(
+            self.protocol.is_none_or(|p| matches!(p, 6 | 17)),
+            "仅支持 TCP、UDP"
+        );
+        Ok(())
+    }
+}
+impl Request {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::History(f) => f.validate()?,
+            Self::Detail { filter, app, host } => {
+                filter.validate()?;
+                ensure!(
+                    app.is_some() != host.is_some()
+                        && host.as_deref().is_none_or(|v| blob_ip(v).is_some()),
+                    "明细必须指定单个对象"
+                )
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct Detail {
+    pub first: i64,
+    pub end: i64,
+    pub peers: usize,
+    pub endpoints: Vec<Port>,
+}
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Port {
+    pub number: Option<i64>,
+    pub protocol: Option<i64>,
+    pub rx: i64,
+    pub tx: i64,
+}
+
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[derive(Clone, Copy, Default, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Bytes {
+    pub rx: u64,
+    pub tx: u64,
+}
+impl Bytes {
+    pub fn add(&mut self, b: Self) -> Result<()> {
+        let rx = self
+            .rx
+            .checked_add(b.rx)
+            .ok_or_else(|| anyhow::anyhow!("下载字节数溢出"))?;
+        let tx = self
+            .tx
+            .checked_add(b.tx)
+            .ok_or_else(|| anyhow::anyhow!("上传字节数溢出"))?;
+        ensure!(
+            rx <= i64::MAX as u64 && tx <= i64::MAX as u64,
+            "字节数超出 SQLite 整数范围"
+        );
+        *self = Self { rx, tx };
+        Ok(())
+    }
+    pub fn total(self) -> u64 {
+        self.rx.saturating_add(self.tx)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Process {
+    pub pid: u32,
+    /// Windows FILETIME; zero means that attribution is unavailable.
+    pub created: u64,
+    pub path: String,
+}
+impl Process {
+    pub fn name(&self) -> &str {
+        match self.path.rsplit(['\\', '/']).next() {
+            Some(name) if !name.is_empty() => name,
+            _ if self.pid == 4 => "System",
+            _ => "未知应用",
+        }
+    }
+    pub fn identity(&self) -> String {
+        if self.path.is_empty() {
+            return self.name().to_owned();
+        }
+        self.path.replace('/', "\\").to_lowercase()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct Endpoints {
+    pub local: SocketAddr,
+    pub remote: SocketAddr,
+    pub protocol: u8,
+}
+impl Endpoints {
+    pub fn loopback(&self) -> bool {
+        self.remote.ip().to_canonical().is_loopback()
+            || self.local.ip().to_canonical().is_loopback()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Flow {
+    pub at: i64,
+    pub app: Process,
+    pub endpoints: Endpoints,
+    pub bytes: Bytes,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Interface {
+    pub luid: u64,
+    pub name: String,
+    pub physical: bool,
+    pub bytes: Bytes,
+    pub valid: bool,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+pub enum CaptureState {
+    Active,
+    MissingPrivilege,
+    SessionLimit,
+    Failure(u32),
+    #[default]
+    Disconnected,
+}
+impl CaptureState {
+    pub fn description(&self) -> String {
+        match self {
+            Self::Active => "采集中".into(),
+            Self::MissingPrivilege => "需要服务权限".into(),
+            Self::SessionLimit => "ETW 会话已满".into(),
+            Self::Disconnected => "服务未连接".into(),
+            Self::Failure(code) => format!("ETW 不可用（{code}）"),
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Tick {
+    pub at: i64,
+    pub state: CaptureState,
+    pub flows: Vec<Flow>,
+    pub interfaces: Vec<Interface>,
+    pub lost: u64,
+    pub dropped: u64,
+    pub stalled: bool,
+    pub process_events: bool,
+    pub loopback: Bytes,
+}
+impl Tick {
+    pub fn total(&self) -> Result<Bytes> {
+        let mut sum = Bytes::default();
+        for f in &self.flows {
+            sum.add(f.bytes)?
+        }
+        Ok(sum)
+    }
+}
+pub fn ip_blob(ip: IpAddr) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(v) => v.octets().to_vec(),
+        IpAddr::V6(v) => v.octets().to_vec(),
+    }
+}
+pub fn blob_ip(raw: &[u8]) -> Option<IpAddr> {
+    match raw.len() {
+        4 => Some(IpAddr::from(<[u8; 4]>::try_from(raw).ok()?)),
+        16 => Some(IpAddr::from(<[u8; 16]>::try_from(raw).ok()?)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn checked_both_directions() {
+        let mut a = Bytes {
+            rx: 2,
+            tx: i64::MAX as u64,
+        };
+        assert!(a.add(Bytes { rx: 33, tx: 1 }).is_err());
+        assert_eq!(a.rx, 2);
+    }
+    #[test]
+    fn address_families() {
+        for s in ["203.0.113.1", "::1", "2001:db8::2"] {
+            let ip = s.parse().unwrap();
+            assert_eq!(blob_ip(&ip_blob(ip)), Some(ip))
+        }
+    }
+}

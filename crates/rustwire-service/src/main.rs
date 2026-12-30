@@ -1,0 +1,90 @@
+mod engine;
+mod manager;
+mod scm;
+use anyhow::{Result, bail};
+use rustwire_core::{Reply, Request};
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Duration;
+
+fn diagnosis() -> Result<()> {
+    if let Reply::Status(s) = rustwire_ipc::call(Request::Status)? {
+        println!(
+            "service={} capture={:?} uptime={}s process_events={} sequence={} adapters={} rows={} lost={} dropped={} store_error={}",
+            s.version,
+            s.state,
+            rustwire_core::now() - s.service_started,
+            s.process_events,
+            s.generation,
+            s.interfaces.len(),
+            s.stored_rows,
+            s.lost,
+            s.dropped,
+            s.store_error
+        );
+    } else {
+        bail!("服务返回错误消息")
+    }
+    Ok(())
+}
+fn check() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let shared = Arc::new(engine::Shared::new(tmp.path().to_path_buf()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let worker = shared.clone();
+    let (sender, rx) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || {
+        engine::run(worker, &stop2, || {
+            let _ = sender.send(());
+        })
+    });
+    rx.recv_timeout(Duration::from_secs(15))?;
+    let replies = rustwire_ipc::roundtrip(
+        Arc::new(move |r| shared.reply(r)),
+        vec![
+            Request::Status,
+            Request::Subscribe { after: 0 },
+            Request::Subscribe { after: 1 },
+        ],
+    );
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    t.join()
+        .map_err(|_| anyhow::anyhow!("后台测试异常退出"))??;
+    for reply in replies? {
+        if let Reply::Status(s) = reply {
+            println!(
+                "capture={:?} seq={} adapters={} stored={} loss={} error={}",
+                s.state,
+                s.generation,
+                s.interfaces.len(),
+                s.stored_rows,
+                s.lost,
+                s.store_error
+            )
+        }
+    }
+    tmp.close()?;
+    Ok(())
+}
+fn main() -> Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() > 1 {
+        bail!("不支持额外参数")
+    }
+    match args.first().map(String::as_str) {
+        Some("--service") => scm::start(),
+        Some("--status") => diagnosis(),
+        Some("--check") => check(),
+        Some("--install") => manager::manage(manager::Operation::Install),
+        Some("--uninstall") => manager::manage(manager::Operation::Uninstall),
+        Some("--rollback") => manager::manage(manager::Operation::Rollback),
+        Some("--help") | None => {
+            println!(
+                "RustWire 后台服务 {}\n--status 查询状态   --check 临时自检\n管理员：--install 安装或升级   --rollback 回退   --uninstall 卸载并保留历史",
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        }
+        _ => bail!("未知命令"),
+    }
+}
