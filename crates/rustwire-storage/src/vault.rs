@@ -2,6 +2,8 @@
 //! A cleanup or restore works on a verified copy. Commit is one atomic change
 //! to the registry; the old database set is an independently restorable backup.
 use crate::{Store, range, read, regular, shard_path};
+mod activation;
+pub use activation::Activation;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use rustwire_core::{Backup, Operation, now};
@@ -82,7 +84,14 @@ pub fn backups(base: &Path) -> Result<Vec<Backup>> {
                 bytes: r.get(2)?,
                 start: r.get(3)?,
                 end: r.get(4)?,
-                reason: r.get(5)?,
+                reason: {
+                    let reason: String = r.get(5)?;
+                    if activation::protected(&reason) {
+                        "服务回退点".to_owned()
+                    } else {
+                        reason
+                    }
+                },
             })
         })?
         .collect::<rusqlite::Result<_>>()?)
@@ -355,6 +364,12 @@ impl Store {
                 let root = dir(&self.base, slot)?;
                 if matches!(op, Operation::Forget { .. }) {
                     ensure!(slot != 0, "保留最初的回退版本");
+                    let reason: String = catalog.query_row(
+                        "SELECT reason FROM copies WHERE slot=?",
+                        [slot],
+                        |r| r.get(0),
+                    )?;
+                    ensure!(!activation::protected(&reason), "需保留上版服务的配对快照");
                     progress(10);
                     let set = files(&root)?;
                     ensure!(

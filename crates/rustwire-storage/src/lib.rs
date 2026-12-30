@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-pub use vault::{backups, checkpoint_upgrade};
+pub use vault::{Activation, backups, checkpoint_upgrade};
 
 const INDEX:&str="
 CREATE TABLE IF NOT EXISTS apps(

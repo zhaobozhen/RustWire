@@ -99,6 +99,9 @@ pub struct Status {
     pub bounds: Option<(i64, i64)>,
     pub service_started: i64,
     pub stored_rows: u64,
+    /// UTC timestamp of a tick committed by this running writer.
+    #[serde(default)]
+    pub committed_at: Option<i64>,
     #[serde(default)]
     pub pending: Option<usize>,
     #[serde(default)]

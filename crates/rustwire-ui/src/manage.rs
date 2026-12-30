@@ -503,6 +503,8 @@ impl Desktop {
                             .child(label(
                                 if b.reason == "备份" {
                                     "手动备份".into()
+                                } else if b.reason == "服务回退点" {
+                                    b.reason.clone()
                                 } else {
                                     format!("{}前", b.reason)
                                 },
@@ -522,14 +524,17 @@ impl Desktop {
                                         s.ask(Operation::Restore { slot }, cx)
                                     }),
                                 ))
-                                .when(slot > 0, |r| {
-                                    r.child(
-                                        p.glyph(("remove-set", i), I::Trash, "移除备份", false)
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                s.ask(Operation::Forget { slot }, cx)
-                                            })),
-                                    )
-                                })
+                                .when(
+                                    slot > 0 && b.reason != "服务回退点",
+                                    |r| {
+                                        r.child(
+                                            p.glyph(("remove-set", i), I::Trash, "移除备份", false)
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    s.ask(Operation::Forget { slot }, cx)
+                                                })),
+                                        )
+                                    },
+                                )
                             }),
                     );
                 }

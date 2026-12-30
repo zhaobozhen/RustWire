@@ -243,6 +243,8 @@ impl Writer {
         let saved = self.store.batch(&ticks).is_ok();
         if saved {
             self.failed_from = None;
+            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+            status.committed_at = Some(at);
         } else {
             self.failed_from.get_or_insert(start);
             let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());

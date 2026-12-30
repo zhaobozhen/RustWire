@@ -214,7 +214,7 @@ impl Sc {
         }
         self.wait(SERVICE_RUNNING)
     }
-    fn check_path(&self, expected: &str) -> Result<()> {
+    fn checked_start_type(&self, expected: &str) -> Result<u32> {
         let mut needed = 0;
         let mut buf = vec![0usize; 8192];
         // SAFETY: The buffer is aligned for QUERY_SERVICE_CONFIGW; SCM keeps
@@ -232,11 +232,38 @@ impl Sc {
                     && (*ptr).dwServiceType == SERVICE_WIN32_OWN_PROCESS,
                 "已有同名服务，但不属于此安装位置"
             );
+            Ok((*ptr).dwStartType)
         }
+    }
+    fn set_start_type(&self, start: u32) -> Result<()> {
+        // SAFETY: only the start type changes. The verified service
+        // executable, identity and dependencies are not replaced here.
+        win(unsafe {
+            ChangeServiceConfigW(
+                self.0,
+                SERVICE_NO_CHANGE,
+                start,
+                SERVICE_NO_CHANGE,
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                null(),
+                null(),
+                null(),
+            )
+        })?;
         Ok(())
     }
 }
 fn stage(dir: &Path, file: &Path) -> Result<tempfile::NamedTempFile> {
+    let meta = fs::symlink_metadata(file)?;
+    ensure!(
+        meta.is_file()
+            && meta.len() > 0
+            && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "无效的服务程序文件"
+    );
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     io::copy(&mut fs::File::open(file)?, &mut tmp)?;
     tmp.flush()?;
@@ -255,20 +282,91 @@ fn replace(path: &Path, staged: tempfile::NamedTempFile) -> Result<()> {
     staged.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
-fn wait_for_rpc() -> Result<()> {
+fn healthy(s: &rustwire_core::Status, require_current: bool) -> bool {
+    let matches = s.version == env!("CARGO_PKG_VERSION");
+    let wrote = if matches {
+        s.committed_at.is_some_and(|at| at >= s.service_started)
+    } else {
+        !require_current && s.bounds.is_some()
+    };
+    s.state == rustwire_core::CaptureState::Active && s.generation > 0 && !s.store_error && wrote
+}
+
+fn wait_for_rpc(require_current: bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Ok(rustwire_core::Reply::Status(s)) =
             rustwire_ipc::call(rustwire_core::Request::Status)
-            && s.state == rustwire_core::CaptureState::Active
-            && s.generation > 0
-            && !s.store_error
+            && healthy(&s, require_current)
         {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(300));
     }
     bail!("服务管道或历史写入检查未通过")
+}
+
+// SCM is injected here so all binary/data restoration paths can be exercised
+// in an ordinary test process without controlling an installed service.
+fn transition(
+    program: &Path,
+    data: &Path,
+    incoming: tempfile::NamedTempFile,
+    op: Operation,
+    stop: impl Fn() -> Result<()>,
+    launch: impl Fn() -> Result<()>,
+    recover: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let exe = program.join(BIN);
+    let old = program.join(PREVIOUS);
+    let previous = stage(program, &exe)?;
+    let prior_backup = old
+        .try_exists()?
+        .then(|| stage(program, &old))
+        .transpose()?;
+    stop()?;
+    let target = (op == Operation::Rollback).then(|| incoming.path());
+    let switch = match rustwire_storage::Activation::prepare(data, target) {
+        Ok(s) => s,
+        Err(err) => {
+            recover().context("准备数据失败且未能恢复原服务状态")?;
+            bail!("未更换程序，已恢复原服务状态：{err:#}")
+        }
+    };
+    let mut rotated = false;
+    let update = (|| -> Result<()> {
+        replace(&exe, incoming)?;
+        launch()?;
+        // Retain previous until its persistent copy and data reference
+        // have both been confirmed. A failed bind must roll back too.
+        replace(&old, stage(program, previous.path())?)?;
+        rotated = true;
+        if let Some(switch) = &switch {
+            switch.bind_previous(&old)?;
+        }
+        Ok(())
+    })();
+    if let Err(reason) = update {
+        stop()?;
+        if let Some(switch) = switch {
+            switch
+                .undo()
+                .context("上版数据恢复失败，未启动不配对的程序")?;
+        }
+        replace(&exe, previous)?;
+        let restore_backup = if rotated {
+            match prior_backup {
+                Some(image) => replace(&old, image),
+                None => remove(&old),
+            }
+        } else {
+            Ok(())
+        };
+        recover().context("上版服务状态恢复失败")?;
+        restore_backup.context("已恢复程序和历史，但回退程序备份未还原")?;
+        bail!("版本切换失败，已恢复原程序与历史：{reason:#}")
+    }
+    Ok(())
 }
 
 pub fn manage(op: Operation) -> Result<()> {
@@ -288,14 +386,14 @@ pub fn manage(op: Operation) -> Result<()> {
     let existing =
         match Sc::from(unsafe { OpenServiceW(manager.0, w!("RustWire"), SERVICE_ALL_ACCESS) }) {
             Ok(s) => {
-                s.check_path(&command)?;
-                Some(s)
+                let start_type = s.checked_start_type(&command)?;
+                Some((s, start_type))
             }
             Err(e) if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) => None,
             Err(e) => return Err(e.into()),
         };
     if op == Operation::Uninstall {
-        let Some(s) = existing else {
+        let Some((s, _)) = existing else {
             println!("未安装 RustWire 服务");
             return Ok(());
         };
@@ -329,40 +427,31 @@ pub fn manage(op: Operation) -> Result<()> {
         std::env::current_exe()?
     };
     let incoming = stage(&program, &source)?;
-    if let Some(s) = existing {
-        let previous = stage(&program, &exe)?;
-        s.stop()?;
-        if let Err(e) = rustwire_storage::checkpoint_upgrade(&data, op == Operation::Rollback) {
-            s.start().context("备份失败且原服务未能重新启动")?;
-            bail!("未改动程序，原服务已恢复：{e:#}")
-        }
-        let update = (|| -> Result<()> {
-            replace(&exe, incoming)?;
-            win(unsafe {
-                ChangeServiceConfigW(
-                    s.0,
-                    SERVICE_NO_CHANGE,
-                    SERVICE_AUTO_START,
-                    SERVICE_NO_CHANGE,
-                    null(),
-                    null(),
-                    null_mut(),
-                    null(),
-                    null(),
-                    null(),
-                    null(),
-                )
-            })?;
-            s.start()?;
-            wait_for_rpc()
-        })();
-        if let Err(e) = update {
-            s.stop()?;
-            replace(&exe, previous)?;
-            s.start().context("上版服务重新启动失败")?;
-            bail!("升级失败，已恢复上版：{e:#}")
-        }
-        replace(&old, previous)?;
+    if let Some((s, start_type)) = existing {
+        let was_running = s.state()? == SERVICE_RUNNING;
+        let changed = std::cell::Cell::new(false);
+        transition(
+            &program,
+            &data,
+            incoming,
+            op,
+            || s.stop(),
+            || {
+                if start_type != SERVICE_AUTO_START {
+                    s.set_start_type(SERVICE_AUTO_START)?;
+                    changed.set(true);
+                }
+                s.start()?;
+                wait_for_rpc(op == Operation::Install)
+            },
+            || {
+                let result = if was_running { s.start() } else { Ok(()) };
+                if changed.get() {
+                    s.set_start_type(start_type)?;
+                }
+                result
+            },
+        )?;
     } else {
         ensure!(!exe.try_exists()?, "安装位置已有未登记程序，拒绝覆盖");
         replace(&exe, incoming)?;
@@ -410,6 +499,7 @@ pub fn manage(op: Operation) -> Result<()> {
             lpsaActions: actions.as_mut_ptr(),
             ..Default::default()
         };
+        let mut switch = None;
         let result = win(unsafe {
             ChangeServiceConfig2W(
                 s.0,
@@ -418,10 +508,17 @@ pub fn manage(op: Operation) -> Result<()> {
             )
         })
         .map_err(anyhow::Error::from)
-        .and_then(|_| s.start())
-        .and_then(|_| wait_for_rpc());
+        .and_then(|_| {
+            // Reinstalling after uninstall can also encounter a legacy store.
+            switch = rustwire_storage::Activation::prepare(&data, None)?;
+            s.start()
+        })
+        .and_then(|_| wait_for_rpc(true));
         if let Err(e) = result {
             s.stop()?;
+            if let Some(switch) = switch {
+                switch.undo()?;
+            }
             win(unsafe { DeleteService(s.0) })?;
             drop(s);
             remove(&exe)?;
@@ -430,4 +527,146 @@ pub fn manage(op: Operation) -> Result<()> {
     }
     println!("RustWire 服务已启动，自动启动已启用。");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustwire_core::{CaptureState, Status, Tick};
+    use rustwire_storage::{Reader, Store};
+    use std::cell::Cell;
+
+    #[test]
+    fn live_counter_is_not_a_disk_commit() {
+        let mut s = Status {
+            version: env!("CARGO_PKG_VERSION").into(),
+            state: CaptureState::Active,
+            generation: 10,
+            service_started: 500,
+            bounds: Some((1, 300)),
+            ..Default::default()
+        };
+        assert!(!healthy(&s, true));
+        s.committed_at = Some(499);
+        assert!(!healthy(&s, true));
+        s.committed_at = Some(501);
+        assert!(healthy(&s, true));
+        s.store_error = true;
+        assert!(!healthy(&s, true));
+        s.version = "0.2.0".into();
+        s.store_error = false;
+        s.committed_at = None;
+        assert!(!healthy(&s, true));
+        assert!(healthy(&s, false));
+    }
+
+    #[test]
+    fn simulate_service_switch_and_failed_activation_without_scm() {
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("bin");
+        let data = temp.path().join("db");
+        fs::create_dir(&program).unwrap();
+        let exe = program.join(BIN);
+        let old = program.join(PREVIOUS);
+        let candidate = temp.path().join("candidate.bin");
+        fs::write(&exe, b"initial-test-program").unwrap();
+        fs::write(&candidate, b"next-test-program").unwrap();
+        let write = |at| {
+            Store::open(&data)
+                .unwrap()
+                .record(&Tick {
+                    at,
+                    state: CaptureState::Active,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        let t = 1_704_067_200;
+        let end = || Reader::open(&data).unwrap().bounds().unwrap().unwrap().1;
+        write(t);
+        let restores = Cell::new(0);
+        let recover = || {
+            restores.set(restores.get() + 1);
+            Ok(())
+        };
+        let failure = transition(
+            &program,
+            &data,
+            stage(&program, &candidate).unwrap(),
+            Operation::Install,
+            || Ok(()),
+            || {
+                assert_eq!(fs::read(&exe).unwrap(), b"next-test-program");
+                write(t + 1);
+                bail!("no startup acknowledgement")
+            },
+            recover,
+        );
+        assert!(failure.is_err());
+        assert_eq!(restores.get(), 1);
+        assert_eq!(fs::read(&exe).unwrap(), b"initial-test-program");
+        assert!(!old.exists());
+        assert_eq!(end(), t + 1);
+
+        transition(
+            &program,
+            &data,
+            stage(&program, &candidate).unwrap(),
+            Operation::Install,
+            || Ok(()),
+            || {
+                write(t + 2);
+                Ok(())
+            },
+            recover,
+        )
+        .unwrap();
+        assert_eq!(end(), t + 3);
+        assert_eq!(fs::read(&old).unwrap(), b"initial-test-program");
+
+        let bad = transition(
+            &program,
+            &data,
+            stage(&program, &candidate).unwrap(),
+            Operation::Rollback,
+            || Ok(()),
+            || panic!("unpaired image launched"),
+            recover,
+        );
+        assert!(bad.is_err());
+        assert_eq!(restores.get(), 2);
+        assert_eq!(end(), t + 3);
+        transition(
+            &program,
+            &data,
+            stage(&program, &old).unwrap(),
+            Operation::Rollback,
+            || Ok(()),
+            || {
+                assert_eq!(end(), t + 1);
+                Ok(())
+            },
+            recover,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"initial-test-program");
+        assert_eq!(fs::read(&old).unwrap(), b"next-test-program");
+        assert_eq!(end(), t + 1);
+
+        transition(
+            &program,
+            &data,
+            stage(&program, &old).unwrap(),
+            Operation::Rollback,
+            || Ok(()),
+            || {
+                assert_eq!(end(), t + 3);
+                Ok(())
+            },
+            recover,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"next-test-program");
+        assert_eq!(end(), t + 3);
+    }
 }

@@ -718,3 +718,124 @@ fn failed_forget_preserves_the_snapshot_and_its_catalog_entry() {
     assert!(!root.exists());
     assert_eq!(store.count(), 1);
 }
+
+#[test]
+fn upgrading_a_direct_writer_never_migrates_the_rollback_database_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    drop(store);
+    let root = dir.path();
+    let index = root.join("index.sqlite");
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute_batch("DROP TABLE capture_meta;DELETE FROM migrated;")
+        .unwrap();
+    let original = std::fs::read(&index).unwrap();
+    let month = root.join("traffic-202401.sqlite");
+    let raw = std::fs::read(&month).unwrap();
+    let activation = rustwire_storage::Activation::prepare(root, None)
+        .unwrap()
+        .unwrap();
+    let mut modern = Store::open(root).unwrap();
+    modern.record(&tick(T + 1)).unwrap();
+    drop(modern);
+    assert!(original == std::fs::read(&index).unwrap());
+    assert!(raw == std::fs::read(&month).unwrap());
+    activation.undo().unwrap();
+    assert_eq!(
+        Reader::open(root).unwrap().bounds().unwrap(),
+        Some((T, T + 1))
+    );
+    assert!(original == std::fs::read(&index).unwrap());
+    assert!(raw == std::fs::read(&month).unwrap());
+}
+
+#[test]
+fn program_rollback_selects_only_the_matching_set_and_is_itself_reversible() {
+    use rustwire_core::Operation;
+    use rustwire_storage::{Activation, backups};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let v1 = base.join("first.bin");
+    let v2 = base.join("second.bin");
+    let v3 = base.join("third.bin");
+    for (path, bytes) in [(&v1, b"one" as &[u8]), (&v2, b"two"), (&v3, b"three")] {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let read = || Reader::open(base).unwrap().query(&filter()).unwrap().rx;
+    let write = |t| Store::open(base).unwrap().record(&tick(t)).unwrap();
+    write(T);
+    let first = Activation::prepare(base, None).unwrap().unwrap();
+    write(T + 1);
+    first.bind_previous(&v1).unwrap();
+    assert_eq!(read(), 20);
+    assert!(Activation::prepare(base, Some(&v2)).is_err());
+    assert_eq!(read(), 20);
+    let staged = Activation::prepare(base, Some(&v1)).unwrap().unwrap();
+    assert_eq!(read(), 10);
+    staged.undo().unwrap();
+    assert_eq!(read(), 20);
+    let second = Activation::prepare(base, None).unwrap().unwrap();
+    write(T + 2);
+    second.bind_previous(&v2).unwrap();
+    assert_eq!(read(), 30);
+    assert!(Activation::prepare(base, Some(&v1)).is_err());
+    let snapshots = backups(base).unwrap();
+    let paired = snapshots
+        .iter()
+        .find(|v| v.reason == "服务回退点")
+        .unwrap()
+        .slot;
+    assert_ne!(paired, 0);
+    assert!(snapshots.iter().all(|v| !v.reason.contains("program-v1")));
+    let mut s = Store::open(base).unwrap();
+    assert!(
+        s.maintain(
+            Operation::Forget { slot: paired },
+            &Default::default(),
+            |_| {}
+        )
+        .is_err()
+    );
+    s.maintain(
+        Operation::Clear {
+            start: T + 1,
+            end: T + 2,
+        },
+        &Default::default(),
+        |_| {},
+    )
+    .unwrap();
+    drop(s);
+    assert_eq!(read(), 20);
+    let back = Activation::prepare(base, Some(&v2)).unwrap().unwrap();
+    let old = Reader::open(base).unwrap().query(&filter()).unwrap();
+    assert_eq!((old.range, old.rx), ((T, T + 2), 20));
+    back.bind_previous(&v3).unwrap();
+    write(T + 10);
+    let forward = Activation::prepare(base, Some(&v3)).unwrap().unwrap();
+    assert_eq!(read(), 20);
+    assert_eq!(
+        Reader::open(base).unwrap().bounds().unwrap(),
+        Some((T, T + 3))
+    );
+    forward.undo().unwrap();
+    assert_eq!(read(), 30);
+}
+
+#[test]
+fn damaged_paired_history_cannot_replace_the_current_set() {
+    use rustwire_storage::Activation;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let image = base.join("binary");
+    std::fs::write(&image, b"only a fixture").unwrap();
+    Store::open(base).unwrap().record(&tick(T)).unwrap();
+    let activation = Activation::prepare(base, None).unwrap().unwrap();
+    Store::open(base).unwrap().record(&tick(T + 1)).unwrap();
+    activation.bind_previous(&image).unwrap();
+    std::fs::write(base.join("traffic-202401.sqlite"), b"damaged").unwrap();
+    assert!(Activation::prepare(base, Some(&image)).is_err());
+    assert_eq!(Reader::open(base).unwrap().query(&filter()).unwrap().rx, 20);
+}
