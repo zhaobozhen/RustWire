@@ -284,7 +284,7 @@ impl Desktop {
             .when(width > 790., |s| {
                 let (a, z) = self.range();
                 let range = if date(a) == date(z) {
-                    format!("{} 至 {}", stamp(a), time(z, "%H:%M:%S"))
+                    format!("{} 至 {}", stamp(a), wall_clock(z))
                 } else {
                     format!("{} 至 {}", date(a), date(z))
                 };

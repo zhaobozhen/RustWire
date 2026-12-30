@@ -124,6 +124,22 @@ impl Monitor {
         self.available && self.status.state == CaptureState::Active && !self.status.store_error
     }
 }
+fn following(bounds: (i64, i64), current: (i64, i64), preset: i64) -> Option<(i64, i64)> {
+    let (lo, end) = bounds;
+    let start = if preset > 0 {
+        (end - preset).max(lo)
+    } else {
+        current.0.max(lo)
+    };
+    if start >= end || end == current.1 {
+        return None;
+    }
+    if end - start > 21600 && end > current.1 && end - current.1 < 60 {
+        return None;
+    }
+    Some((start, end))
+}
+
 fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     let msg = match call(Request::Subscribe { after }) {
         Ok(Reply::Status(s)) => return (s, String::new()),
@@ -292,9 +308,13 @@ impl Desktop {
                 && self.filter.page == 0
                 && matches!(self.page, Page::History | Page::Hosts | Page::Apps)
             {
-                let end = b.bounds.1;
-                let seconds = self.preset.max(1);
-                self.filter.start = (end - seconds).max(b.bounds.0);
+                let Some((start, end)) =
+                    following(b.bounds, (self.filter.start, self.filter.end), self.preset)
+                else {
+                    cx.notify();
+                    return;
+                };
+                self.filter.start = start;
                 self.filter.end = end;
                 self.request(cx, false);
                 self.refresh_overview(false, cx);
@@ -578,5 +598,18 @@ impl Desktop {
                 .child(p.line())
                 .child(list),
         )
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::following;
+    #[test]
+    fn rolling_and_anchored_end_follow_different_clocks() {
+        assert_eq!(following((0, 1000), (699, 999), 300), Some((700, 1000)));
+        assert_eq!(following((0, 1000), (699, 999), -1), Some((699, 1000)));
+        assert_eq!(following((0, 86560), (60, 86550), -1), None);
+        assert_eq!(following((0, 86610), (60, 86550), -1), Some((60, 86610)));
+        assert_eq!(following((0, 60), (60, 86550), -1), None);
     }
 }

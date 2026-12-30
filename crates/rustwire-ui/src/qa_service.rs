@@ -173,6 +173,19 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
         && s.calendar.coverage.is_some()
         && s.view.covered == 300
         && s.view.matches == 2);
+    change(cx, entity, |s, w, cx| {
+        s.begin_custom(w, cx);
+        s.calendar.through_latest = true;
+        s.apply_custom(w, cx);
+    });
+    let fixed = cx.update(|_, cx| entity.read(cx).filter.start).unwrap();
+    expect!("custom start is fixed as live seconds arrive", |s| !s.busy
+        && s.monitor.follow
+        && s.preset == -1
+        && s.filter.start == fixed
+        && s.filter.end - fixed > 300
+        && s.view.covered > 300);
+    change(cx, entity, |s, _, cx| s.preset(300, cx));
     test!(
         "TCP rate and PID reuse over authenticated IPC",
         cx.background_spawn(async { rates() }).await

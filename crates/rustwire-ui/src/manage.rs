@@ -160,7 +160,7 @@ impl Desktop {
         let suggested = format!(
             "RustWire-{}-{}.csv",
             if filter.hosts { "hosts" } else { "apps" },
-            date(filter.start)
+            iso_date(filter.start)
         );
         let prompt = cx.prompt_for_new_path(&docs_path(), Some(&suggested));
         cx.spawn_in(w, async move |this, cx| {
@@ -197,7 +197,7 @@ impl Desktop {
         if self.management.writing {
             return;
         }
-        let name = format!("RustWire-archive-{}.sqlite", date(rustwire_core::now()));
+        let name = format!("RustWire-archive-{}.sqlite", iso_date(rustwire_core::now()));
         let prompt = cx.prompt_for_new_path(&docs_path(), Some(&name));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut path))) = prompt.await else {

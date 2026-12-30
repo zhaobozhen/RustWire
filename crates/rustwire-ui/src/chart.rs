@@ -623,7 +623,7 @@ impl Desktop {
                     if width < 770. {
                         duration(b - a)
                     } else if date(a) == date(b) {
-                        format!("{} 至 {}", stamp(a), time(b, "%H:%M:%S"))
+                        format!("{} 至 {}", stamp(a), wall_clock(b))
                     } else {
                         format!("{} 至 {}", date(a), date(b))
                     },

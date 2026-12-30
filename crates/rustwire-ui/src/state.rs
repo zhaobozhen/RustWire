@@ -766,7 +766,13 @@ impl Desktop {
     }
     pub fn zoom_step(&mut self, factor: f64, cx: &mut Context<Self>) {
         if self.monitor.follow && self.is_native() && self.pinned.is_none() {
-            let next = ((self.preset as f64 * factor).round() as i64).max(5);
+            let current = if self.preset > 0 {
+                self.preset
+            } else {
+                let (a, z) = self.viewport();
+                z - a
+            };
+            let next = ((current as f64 * factor).round() as i64).max(5);
             self.preset(next, cx)
         } else {
             self.zoom(0.5, factor, cx)
@@ -791,25 +797,36 @@ impl Desktop {
         if self.custom {
             let (a, z) = self.range();
             self.calendar.open((a, z));
+            self.calendar.through_latest =
+                self.is_native() && self.monitor.follow && self.preset < 0;
             self.refresh_overview(false, cx);
             self.from.update(cx, |v, cx| {
-                v.set_value(stamp(a), w, cx);
+                v.set_value(input_stamp(a), w, cx);
                 v.focus(w, cx)
             });
-            self.to.update(cx, |v, cx| v.set_value(stamp(z), w, cx));
+            self.to
+                .update(cx, |v, cx| v.set_value(input_stamp(z), w, cx));
         }
         cx.notify();
     }
     pub fn apply_custom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = &self.current {
-            match parse_span(
-                &self.from.read(cx).value(),
-                &self.to.read(cx).value(),
-                b.bounds,
-            ) {
+            let anchored = self.is_native() && self.calendar.through_latest;
+            if anchored && !self.monitor.ok() {
+                self.date_error = "本机服务未连接，无法跟随最新记录。".into();
+                cx.notify();
+                return;
+            }
+            let until = if anchored {
+                input_stamp(b.bounds.1)
+            } else {
+                self.to.read(cx).value().to_string()
+            };
+            match parse_span(&self.from.read(cx).value(), &until, b.bounds) {
                 Ok(r) => {
                     self.focus.focus(w, cx);
-                    self.span(r, true, cx)
+                    self.span(r, true, cx);
+                    self.monitor.follow = anchored;
                 }
                 Err(e) => {
                     self.date_error = e.to_string();

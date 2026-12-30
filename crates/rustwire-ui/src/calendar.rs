@@ -18,6 +18,7 @@ pub struct DayCoverage {
 pub struct Calendar {
     pub coverage: Option<DayCoverage>,
     pub month: i32,
+    pub through_latest: bool,
     anchor: Option<NaiveDate>,
     selected: Option<(NaiveDate, NaiveDate)>,
 }
@@ -135,6 +136,7 @@ impl Desktop {
             .update(cx, |v, cx| v.set_value(z.to_string(), w, cx));
         self.date_error.clear();
         if double {
+            self.calendar.through_latest = false;
             self.apply_custom(w, cx)
         }
         cx.notify()
@@ -289,7 +291,30 @@ impl Desktop {
             .when(width > 780., |s| {
                 s.child(label(format!("{} 至 {}", lo, hi), p.muted))
             })
-            .child(fill_space());
+            .child(fill_space())
+            .when(self.is_native(), |s| {
+                let on = self.calendar.through_latest;
+                s.child(
+                    p.button("through-latest", on)
+                        .h(px(27.))
+                        .child(icon(I::Activity, 14.))
+                        .child(if on {
+                            "跟随最新记录"
+                        } else {
+                            "固定结束时间"
+                        })
+                        .tooltip(|w, cx| {
+                            Tooltip::new("切换结束时间：固定时刻或持续跟随最新记录，起点不变")
+                                .build(w, cx)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.calendar.through_latest = !on;
+                            s.date_error.clear();
+                            s.from.update(cx, |v, cx| v.focus(w, cx));
+                            cx.notify();
+                        })),
+                )
+            });
         for (i, (delta, name, tip)) in [
             (-12, I::ChevronsLeft, "上一年"),
             (-1, I::ChevronLeft, "上个月"),
@@ -331,12 +356,28 @@ impl Desktop {
             quick = quick.child(
                 p.button(("quick", i), self.preset == duration)
                     .justify_start()
+                    .when(compact, |s| s.h(px(24.)))
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.focus.focus(w, cx);
                         s.preset(duration, cx)
                     })),
             )
+        }
+        let today = Local::now().date_naive();
+        for (i, title) in ["今天", "昨天"].into_iter().enumerate() {
+            let day = today - chrono::Duration::days(i as i64);
+            let available = (lo..=hi).contains(&day);
+            quick = quick.child(
+                p.button(("civil-day", i), false)
+                    .when(compact, |s| s.h(px(24.)))
+                    .justify_start()
+                    .child(title)
+                    .when(!available, |s| s.opacity(0.38).cursor_default())
+                    .when(available, |s| {
+                        s.on_click(cx.listener(move |s, _, w, cx| s.choose_day(day, true, w, cx)))
+                    }),
+            );
         }
         grid = grid.child(quick);
         for m in last - count + 1..=last {
@@ -349,7 +390,16 @@ impl Desktop {
             .child(label("从", p.muted))
             .child(div().w(px(176.)).child(Input::new(&self.from).small()))
             .child(label("至", p.muted))
-            .child(div().w(px(176.)).child(Input::new(&self.to).small()))
+            .child(
+                div()
+                    .w(px(176.))
+                    .when(self.calendar.through_latest, |s| {
+                        s.child(label("最新记录", p.accent).pl(px(9.)))
+                    })
+                    .when(!self.calendar.through_latest, |s| {
+                        s.child(Input::new(&self.to).small())
+                    }),
+            )
             .child(
                 p.primary("confirm-time")
                     .child("应用")
@@ -361,7 +411,9 @@ impl Desktop {
                     .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
             );
         let caption = if self.date_error.is_empty() {
-            if self.calendar.anchor.is_some() {
+            if self.calendar.through_latest {
+                "应用后固定起点，终点跟随本机记录。跨度超过 6 小时后每分钟更新。"
+            } else if self.calendar.anchor.is_some() {
                 "请选择结束日期，或直接应用单日范围。"
             } else {
                 "单击两天选择区间，双击查看整天。日期下方的色条表示有记录的时长。"
