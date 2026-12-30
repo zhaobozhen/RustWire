@@ -35,8 +35,39 @@ pub fn address(buf: &[u8]) -> Option<String> {
     }
 }
 
-fn fields(mut buf: &[u8]) -> Option<(&str, &str)> {
-    let (mut name, mut path) = ("", "");
+#[derive(Default, Debug, PartialEq)]
+struct AppFields<'a> {
+    name: &'a str,
+    path: &'a str,
+    icon: Option<(u32, &'a [u8])>,
+}
+
+// Field 11 embeds multiple sizes of an uncompressed Windows BGRA icon.
+// Never probe or launch the executable whose path appears in the backup.
+fn icon(mut data: &[u8]) -> Option<(u32, &[u8])> {
+    if varint(&mut data)? != 8 {
+        return None;
+    }
+    let side = varint(&mut data)?;
+    if !(12..=64).contains(&side)
+        || varint(&mut data)? != 16
+        || varint(&mut data)? != side
+        || varint(&mut data)? != 26
+    {
+        return None;
+    }
+    let count = side * side * 4;
+    if varint(&mut data)? != count
+        || data.len() as u64 != count
+        || !data.as_chunks::<4>().0.iter().any(|px| px[3] > 0)
+    {
+        return None;
+    }
+    Some((side as u32, data))
+}
+
+fn fields(mut buf: &[u8]) -> Option<AppFields<'_>> {
+    let mut app = AppFields::default();
     while !buf.is_empty() {
         let tag = varint(&mut buf)?;
         if tag < 8 {
@@ -58,23 +89,41 @@ fn fields(mut buf: &[u8]) -> Option<(&str, &str)> {
             if s.chars().any(char::is_control) {
                 return None;
             }
-            if tag == 34 { name = s } else { path = s }
+            if tag == 34 {
+                app.name = s
+            } else {
+                app.path = s
+            }
+        } else if tag == 90
+            && let Some(candidate) = icon(field)
+            && app
+                .icon
+                .as_ref()
+                .is_none_or(|(old, _)| old.abs_diff(32) > candidate.0.abs_diff(32))
+        {
+            app.icon = Some(candidate);
         }
         buf = rest;
     }
-    Some((name, path))
+    Some(app)
 }
 
 pub(crate) fn dimensions(db: &Connection, main: &Connection) -> Result<()> {
     let mut apps = main.prepare("SELECT id,data FROM applications")?;
     let mut rows = apps.query([])?;
     let mut add = db.prepare("INSERT INTO apps VALUES(?,?,?)")?;
+    let mut add_icon = db.prepare("INSERT INTO icons VALUES(?,?,?)")?;
     while let Some(row) = rows.next()? {
-        let Some((name, path)) = row.get_ref(1)?.as_blob().ok().and_then(fields) else {
+        let Some(AppFields { name, path, icon }) = row.get_ref(1)?.as_blob().ok().and_then(fields)
+        else {
             continue;
         };
         if !name.is_empty() {
-            add.execute(params![row.get::<_, i64>(0)?, name, path])?;
+            let id = row.get::<_, i64>(0)?;
+            add.execute(params![id, name, path])?;
+            if let Some((side, pixels)) = icon {
+                add_icon.execute(params![id, side, pixels])?;
+            }
         }
     }
     let mut names = main.prepare("SELECT address,hostname FROM hostnames")?;
@@ -98,6 +147,15 @@ pub(crate) fn dimensions(db: &Connection, main: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn icon_validation() {
+        let mut data = vec![8, 16, 16, 16, 26, 128, 8];
+        data.resize(1031, 255);
+        assert_eq!(icon(&data).unwrap().0, 16);
+        assert!(icon(&data[..1030]).is_none());
+        data[3] = 128;
+        assert!(icon(&data).is_none());
+    }
+    #[test]
     fn wire_formats() {
         assert_eq!(
             address(&[8, 1, 16, 255, 128, 128, 8]).as_deref(),
@@ -109,7 +167,11 @@ mod tests {
         assert_eq!(address(&[8, 1, 16, 255]), None);
         assert_eq!(
             fields(b"\x08\x03\x22\x05a.exe\x32\x08C:\\a.exe"),
-            Some(("a.exe", "C:\\a.exe"))
+            Some(AppFields {
+                name: "a.exe",
+                path: "C:\\a.exe",
+                icon: None
+            })
         );
         assert!(fields(&[34, 255]).is_none());
         assert!(fields(&[34, 1, 255]).is_none());

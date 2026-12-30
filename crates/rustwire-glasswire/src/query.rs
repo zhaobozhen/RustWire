@@ -35,7 +35,7 @@ pub struct Sample {
     pub rx: f64,
     pub tx: f64,
 }
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct View {
     pub bounds: (i64, i64),
     pub range: (i64, i64),
@@ -43,6 +43,7 @@ pub struct View {
     pub max_step: i64,
     pub matches: usize,
     pub rows: Vec<Entry>,
+    pub icons: Vec<(i64, u32, Vec<u8>)>,
     pub points: Vec<Sample>,
     pub more: bool,
     pub rx: i64,
@@ -50,10 +51,91 @@ pub struct View {
 }
 pub const PAGE: usize = 150;
 
+fn conditions(f: &Filter, start: i64, end: i64) -> (String, Vec<Value>) {
+    let mut args = vec![Value::Integer(start), Value::Integer(end)];
+    let mut cond = String::from("timestamp>=?1 AND timestamp<?2");
+    for (col, value) in [
+        ("app_id", f.app.map(Value::Integer)),
+        ("remote_host", f.host.clone().map(Value::Blob)),
+        ("protocol", f.protocol.map(Value::Integer)),
+        ("remote_port", f.port.map(|v| Value::Integer(i64::from(v)))),
+    ] {
+        if let Some(v) = value {
+            args.push(v);
+            cond += &format!(" AND {col}=?{}", args.len());
+        }
+    }
+    (cond, args)
+}
+
+#[derive(Debug, Default)]
+pub struct Detail {
+    pub first: i64,
+    pub end: i64,
+    pub peers: usize,
+    pub endpoints: Vec<Port>,
+}
+#[derive(Debug)]
+pub struct Port {
+    pub number: Option<i64>,
+    pub protocol: Option<i64>,
+    pub rx: i64,
+    pub tx: i64,
+}
+
+/// Look only at the selected row, in the same interval and scope as the table.
+/// GlassWire protocol IDs aren't guaranteed to be IANA protocol numbers.
+pub fn detail(path: &Path, f: &Filter, entry: &Entry, cancel: &Cancel) -> Result<Detail> {
+    ensure!(
+        entry.app.is_some() || entry.host.is_some(),
+        "未知端点没有可识别的明细"
+    );
+    let mut narrowed = f.clone();
+    if let Some(id) = entry.app {
+        narrowed.app = Some(id)
+    }
+    if let Some(address) = &entry.host {
+        narrowed.host = Some(address.clone())
+    }
+    let db = open(path)?;
+    watch(&db, cancel);
+    let (cond, args) = conditions(&narrowed, f.start, f.end);
+    let peer = if entry.app.is_some() {
+        "remote_host"
+    } else {
+        "app_id"
+    };
+    let sql = format!(
+        "SELECT MIN(timestamp),MAX(timestamp+step),COUNT(DISTINCT {peer}) FROM traffic WHERE {cond}"
+    );
+    let (first, end, peers) = db.query_row(&sql, params_from_iter(&args), |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    let sql=format!("SELECT remote_port,protocol,SUM(inbound_bytes) AS rx,SUM(outbound_bytes) AS tx
+            FROM traffic WHERE {cond} GROUP BY remote_port,protocol ORDER BY SUM(inbound_bytes)+SUM(outbound_bytes) DESC,remote_port,protocol LIMIT 8");
+    let mut stmt = db.prepare(&sql)?;
+    let endpoints = stmt
+        .query_map(params_from_iter(&args), |r| {
+            Ok(Port {
+                number: r.get(0)?,
+                protocol: r.get(1)?,
+                rx: r.get(2)?,
+                tx: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Detail {
+        first,
+        end,
+        peers,
+        endpoints,
+    })
+}
+
 pub fn bounds(path: &Path) -> Result<(i64, i64)> {
     let db = open(path)?;
     ensure!(
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 2,
+        (2..=3).contains(&db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?),
         "历史库来自旧版本，请将完整备份导入新的文件"
     );
     let (a, b): (i64, i64) = db.query_row("SELECT start_utc,end_utc FROM imports", [], |r| {
@@ -112,19 +194,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
         points: vec![Sample::default(); width],
         ..Default::default()
     };
-    let mut args = vec![Value::Integer(start), Value::Integer(end)];
-    let mut cond = String::from("timestamp>=?1 AND timestamp<?2");
-    for (col, v) in [
-        ("app_id", f.app.map(Value::Integer)),
-        ("remote_host", f.host.clone().map(Value::Blob)),
-        ("protocol", f.protocol.map(Value::Integer)),
-        ("remote_port", f.port.map(|v| Value::Integer(i64::from(v)))),
-    ] {
-        if let Some(v) = v {
-            args.push(v);
-            cond += &format!(" AND {col}=?{}", args.len());
-        }
-    }
+    let (cond, args) = conditions(f, start, end);
     let all = args.len() == 2;
     let points = if all {
         "SELECT timestamp,step,rx,tx FROM timeline WHERE timestamp>=?1 AND timestamp<?2 ORDER BY timestamp".to_owned()
@@ -164,6 +234,8 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
     // Use whole periods only; the two edges retain exact raw-bucket semantics.
     let (period, table) = if f.hosts {
         (86400, "host_day")
+    } else if end - start > 86400 * 30 && db.table_exists(None, "app_day")? {
+        (86400, "app_day")
     } else {
         (3600, "app_hour")
     };
@@ -267,6 +339,14 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<Vi
             continue;
         }
         view.rows.push(entry);
+    }
+    if !f.hosts && db.table_exists(None, "icons")? {
+        let mut icons=db.prepare("SELECT side,bgra FROM icons WHERE id=? AND side BETWEEN 12 AND 64 AND length(bgra)=side*side*4")?;
+        for id in view.rows.iter().filter_map(|e| e.app) {
+            if let Some(r) = icons.query([id])?.next()? {
+                view.icons.push((id, r.get(0)?, r.get(1)?));
+            }
+        }
     }
     Ok(view)
 }

@@ -47,7 +47,8 @@ pub fn prepare(
 
 const SCHEMA: &str = "
     PRAGMA trusted_schema=OFF;
-    PRAGMA user_version=2;
+    PRAGMA user_version=3;
+    CREATE TABLE icons(id INTEGER PRIMARY KEY,side INTEGER NOT NULL,bgra BLOB NOT NULL) STRICT;
     CREATE TABLE apps(id INTEGER PRIMARY KEY,name TEXT,path TEXT);
     CREATE TABLE dns(address BLOB,hostname TEXT, PRIMARY KEY(address,hostname)) WITHOUT ROWID;
     CREATE TABLE progress(fingerprint TEXT PRIMARY KEY,done INTEGER);
@@ -132,6 +133,8 @@ fn write_batch(
         CREATE UNIQUE INDEX timeline_time ON timeline(timestamp);
         CREATE TABLE app_hour AS SELECT timestamp/3600*3600 t,app_id,SUM(inbound_bytes) rx,SUM(outbound_bytes) tx FROM traffic GROUP BY 1,2;
         CREATE INDEX hours ON app_hour(t);
+        CREATE TABLE app_day AS SELECT t/86400*86400 t,app_id,SUM(rx) rx,SUM(tx) tx FROM app_hour GROUP BY 1,2;
+        CREATE INDEX app_days ON app_day(t);
         CREATE TABLE host_day AS SELECT timestamp/86400*86400 t, remote_host, SUM(inbound_bytes) rx, SUM(outbound_bytes) tx FROM traffic GROUP BY 1,2;
         CREATE INDEX days ON host_day(t);
         CREATE INDEX by_time ON traffic(timestamp);
@@ -159,8 +162,7 @@ fn write_batch(
 
 fn check_history(db: &Connection) -> Result<(String, String)> {
     ensure!(
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1
-            || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 2,
+        (1..=3).contains(&db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?),
         "不支持的历史库版本"
     );
     let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -271,12 +273,12 @@ impl Preview {
         let existed = stage.try_exists()?;
         let mut db = Connection::open(&stage)?;
         db.execute_batch("PRAGMA trusted_schema=OFF;")?;
-        if existed && db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 2 {
+        if existed && db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 3 {
             ensure!(
                 db.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r
                     .get::<_, i64>(0))?
                     == 0,
-                "已有未识别的暂存库，不会覆盖"
+                "这是未识别或版本不同的暂存库，不能续传"
             );
         }
         let complete = db

@@ -320,3 +320,90 @@ fn same_fingerprint_rejected_if_destination_is_different_or_broken() {
     assert!(import(&src, &out).is_err());
     assert_eq!(fs::read(&out).unwrap(), original);
 }
+
+#[test]
+fn detail_narrows_to_current_scope_and_range() {
+    let (_tmp, src, out) = fixture();
+    let f = add(&src, 1, 0, &[(0, 5, 2), (10, 7, 3), (11, 1, 8), (12, 3, 7)]);
+    let db = Connection::open(f).unwrap();
+    db.execute_batch(
+        "UPDATE traffic_stats SET remote_host=x'080110FF808008' WHERE timestamp=12;
+        UPDATE traffic_stats SET remote_port=80 WHERE timestamp=11;",
+    )
+    .unwrap();
+    drop(db);
+    import(&src, &out).unwrap();
+    let filter = Filter {
+        start: 10,
+        end: 13,
+        ..Default::default()
+    };
+    let stop = Cancel::default();
+    let apps = query(&out, &filter, &stop).unwrap();
+    let detail = rustwire_glasswire::query::detail(&out, &filter, &apps.rows[0], &stop).unwrap();
+    assert_eq!((detail.first, detail.end, detail.peers), (10, 13, 2));
+    assert_eq!(detail.endpoints.len(), 2);
+    assert_eq!(
+        (detail.endpoints[0].number, detail.endpoints[0].protocol),
+        (Some(443), Some(6))
+    );
+    assert_eq!(detail.endpoints[0].rx, 10);
+    let scoped = Filter {
+        host: Some(vec![0xff]),
+        ..filter
+    };
+    let detail = rustwire_glasswire::query::detail(&out, &scoped, &apps.rows[0], &stop).unwrap();
+    assert_eq!((detail.first, detail.end, detail.peers), (10, 12, 1));
+    assert_eq!(detail.endpoints.iter().map(|p| p.tx).sum::<i64>(), 11);
+}
+
+#[test]
+fn long_queries_use_rollups_and_exact_partial_days() {
+    let (_tmp, src, out) = fixture();
+    let end = 86400 * 40;
+    add(
+        &src,
+        1,
+        0,
+        &[
+            (2, 1, 2),
+            (23, 2, 3),
+            (86400, 10, 20),
+            (end - 10, 20, 30),
+            (end - 8, 100, 200),
+        ],
+    );
+    import(&src, &out).unwrap();
+    for hosts in [false, true] {
+        let f = Filter {
+            start: 22,
+            end: end - 9,
+            hosts,
+            width: 100,
+            ..Default::default()
+        };
+        let view = query(&out, &f, &Cancel::default()).unwrap();
+        assert_eq!((view.rx, view.tx, view.covered), (32, 53, 3));
+        assert_eq!((view.rows[0].rx, view.rows[0].tx), (32, 53));
+    }
+}
+
+#[test]
+fn restores_icon_from_known_nested_bgra_field() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(123, 1, 1)]);
+    let db = Connection::open(src.join("glasswire.db")).unwrap();
+    let mut data = vec![34, 1, b'A', 90, 135, 8, 8, 16, 16, 16, 26, 128, 8];
+    for _ in 0..256 {
+        data.extend([0, 120, 230, 255])
+    }
+    db.execute("INSERT INTO applications VALUES(-17,?)", [data])
+        .unwrap();
+    drop(db);
+    import(&src, &out).unwrap();
+    let view = query(&out, &Filter::default(), &Cancel::default()).unwrap();
+    assert_eq!(view.icons.len(), 1);
+    let (id, size, pixels) = &view.icons[0];
+    assert_eq!((*id, *size, pixels.len()), (-17, 16, 1024));
+    assert_eq!(&pixels[..4], &[0, 120, 230, 255]);
+}
