@@ -1,0 +1,272 @@
+use crate::{Cancel, decode::address, source::open, watch};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, params_from_iter, types::Value};
+use std::path::Path;
+
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    pub start: i64,
+    pub end: i64,
+    pub width: usize,
+    pub app: Option<i64>,
+    pub host: Option<Vec<u8>>,
+    pub protocol: Option<i64>,
+    pub port: Option<u16>,
+    pub ascending: bool,
+    pub hosts: bool,
+    pub page: usize,
+    pub sort: usize,
+    pub search: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Entry {
+    pub name: String,
+    pub detail: String,
+    pub app: Option<i64>,
+    pub host: Option<Vec<u8>>,
+    pub rx: i64,
+    pub tx: i64,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sample {
+    pub time: i64,
+    pub end: i64,
+    pub rx: f64,
+    pub tx: f64,
+}
+#[derive(Debug, Default)]
+pub struct View {
+    pub bounds: (i64, i64),
+    pub range: (i64, i64),
+    pub covered: i64,
+    pub max_step: i64,
+    pub matches: usize,
+    pub rows: Vec<Entry>,
+    pub points: Vec<Sample>,
+    pub more: bool,
+    pub rx: i64,
+    pub tx: i64,
+}
+pub const PAGE: usize = 150;
+
+pub fn bounds(path: &Path) -> Result<(i64, i64)> {
+    let db = open(path)?;
+    ensure!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 2,
+        "历史库来自旧版本，请将完整备份导入新的文件"
+    );
+    let (a, b): (i64, i64) = db.query_row("SELECT start_utc,end_utc FROM imports", [], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
+    ensure!(a >= 0 && a < b && b <= 253402300800, "无效时间边界");
+    Ok((a, b))
+}
+
+fn edge(db: &Connection, x: i64, end: bool) -> Result<i64> {
+    let mut stmt = db.prepare(
+        "SELECT timestamp,step FROM timeline WHERE timestamp<?1 ORDER BY timestamp DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query([x])?;
+    if let Some(row) = rows.next()? {
+        let t: i64 = row.get(0)?;
+        let step: i64 = row.get(1)?;
+        if t + step > x {
+            return Ok(if end { t + step } else { t });
+        }
+    }
+    Ok(x)
+}
+
+pub fn overview(path: &Path, width: usize) -> Result<Vec<Sample>> {
+    let selected = Filter {
+        width,
+        ..Default::default()
+    };
+    Ok(load(path, &selected, &Cancel::default(), true)?.points)
+}
+pub fn query(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
+    load(path, f, cancel, false)
+}
+
+fn load(path: &Path, f: &Filter, cancel: &Cancel, only_chart: bool) -> Result<View> {
+    let bounds = bounds(path)?;
+    let db = open(path)?;
+    watch(&db, cancel);
+    ensure!(f.end == 0 || f.start < f.end, "时间起点必须早于终点");
+    let start = edge(&db, f.start.max(bounds.0), false)?;
+    let end = edge(
+        &db,
+        if f.end == 0 {
+            bounds.1
+        } else {
+            f.end.min(bounds.1)
+        },
+        true,
+    )?;
+    ensure!(start < end && start >= 0, "所选时间范围无效");
+    let width = f.width.clamp(1, 8192);
+    let mut view = View {
+        bounds,
+        range: (start, end),
+        points: vec![Sample::default(); width],
+        ..Default::default()
+    };
+    let mut args = vec![Value::Integer(start), Value::Integer(end)];
+    let mut cond = String::from("timestamp>=?1 AND timestamp<?2");
+    for (col, v) in [
+        ("app_id", f.app.map(Value::Integer)),
+        ("remote_host", f.host.clone().map(Value::Blob)),
+        ("protocol", f.protocol.map(Value::Integer)),
+        ("remote_port", f.port.map(|v| Value::Integer(i64::from(v)))),
+    ] {
+        if let Some(v) = v {
+            args.push(v);
+            cond += &format!(" AND {col}=?{}", args.len());
+        }
+    }
+    let all = args.len() == 2;
+    let points = if all {
+        "SELECT timestamp,step,rx,tx FROM timeline WHERE timestamp>=?1 AND timestamp<?2 ORDER BY timestamp".to_owned()
+    } else {
+        format!(
+            "SELECT timestamp,step,SUM(inbound_bytes),SUM(outbound_bytes) FROM traffic WHERE {cond} GROUP BY timestamp,step ORDER BY timestamp"
+        )
+    };
+    let mut stmt = db.prepare(&points)?;
+    let mut rows = stmt.query(params_from_iter(&args))?;
+    while let Some(r) = rows.next()? {
+        let (t, s, rx, tx): (i64, i64, i64, i64) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+        ensure!(
+            t >= start && t < end && matches!(s, 1 | 30 | 600) && rx >= 0 && tx >= 0,
+            "非法时间桶"
+        );
+        let pixel = (((t - start) * width as i64) / (end - start)) as usize;
+        let p = &mut view.points[pixel];
+        if p.end == 0 {
+            p.time = t
+        }
+        p.end = t + s;
+        p.rx = p.rx.max(rx as f64 / s as f64);
+        p.tx = p.tx.max(tx as f64 / s as f64);
+        view.max_step = view.max_step.max(s);
+        view.covered += s;
+        view.rx = view.rx.checked_add(rx).context("接收溢出")?;
+        view.tx = view.tx.checked_add(tx).context("发送溢出")?;
+    }
+    if only_chart {
+        return Ok(view);
+    }
+    let key = if f.hosts { "remote_host" } else { "app_id" };
+    let raw = format!(
+        "SELECT {key} id,SUM(inbound_bytes) rx,SUM(outbound_bytes) tx FROM traffic WHERE {cond} GROUP BY {key}"
+    );
+    // Use whole periods only; the two edges retain exact raw-bucket semantics.
+    let (period, table) = if f.hosts {
+        (86400, "host_day")
+    } else {
+        (3600, "app_hour")
+    };
+    let a = start.div_euclid(period) * period + i64::from(start % period != 0) * period;
+    let b = end / period * period;
+    let sums = if all && b > a && db.table_exists(None, table)? {
+        format!("SELECT {key} id,SUM(rx) rx,SUM(tx) tx FROM (
+        SELECT {key},rx,tx FROM {table} WHERE t>={a} AND t<{b}
+        UNION ALL SELECT {key},inbound_bytes,outbound_bytes FROM traffic WHERE timestamp>=?1 AND timestamp<{a}
+        UNION ALL SELECT {key},inbound_bytes,outbound_bytes FROM traffic WHERE timestamp>={b} AND timestamp<?2
+    ) GROUP BY {key}")
+    } else {
+        raw
+    };
+    let order = match f.sort {
+        1 => "rx",
+        2 => "tx",
+        3 if f.hosts => "id",
+        3 => "(SELECT name FROM apps WHERE id=ranking.id) COLLATE NOCASE",
+        _ => "rx+tx",
+    };
+    let direction = if f.ascending { "ASC" } else { "DESC" };
+    let sql = format!("SELECT id,rx,tx FROM ({sums}) AS ranking ORDER BY {order} {direction},id");
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(&args))?;
+    let mut apps = db.prepare("SELECT name,path FROM apps WHERE id=?1")?;
+    let mut dns = db.prepare("SELECT hostname FROM dns WHERE address=?1 ORDER BY hostname")?;
+    let q = f.search.trim().to_lowercase();
+    let mut skipped = f.page.saturating_mul(PAGE);
+    while let Some(r) = rows.next()? {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("已取消")
+        }
+        if q.is_empty() {
+            view.matches += 1;
+            if skipped > 0 {
+                skipped -= 1;
+                continue;
+            }
+            if view.rows.len() == PAGE {
+                view.more = true;
+                continue;
+            }
+        }
+        let mut entry = Entry {
+            rx: r.get(1)?,
+            tx: r.get(2)?,
+            ..Default::default()
+        };
+        if f.hosts {
+            let host = r.get::<_, Option<Vec<u8>>>(0)?;
+            if let Some(v) = &host {
+                entry.name = address(v).unwrap_or_else(|| "未知端点".into());
+                let mut aliases = Vec::new();
+                let mut matching = None;
+                for result in dns.query_map([v], |r| r.get::<_, String>(0))? {
+                    let name = result?;
+                    if !q.is_empty() && name.to_lowercase().contains(&q) {
+                        matching = Some(name.clone())
+                    }
+                    if aliases.len() < 4 {
+                        aliases.push(name)
+                    } else if q.is_empty() {
+                        break;
+                    }
+                }
+                if let Some(hit) = matching
+                    && !aliases.contains(&hit)
+                {
+                    aliases.insert(0, hit);
+                }
+                entry.detail = aliases.join(" · ");
+            } else {
+                entry.name = "未记录".into()
+            }
+            entry.host = host;
+        } else {
+            let id = r.get::<_, i64>(0)?;
+            entry.app = Some(id);
+            entry.name = format!("应用 #{id}");
+            if let Some(app) = apps.query([id])?.next()? {
+                entry.name = app.get(0)?;
+                entry.detail = app.get(1)?;
+            }
+        }
+        if !q.is_empty()
+            && !entry.name.to_lowercase().contains(&q)
+            && !entry.detail.to_lowercase().contains(&q)
+        {
+            continue;
+        }
+        if !q.is_empty() {
+            view.matches += 1;
+        }
+        if skipped > 0 {
+            skipped -= 1;
+            continue;
+        }
+        if view.rows.len() == PAGE {
+            view.more = true;
+            continue;
+        }
+        view.rows.push(entry);
+    }
+    Ok(view)
+}

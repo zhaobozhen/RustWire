@@ -1,0 +1,322 @@
+use rusqlite::{Connection, params};
+use rustwire_glasswire::{import, inspect, summary};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tempfile::TempDir;
+
+fn fixture() -> (TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("测试 #100%");
+    fs::create_dir_all(src.join("stats")).unwrap();
+    let db = Connection::open(src.join("glasswire.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE stats_databases(filename BLOB,timestamp INTEGER,scale INTEGER);
+        CREATE TABLE applications(id INTEGER,data BLOB);
+        CREATE TABLE hostnames(address BLOB,hostname BLOB);",
+    )
+    .unwrap();
+    let out = tmp.path().join("test.sqlite");
+    (tmp, src, out)
+}
+
+fn add(dir: &Path, step: i64, start: i64, values: &[(i64, i64, i64)]) -> PathBuf {
+    let name = format!("glasswire_stats_{step}sec_{start}.db");
+    let path = dir.join("stats").join(&name);
+    let scale = match step {
+        1 => 1,
+        30 => 2,
+        600 => 4,
+        _ => panic!(),
+    };
+    Connection::open(dir.join("glasswire.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO stats_databases VALUES(?1,?2,?3)",
+            params![name.as_bytes(), start, scale],
+        )
+        .unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE traffic_stats(timestamp INTEGER,app_id INTEGER,remote_host BLOB,
+        remote_port INTEGER,remote_host_region BLOB,protocol INTEGER,flags INTEGER,
+        inbound_bytes INTEGER,outbound_bytes INTEGER,threat_level INTEGER);",
+    )
+    .unwrap();
+    for (t, rx, tx) in values {
+        db.execute(
+            "INSERT INTO traffic_stats VALUES(?1,-17,x'FF',443,NULL,6,0,?2,?3,0)",
+            params![t, rx, tx],
+        )
+        .unwrap();
+    }
+    path
+}
+
+#[test]
+fn hierarchical_overlap_exact_boundaries_and_signed_ids() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(1, 3, 4), (29, 1, 2), (30, 2, 2)]);
+    add(&src, 30, 0, &[(0, 4, 6), (30, 1, 1)]);
+    add(&src, 600, 0, &[(0, 6, 8), (600, 4, 8)]);
+    let r = inspect(&src).unwrap();
+    assert_eq!(
+        (r.rows, r.raw_rows, r.received, r.sent, r.start, r.end),
+        (4, 7, 10, 16, 1, 1200)
+    );
+    assert_eq!((r.matched, r.finer_wins, r.coarser_wins), (2, 1, 0));
+    import(&src, &out).unwrap();
+    let bytes = fs::read(&out).unwrap();
+    assert!(import(&src, &out).unwrap().contains("新增 0"));
+    assert_eq!(bytes, fs::read(&out).unwrap());
+    let db = Connection::open(&out).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM traffic WHERE app_id=-17 AND remote_host=x'FF' AND step=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 3);
+    db.execute("DELETE FROM traffic WHERE step=600", [])
+        .unwrap();
+    assert!(summary(&out).is_err());
+    assert!(import(&src, &out).is_err());
+}
+
+#[test]
+fn conflicting_directions_do_not_mix() {
+    let (_tmp, src, _) = fixture();
+    add(&src, 1, 0, &[(1, 100, 1)]);
+    add(&src, 30, 0, &[(0, 5, 8)]);
+    let r = inspect(&src).unwrap();
+    assert_eq!((r.coarser_wins, r.received, r.sent), (1, 5, 8));
+}
+
+#[test]
+fn ambiguous_and_invalid_rows_are_rejected() {
+    for (step, rows) in [
+        (1, vec![(1, -1, 2)]),
+        (30, vec![(1, 2, 2)]),
+        (1, vec![(1, i64::MAX, 0), (2, 1, 0)]),
+        (1, vec![]),
+    ] {
+        let (_tmp, src, out) = fixture();
+        add(&src, step, 0, &rows);
+        assert!(import(&src, &out).is_err());
+        assert!(!out.exists());
+    }
+    let (_tmp, src, _) = fixture();
+    add(&src, 1, 0, &[(10, 1, 1)]);
+    add(&src, 1, 10, &[(10, 2, 2)]);
+    assert!(inspect(&src).is_err());
+}
+
+#[test]
+fn wal_and_missing_or_corrupt_shards() {
+    let (_tmp, src, out) = fixture();
+    let path = add(&src, 1, 0, &[(1, 1, 1)]);
+    let wal = path.with_file_name("glasswire_stats_1sec_0.db-wal");
+    fs::write(&wal, b"unmerged").unwrap();
+    assert!(inspect(&src).is_err());
+    fs::rename(wal, src.join("stats/glasswire_stats_1sec_99.db-wal")).unwrap();
+    assert_eq!(inspect(&src).unwrap().orphan_files, 1);
+    fs::write(&path, b"broken").unwrap();
+    assert!(import(&src, &out).is_err());
+    fs::remove_file(path).unwrap();
+    assert!(inspect(&src).is_err());
+    assert!(!out.exists());
+}
+
+#[test]
+fn failed_write_rolls_back_and_never_overwrites() {
+    let (tmp, src, out) = fixture();
+    let path = add(&src, 1, 0, &[(1, 1, 1)]);
+    assert!(import(&src, &src.join("bad.sqlite")).is_err());
+    let db = Connection::open(path).unwrap();
+    db.execute("UPDATE traffic_stats SET remote_host='not a blob'", [])
+        .unwrap();
+    drop(db);
+    assert!(import(&src, &out).is_err());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    fs::write(&out, b"keep").unwrap();
+    assert!(import(&src, &out).is_err());
+    assert_eq!(fs::read(out).unwrap(), b"keep");
+}
+
+#[test]
+fn refuses_wrong_manifest() {
+    let (_tmp, src, _) = fixture();
+    add(&src, 1, 0, &[(1, 1, 1)]);
+    fs::write(
+        src.join("SHA256.csv"),
+        "RelativePath,Bytes,SHA256\nglasswire.db,1,bad\n",
+    )
+    .unwrap();
+    assert!(inspect(&src).unwrap_err().to_string().contains("SHA256"));
+}
+
+use rustwire_glasswire::{
+    Cancel, prepare,
+    query::{Filter, query},
+};
+use std::sync::atomic::Ordering;
+
+#[test]
+fn metadata_and_filters_keep_exact_bytes() {
+    let (_tmp, src, out) = fixture();
+    let main = Connection::open(src.join("glasswire.db")).unwrap();
+    main.execute(
+        "INSERT INTO applications VALUES(-17,?)",
+        [b"\x22\x05a.exe\x32\x08C:\\a.exe".as_slice()],
+    )
+    .unwrap();
+    for host in ["a.test", "b.test", "c.test", "d.test", "e.test"] {
+        main.execute(
+            "INSERT INTO hostnames VALUES(x'080110FF808008',CAST(? AS BLOB))",
+            [host],
+        )
+        .unwrap();
+    }
+    drop(main);
+    let shard = add(
+        &src,
+        600,
+        0,
+        &[(0, 1, 2), (3600, 3, 4), (86400, 5, 6), (172800, 7, 8)],
+    );
+    let db = Connection::open(shard).unwrap();
+    db.execute("UPDATE traffic_stats SET remote_host=x'080110FF808008'", [])
+        .unwrap();
+    drop(db);
+    import(&src.join("glasswire.db"), &out).unwrap();
+    let stop = Cancel::default();
+    let mut filter = Filter {
+        start: 3670,
+        end: 172821,
+        width: 40,
+        ..Default::default()
+    };
+    let apps = query(&out, &filter, &stop).unwrap();
+    assert_eq!(apps.range, (3600, 173400));
+    assert_eq!((apps.covered, apps.rx, apps.tx), (1800, 15, 18));
+    assert_eq!(apps.rows[0].name, "a.exe");
+    assert_eq!(apps.rows[0].detail, "C:\\a.exe");
+    filter.hosts = true;
+    filter.search = "e.test".into();
+    let hosts = query(&out, &filter, &stop).unwrap();
+    assert_eq!(hosts.rows[0].name, "127.0.0.1");
+    assert!(hosts.rows[0].detail.contains("e.test"));
+    assert_eq!((hosts.rows[0].rx, hosts.rows[0].tx), (15, 18));
+    filter.app = Some(-17);
+    filter.protocol = Some(6);
+    filter.port = Some(443);
+    assert_eq!(query(&out, &filter, &stop).unwrap().rx, 15);
+    filter.port = Some(80);
+    assert!(query(&out, &filter, &stop).unwrap().rows.is_empty());
+    filter.start = 100;
+    filter.end = 100;
+    assert!(query(&out, &filter, &stop).is_err());
+}
+
+#[test]
+fn committed_wal_restores_only_on_copy() {
+    let (tmp, src, out) = fixture();
+    let shard = add(&src, 1, 0, &[(0, 2, 5)]);
+    let active = Connection::open(&shard).unwrap();
+    active.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE traffic_stats SET inbound_bytes=47;").unwrap();
+    #[cfg(windows)]
+    assert!(inspect(&src).is_err());
+    let saved = tmp.path().join("offline");
+    fs::create_dir_all(saved.join("stats")).unwrap();
+    fs::copy(src.join("glasswire.db"), saved.join("glasswire.db")).unwrap();
+    for f in fs::read_dir(src.join("stats")).unwrap() {
+        let f = f.unwrap();
+        fs::copy(f.path(), saved.join("stats").join(f.file_name())).unwrap();
+    }
+    drop(active);
+    let bytes = |dir: &Path| {
+        let mut v: Vec<_> = fs::read_dir(dir.join("stats"))
+            .unwrap()
+            .map(|f| {
+                let e = f.unwrap();
+                (e.file_name(), fs::read(e.path()).unwrap())
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let before = bytes(&saved);
+    assert_eq!(inspect(&saved).unwrap().received, 47);
+    import(&saved, &out).unwrap();
+    assert_eq!(bytes(&saved), before);
+    let single = saved.join("stats").join(shard.file_name().unwrap());
+    let preview = prepare(&single, &Cancel::default(), |_, _| {}).unwrap();
+    assert!(!preview.has_metadata());
+    assert_eq!(preview.report().received, 47);
+}
+
+#[test]
+fn pause_and_resume_does_not_duplicate_prior_shards() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(10, 23, 7)]);
+    add(&src, 1, 20, &[(30, 35, 3)]);
+    let stop = Cancel::default();
+    let result = prepare(&src, &stop, |_, _| {})
+        .unwrap()
+        .publish(&out, &stop, |step, _| {
+            if step == 1 {
+                stop.store(true, Ordering::Relaxed)
+            }
+        });
+    assert!(result.is_err());
+    assert!(!out.exists());
+    let mut steps = Vec::new();
+    let stop = Cancel::default();
+    prepare(&src, &stop, |_, _| {})
+        .unwrap()
+        .publish(&out, &stop, |step, _| steps.push(step))
+        .unwrap();
+    assert_eq!(steps[0], 1);
+    let v = query(&out, &Filter::default(), &stop).unwrap();
+    assert_eq!((v.rx, v.tx, v.covered), (58, 10, 2));
+    assert_eq!(v.rows[0].name, "应用 #-17");
+}
+
+#[test]
+fn source_changes_are_rejected_before_publication() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(0, 1, 1)]);
+    let stop = Cancel::default();
+    let plan = prepare(&src, &stop, |_, _| {}).unwrap();
+    fs::write(src.join("stats/glasswire_stats_1sec_0.db-wal"), b"changed").unwrap();
+    assert!(plan.publish(&out, &stop, |_, _| {}).is_err());
+    assert!(!out.exists());
+}
+
+#[test]
+fn unknown_columns_and_truncated_db() {
+    let (_tmp, src, out) = fixture();
+    let shard = add(&src, 1, 0, &[(0, 1, 1)]);
+    let bytes = fs::read(&shard).unwrap();
+    Connection::open(&shard)
+        .unwrap()
+        .execute_batch("ALTER TABLE traffic_stats DROP COLUMN flags")
+        .unwrap();
+    assert!(inspect(&src).is_err());
+    fs::write(&shard, &bytes[..bytes.len() / 2]).unwrap();
+    assert!(import(&src, &out).is_err());
+    assert!(!out.exists());
+}
+
+#[test]
+fn same_fingerprint_rejected_if_destination_is_different_or_broken() {
+    let (_tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(0, 1, 1)]);
+    import(&src, &out).unwrap();
+    let original = fs::read(&out).unwrap();
+    add(&src, 1, 1, &[(1, 1, 1)]);
+    assert!(import(&src, &out).is_err());
+    assert_eq!(fs::read(&out).unwrap(), original);
+}
