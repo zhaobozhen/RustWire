@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod calendar;
 mod chart;
+mod connections;
 mod format;
 mod library;
 mod monitor;
@@ -31,7 +32,8 @@ actions!(
         FocusGraph,
         ShowApps,
         ShowHosts,
-        ShowHistory
+        ShowHistory,
+        ShowConnections
     ]
 );
 
@@ -57,6 +59,7 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("ctrl-1", ShowHistory, None),
             KeyBinding::new("ctrl-2", ShowApps, None),
             KeyBinding::new("ctrl-3", ShowHosts, None),
+            KeyBinding::new("ctrl-4", ShowConnections, None),
         ]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

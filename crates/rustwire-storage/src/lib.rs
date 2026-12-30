@@ -30,6 +30,11 @@ CREATE TABLE IF NOT EXISTS gaps(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS gap_end ON gaps(end);
 CREATE TABLE IF NOT EXISTS days(day INTEGER PRIMARY KEY,rx INTEGER NOT NULL,tx INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS aliases(
+ host BLOB NOT NULL,name TEXT NOT NULL,seen INTEGER NOT NULL,
+ PRIMARY KEY(host,name,seen)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS alias_time ON aliases(seen);
 CREATE TABLE IF NOT EXISTS interfaces(luid TEXT PRIMARY KEY,name TEXT,physical INTEGER,last_seen INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS service(id INTEGER PRIMARY KEY CHECK(id=1), last INTEGER NOT NULL,rows INTEGER NOT NULL) STRICT;
 INSERT OR IGNORE INTO service VALUES(1,0,0);
@@ -233,6 +238,12 @@ impl Store {
         };
         if let Some(reason) = &issue {
             gap(&tx, now, now + 1, reason)?;
+        }
+        if !tick.aliases.is_empty() {
+            let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO aliases VALUES(?,?,?)")?;
+            for alias in &tick.aliases {
+                insert.execute(params![ip_blob(alias.ip), alias.name, alias.seen])?;
+            }
         }
         if self.cache.len() > 8192 {
             self.cache.clear()

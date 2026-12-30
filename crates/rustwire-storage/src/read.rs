@@ -215,6 +215,10 @@ impl Reader {
         let mut apps = self.db.prepare("SELECT name,path FROM apps WHERE id=?")?;
         let needle = f.search.trim().to_lowercase();
         let mut entries = Vec::new();
+        let mut aliases = self.db.prepare(
+            "SELECT name,max(seen) stamp FROM aliases WHERE host=?1 AND seen>=?2 AND seen<?3
+               GROUP BY name ORDER BY stamp DESC,name LIMIT 16",
+        )?;
         for (key, (rx, tx)) in counts {
             let mut row = Entry {
                 rx,
@@ -233,6 +237,25 @@ impl Reader {
                 }
                 Key::Host(raw) => {
                     row.name = blob_ip(&raw).context("无效地址")?.to_string();
+                    let names = aliases
+                        .query_map(params![&raw, span.0 - 300, span.1], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    if !names.is_empty() {
+                        row.detail = names
+                            .into_iter()
+                            .filter_map(|(name, t)| {
+                                let dt = chrono::DateTime::from_timestamp(t, 0)?;
+                                Some(format!(
+                                    "{} · 系统 DNS {}",
+                                    name,
+                                    dt.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    }
                     row.host = Some(raw);
                 }
             }

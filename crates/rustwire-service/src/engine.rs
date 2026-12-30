@@ -15,6 +15,7 @@ use std::{
 
 pub struct Shared {
     status: Mutex<Status>,
+    rates: Mutex<Vec<rustwire_core::WireRate>>,
     wake: Condvar,
     root: PathBuf,
 }
@@ -22,6 +23,7 @@ impl Shared {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            rates: Default::default(),
             status: Mutex::new(Status {
                 version: env!("CARGO_PKG_VERSION").into(),
                 service_started: now(),
@@ -46,6 +48,19 @@ impl Shared {
                 }
                 Ok(Reply::Status(data.clone()))
             }
+            Request::Rates { after, revision } => {
+                let s = self.status.lock().unwrap_or_else(|e| e.into_inner());
+                anyhow::ensure!(revision == 0 || s.generation == revision, "连接快照已过期");
+                let all = self.rates.lock().unwrap_or_else(|e| e.into_inner());
+                anyhow::ensure!(after <= all.len(), "分页越界");
+                let end = (after + 512).min(all.len());
+                Ok(Reply::Rates {
+                    at: s.at,
+                    revision: s.generation,
+                    next: (end < all.len()).then_some(end),
+                    rows: all[after..end].to_vec(),
+                })
+            }
             Request::History(f) => Ok(Reply::History(Reader::open(&self.root)?.query(&f)?)),
             Request::Coverage => Ok(Reply::Coverage(Reader::open(&self.root)?.coverage()?)),
             Request::Detail { filter, app, host } => Ok(Reply::Detail(
@@ -64,6 +79,17 @@ impl Shared {
         s.at = tick.at;
         s.state = tick.state.clone();
         s.process_events = tick.process_events;
+        s.dns_available = tick.dns_available;
+        *self.rates.lock().unwrap_or_else(|e| e.into_inner()) = tick
+            .flows
+            .iter()
+            .map(|f| rustwire_core::WireRate {
+                pid: f.app.pid,
+                created: f.app.created,
+                endpoints: f.endpoints,
+                bytes: f.bytes,
+            })
+            .collect();
         s.interfaces = tick.interfaces.clone();
         s.totals = tick.total().unwrap_or_default();
         s.loopback = tick.loopback;

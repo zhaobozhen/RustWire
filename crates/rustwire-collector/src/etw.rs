@@ -14,6 +14,7 @@ use windows_sys::{
     core::{GUID, w},
 };
 
+const DNS: GUID = GUID::from_u128(0x1c95126e_7eea_49a9_a3fe_a378b03ddb4d);
 const NETWORK: GUID = GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153a88);
 const PROCESS: GUID = GUID::from_u128(0x22fb2cd6_0e7b_422b_a0c7_2fad1fd0e716);
 const MAX_KEYS: usize = 65536;
@@ -32,6 +33,7 @@ pub(super) struct Key {
 pub(super) struct Pending {
     pub traffic: HashMap<Key, (u64, Bytes)>,
     pub processes: Vec<Lifetime>,
+    pub names: Vec<rustwire_core::Alias>,
     births: HashMap<u32, u64>,
     pub lost: u64,
     pub loopback: Bytes,
@@ -100,6 +102,66 @@ fn property(record: &EVENT_RECORD, name: *const u16) -> Option<Vec<u8>> {
         (TdhGetProperty(record, 0, null(), 1, &field, len, data.as_mut_ptr()) == 0).then_some(data)
     }
 }
+fn dns(record: &EVENT_RECORD) -> Option<Vec<rustwire_core::Alias>> {
+    let field =
+        |key| -> Option<u32> { Some(u32::from_le_bytes(property(record, key)?.try_into().ok()?)) };
+    if field(w!("QueryStatus"))? != 0 || !matches!(field(w!("QueryType"))?, 1 | 28) {
+        return None;
+    }
+    let text = |key| -> Option<String> {
+        let bytes = property(record, key)?;
+        if bytes.len() > 16 * 1024 {
+            return None;
+        }
+        String::from_utf16(
+            &bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|v| u16::from_le_bytes(*v))
+                .take_while(|u| *u != 0)
+                .collect::<Vec<_>>(),
+        )
+        .ok()
+    };
+    let name = text(w!("QueryName"))?;
+    let result = text(w!("QueryResults"))?;
+    Some(aliases(
+        &name,
+        &result,
+        seconds(record.EventHeader.TimeStamp as u64),
+    ))
+}
+
+fn aliases(name: &str, answers: &str, seen: i64) -> Vec<rustwire_core::Alias> {
+    let name = name.trim_end_matches('.').to_lowercase();
+    if name.is_empty()
+        || name.len() > 253
+        || name.parse::<IpAddr>().is_ok()
+        || name.split('.').any(|s| {
+            s.is_empty()
+                || s.len() > 63
+                || !s
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        })
+    {
+        return vec![];
+    }
+    answers
+        .split([';', ',', ' '])
+        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .take(32)
+        .map(|ip| rustwire_core::Alias {
+            ip,
+            name: name.clone(),
+            seen,
+        })
+        .collect()
+}
+
 fn lifetime(record: &EVENT_RECORD) -> Option<Lifetime> {
     let pid = u32::from_le_bytes(property(record, w!("ProcessID"))?.try_into().ok()?);
     let created = u64::from_le_bytes(property(record, w!("CreateTime"))?.try_into().ok()?);
@@ -139,6 +201,14 @@ unsafe extern "system" fn record(raw: *mut EVENT_RECORD) {
     let buffer = unsafe { &*rec.UserContext.cast::<Mutex<Pending>>() };
     let header = rec.EventHeader;
     let id = header.EventDescriptor.Id;
+    if same(header.ProviderId, DNS) && id == 3008 {
+        let completed = dns(rec).unwrap_or_default();
+        let mut p = buffer.lock().unwrap_or_else(|e| e.into_inner());
+        if p.names.len() + completed.len() <= 4096 {
+            p.names.extend(completed)
+        }
+        return;
+    }
     if same(header.ProviderId, PROCESS) && matches!(id, 1 | 2) {
         if let Some(life) = lifetime(rec) {
             let mut p = buffer.lock().unwrap_or_else(|e| e.into_inner());
@@ -232,6 +302,7 @@ pub(super) struct Trace {
     buffer: Shared,
     lost: u64,
     pub process_events: bool,
+    pub dns_available: bool,
 }
 impl Trace {
     pub fn start() -> Result<Self, CaptureState> {
@@ -253,6 +324,7 @@ impl Trace {
             buffer: buffer.clone(),
             lost: 0,
             process_events: false,
+            dns_available: false,
         };
         let enable = |guid: &GUID, mask| unsafe {
             EnableTraceEx2(
@@ -271,6 +343,37 @@ impl Trace {
             return Err(error(status));
         }
         trace.process_events = enable(&PROCESS, 0x10) == 0;
+        // Subscribe to DNS completion metadata only, never payloads. Failure
+        // leaves the IP-only view available, without any extra DNS requests.
+        let filter = EVENT_FILTER_EVENT_ID {
+            FilterIn: true,
+            Reserved: 0,
+            Count: 1,
+            Events: [3008],
+        };
+        let mut item = EVENT_FILTER_DESCRIPTOR {
+            Ptr: std::ptr::addr_of!(filter) as u64,
+            Size: size_of::<EVENT_FILTER_EVENT_ID>() as u32,
+            Type: EVENT_FILTER_TYPE_EVENT_ID,
+        };
+        let parameters = ENABLE_TRACE_PARAMETERS {
+            Version: ENABLE_TRACE_PARAMETERS_VERSION_2,
+            EnableFilterDesc: &mut item,
+            FilterDescCount: 1,
+            ..Default::default()
+        };
+        trace.dns_available = unsafe {
+            EnableTraceEx2(
+                control,
+                &DNS,
+                EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                5,
+                0,
+                0,
+                3000,
+                &parameters,
+            )
+        } == 0;
         let mut config = EVENT_TRACE_LOGFILEW {
             LoggerName: name.as_mut_ptr(),
             Context: Arc::as_ptr(&buffer).cast_mut().cast(),
@@ -345,6 +448,18 @@ impl Drop for Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dns_only_parses_resolved_addresses() {
+        let hosts = aliases(
+            "cdn.Example.test.",
+            "type: 5 other.test;203.0.113.9;::ffff:192.0.2.10;2001:db8::1;127.0.0.1",
+            13,
+        );
+        assert_eq!(hosts.len(), 3);
+        assert_eq!(hosts[0].name, "cdn.example.test");
+        assert_eq!(hosts[1].ip.to_string(), "192.0.2.10");
+        assert!(aliases("bad/name", "192.0.2.1", 1).is_empty());
+    }
     #[test]
     fn eight_manifests_and_direction() {
         for (send, recv, protocol, ip6) in [

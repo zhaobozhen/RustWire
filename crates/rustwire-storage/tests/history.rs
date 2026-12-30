@@ -165,3 +165,45 @@ fn old_tcp_peer_is_unknown_instead_of_the_local_interface() {
     let known = v.rows.iter().find(|r| r.host.is_some()).unwrap();
     assert_eq!((known.rx, known.tx), (10, 6));
 }
+
+#[test]
+fn time_scoped_dns_is_a_candidate_not_a_replacement_for_an_ip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    let mut t = tick(T);
+    let ip = t.flows[0].endpoints.remote.ip();
+    for (name, seen) in [
+        ("alpha.example", T - 2),
+        ("beta.example", T - 5),
+        ("irrelevant.example", T - 500),
+    ] {
+        t.aliases.push(rustwire_core::Alias {
+            ip,
+            name: name.into(),
+            seen,
+        })
+    }
+    store.record(&t).unwrap();
+    store.record(&tick(T + 601)).unwrap();
+    let reader = Reader::open(tmp.path()).unwrap();
+    let f = Filter {
+        hosts: true,
+        start: T,
+        end: T + 1,
+        ..filter()
+    };
+    let view = reader.query(&f).unwrap();
+    assert_eq!(view.rows[0].name, "203.0.113.2");
+    for field in ["alpha.example", "beta.example", "系统 DNS"] {
+        assert!(view.rows[0].detail.contains(field))
+    }
+    assert!(!view.rows[0].detail.contains("irrelevant"));
+    let bare = reader
+        .query(&Filter {
+            start: T + 600,
+            end: T + 602,
+            ..f
+        })
+        .unwrap();
+    assert!(bare.rows[0].detail.is_empty());
+}

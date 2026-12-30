@@ -7,10 +7,11 @@ use crate::{
 use gpui_component::{ActiveTheme, Sizable, input::Input, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
 
-const TABS: [(Page, &str, I); 5] = [
+const TABS: [(Page, &str, I); 6] = [
     (Page::History, "历史", I::ChartSpline),
     (Page::Apps, "应用", I::AppWindow),
     (Page::Hosts, "主机", I::Globe),
+    (Page::Connections, "连接", I::ArrowLeftRight),
     (Page::Adapters, "网卡", I::Network),
     (Page::Settings, "设置", I::Settings),
 ];
@@ -40,20 +41,24 @@ impl Desktop {
                 |bar| {
                     bar.child(
                         div().w(px(search_width)).child(
-                            Input::new(&self.search)
-                                .small()
-                                .h(px(31.))
-                                .cleanable(true)
-                                .prefix(icon(I::Search, 15.).text_color(p.muted))
-                                .when(width > 950., |i| {
-                                    i.suffix(
-                                        label("Ctrl+F", p.muted)
-                                            .px(px(4.))
-                                            .rounded(px(3.))
-                                            .border_1()
-                                            .border_color(p.stroke),
-                                    )
-                                }),
+                            Input::new(if self.page == Page::Connections {
+                                &self.connection_search
+                            } else {
+                                &self.search
+                            })
+                            .small()
+                            .h(px(31.))
+                            .cleanable(true)
+                            .prefix(icon(I::Search, 15.).text_color(p.muted))
+                            .when(width > 950., |i| {
+                                i.suffix(
+                                    label("Ctrl+F", p.muted)
+                                        .px(px(4.))
+                                        .rounded(px(3.))
+                                        .border_1()
+                                        .border_color(p.stroke),
+                                )
+                            }),
                         ),
                     )
                 },
@@ -69,8 +74,8 @@ impl Desktop {
         };
         for (id, (page, name, ico)) in TABS.into_iter().enumerate() {
             let active = self.page == page;
-            let disabled =
-                self.current.is_none() && !matches!(page, Page::Settings | Page::Adapters);
+            let disabled = self.current.is_none()
+                && !matches!(page, Page::Settings | Page::Adapters | Page::Connections);
             let name = if page == Page::History && self.is_native() {
                 "流量"
             } else {
@@ -124,8 +129,10 @@ impl Desktop {
     }
 
     fn toolbar(&self, p: Skin, width: f32, side: bool, cx: &mut Context<Self>) -> Div {
-        let reading =
-            !matches!(self.page, Page::Settings | Page::Adapters) && self.current.is_some();
+        let reading = !matches!(
+            self.page,
+            Page::Settings | Page::Adapters | Page::Connections
+        ) && self.current.is_some();
         row()
             .h(px(40.))
             .flex_shrink_0()
@@ -342,7 +349,7 @@ impl Desktop {
             line = line.child("正在读取历史库…")
         } else if self.transfer.working() {
             line = line.child("正在处理备份…")
-        } else if self.is_native() || self.page == Page::Adapters {
+        } else if self.is_native() || matches!(self.page, Page::Adapters | Page::Connections) {
             let m = &self.monitor;
             line = line
                 .child(sq(if m.ok() { p.teal } else { p.warning }))
@@ -449,6 +456,10 @@ impl Desktop {
     }
 
     fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Connections && self.focus.is_focused(w) {
+            self.connection_key(&e.keystroke.key, w, cx);
+            return;
+        }
         if !self.focus.is_focused(w) || self.page == Page::Settings || self.current.is_none() {
             return;
         }
@@ -499,6 +510,8 @@ impl Render for Desktop {
             .child(self.toolbar(p, width, side, cx));
         if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
+        } else if self.page == Page::Connections {
+            main = main.child(self.connections_page(p, work, cx));
         } else if self.page == Page::Adapters {
             main = main.child(self.adapters(p, work, cx));
         } else if self.custom && self.current.is_some() {
@@ -545,8 +558,11 @@ impl Render for Desktop {
             }))
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &Find, w, cx| {
-                if s.current.is_some() {
-                    if s.page == Page::Settings {
+                if s.page == Page::Connections {
+                    s.connection_search.update(cx, |v, cx| v.focus(w, cx));
+                    cx.notify()
+                } else if s.current.is_some() {
+                    if matches!(s.page, Page::Adapters | Page::Settings) {
                         s.page = Page::History
                     }
                     s.search.update(cx, |v, cx| v.focus(w, cx));
@@ -559,6 +575,11 @@ impl Render for Desktop {
             )
             .on_action(cx.listener(|s, _: &ShowApps, w, cx| s.change_page(Page::Apps, w, cx)))
             .on_action(cx.listener(|s, _: &ShowHosts, w, cx| s.change_page(Page::Hosts, w, cx)))
+            .on_action(
+                cx.listener(|s, _: &ShowConnections, w, cx| {
+                    s.change_page(Page::Connections, w, cx)
+                }),
+            )
             .on_action(cx.listener(|s, _: &ShowHistory, w, cx| s.change_page(Page::History, w, cx)))
             .on_action(cx.listener(|s, _: &TogglePanel, _, cx| s.toggle_panel(cx)))
             .on_action(cx.listener(|s, _: &ToggleNavigation, _, cx| s.toggle_side(cx)))

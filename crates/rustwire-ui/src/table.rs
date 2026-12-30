@@ -395,7 +395,11 @@ impl Desktop {
                             if e.app.is_some() {
                                 "应用路径"
                             } else {
-                                "备份中的域名映射"
+                                if self.is_native() {
+                                    "候选域名与解析时间"
+                                } else {
+                                    "备份中的域名映射"
+                                }
                             },
                             p.muted,
                         ))

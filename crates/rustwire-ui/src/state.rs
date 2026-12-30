@@ -29,6 +29,7 @@ pub enum Page {
     Apps,
     Hosts,
     Adapters,
+    Connections,
     Settings,
 }
 
@@ -76,6 +77,8 @@ pub struct Desktop {
     pub monitor: crate::monitor::Monitor,
     pub focus: FocusHandle,
     pub search: Entity<InputState>,
+    pub connection_search: Entity<InputState>,
+    pub connections: crate::connections::Connections,
     pub from: Entity<InputState>,
     pub to: Entity<InputState>,
     pub custom: bool,
@@ -170,6 +173,8 @@ impl Desktop {
             monitor: Default::default(),
             focus,
             search,
+            connection_search: crate::connections::search_input(window, cx),
+            connections: Default::default(),
             from,
             to,
             custom: false,
@@ -539,13 +544,21 @@ impl Desktop {
         }
     }
     pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
-        if self.current.is_none() && !matches!(page, Page::Settings | Page::Adapters) {
+        if self.current.is_none()
+            && !matches!(page, Page::Settings | Page::Adapters | Page::Connections)
+        {
             return;
         }
         if self.page == Page::Settings && page != Page::Settings && !self.transfer.working() {
             self.clear_job(cx)
         }
+        if self.page == Page::Connections && page != Page::Connections {
+            self.connections.cancel()
+        }
         self.page = page;
+        if page == Page::Connections {
+            self.refresh_connections(true, cx)
+        }
         self.custom = false;
         self.focus.focus(w, cx);
         if page == Page::Apps || page == Page::Hosts {
@@ -738,6 +751,10 @@ impl Desktop {
         self.request(cx, false);
     }
     pub fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Connections {
+            self.connection_back(w, cx);
+            return;
+        }
         if self.custom {
             self.custom = false
         } else if self.page == Page::Settings {

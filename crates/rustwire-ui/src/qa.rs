@@ -47,6 +47,54 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     s.prefs.theme = theme;
                     s.apply_theme(window, cx);
                     match scene.as_str() {
+                        "connections" | "conn-detail" => {
+                            use rustwire_collector::connections::{
+                                Connection, Snapshot, SocketKey,
+                            };
+                            let mut data = Snapshot::default();
+                            for i in 1..=36u32 {
+                                let udp = i % 4 == 2;
+                                let name = [
+                                    "Orbit Browser.exe",
+                                    "LaunchHost.exe",
+                                    "Paper Plane.exe",
+                                    "飞帆云盘.exe",
+                                    "Mosaic Studio.exe",
+                                ][i as usize % 5];
+                                let row = Connection {
+                                    key: SocketKey {
+                                        pid: 1200 + i,
+                                        birth: 133900000000000000,
+                                        local: format!("192.0.2.3:{}", 49000 + i).parse().unwrap(),
+                                        remote: (!udp && i % 5 != 0)
+                                            .then(|| format!("203.0.113.{i}:443").parse().unwrap()),
+                                        protocol: if udp { 17 } else { 6 },
+                                    },
+                                    app: rustwire_core::Process {
+                                        pid: 1200 + i,
+                                        created: 133900000000000000,
+                                        path: format!(r"C:\Program Files\Sample\{name}"),
+                                    },
+                                    state: if udp {
+                                        0
+                                    } else if i % 5 == 0 {
+                                        2
+                                    } else {
+                                        5
+                                    },
+                                    bytes: (i % 3 == 1).then(|| rustwire_core::Bytes {
+                                        rx: 42920 * i as u64,
+                                        tx: 15400,
+                                    }),
+                                };
+                                data.rows.push(row)
+                            }
+                            if scene == "conn-detail" {
+                                s.connections.picked = data.rows.first().cloned();
+                            }
+                            s.connections.replace(data, true);
+                            s.page = Page::Connections;
+                        }
                         "dashboard" | "nics" => {
                             let m = &mut s.monitor;
                             m.available = true;
@@ -336,6 +384,23 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         key!("escape");
         key!("end");
         verify!("resume timeline", |s| s.monitor.follow);
+        key!("ctrl-4");
+        cx.background_executor()
+            .timer(Duration::from_millis(1500))
+            .await;
+        verify!("system connection snapshot", |s| s.page
+            == Page::Connections
+            && s.connections.visible() > 0
+            && s.connections.table.missing == 0);
+        key!("space");
+        settle(cx, entity).await;
+        verify!("pause connections", |s| s.connections.paused);
+        key!("down");
+        settle(cx, entity).await;
+        verify!("select connection", |s| s.connections.picked.is_some());
+        key!("escape");
+        key!("ctrl-1");
+        verify!("exit connection page", |s| s.page == Page::History);
         return trace;
     }
     if scene == "drop" {

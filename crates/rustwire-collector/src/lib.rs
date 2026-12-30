@@ -1,5 +1,6 @@
 //! Windows-only network metadata. No packet payloads or active DNS lookups.
 mod adapters;
+pub mod connections;
 mod etw;
 mod process;
 pub use adapters::AdapterMonitor;
@@ -15,6 +16,7 @@ pub struct Collector {
     retry: Instant,
     adapters: AdapterMonitor,
     processes: process::Cache,
+    names: std::collections::VecDeque<rustwire_core::Alias>,
     last_time: i64,
     last_awake: u64,
 }
@@ -37,6 +39,7 @@ impl Collector {
             retry: Instant::now(),
             adapters: AdapterMonitor::default(),
             processes: process::Cache::default(),
+            names: Default::default(),
             last_time: now(),
             last_awake: awake(),
         };
@@ -87,6 +90,11 @@ impl Collector {
             let pending = trace.drain();
             tick.lost = pending.lost;
             tick.process_events = trace.process_events;
+            tick.dns_available = trace.dns_available;
+            self.names.extend(pending.names);
+            while self.names.len() > 8192 {
+                self.names.pop_front();
+            }
             self.processes.update(pending.processes);
             let mut resolved = std::collections::HashMap::new();
             tick.loopback = pending.loopback;
@@ -107,6 +115,24 @@ impl Collector {
                 });
             }
             self.processes.expire(time);
+            // Discard uncorrelated queries. Even correlated records are IP-level
+            // candidates rather than proof that a particular app used the name.
+            let active = tick
+                .flows
+                .iter()
+                .map(|f| f.endpoints.remote.ip().to_canonical())
+                .collect::<std::collections::HashSet<_>>();
+            self.names.retain(|entry| {
+                if entry.seen < time - 300 || entry.seen > time + 1 {
+                    return false;
+                }
+                if active.contains(&entry.ip) {
+                    tick.aliases.push(entry.clone());
+                    false
+                } else {
+                    true
+                }
+            });
         }
         if stalled {
             for adapter in &mut tick.interfaces {

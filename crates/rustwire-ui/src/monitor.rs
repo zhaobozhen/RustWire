@@ -219,6 +219,10 @@ impl Desktop {
         if !w.is_visible() && !cfg!(feature = "ui-qa") {
             return;
         }
+        if self.page == Page::Connections {
+            self.refresh_connections(false, cx);
+            return;
+        }
         if let Some(b) = self
             .current
             .as_mut()

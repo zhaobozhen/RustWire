@@ -83,6 +83,8 @@ pub struct Status {
     pub bounds: Option<(i64, i64)>,
     pub service_started: i64,
     pub stored_rows: u64,
+    #[serde(default)]
+    pub dns_available: bool,
     pub version: String,
 }
 /// Requests never carry file paths, free-form expressions, or column names.
@@ -100,6 +102,10 @@ pub enum Request {
         host: Option<Vec<u8>>,
     },
     Coverage,
+    Rates {
+        after: usize,
+        revision: u64,
+    },
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Reply {
@@ -107,6 +113,12 @@ pub enum Reply {
     History(View),
     Detail(Detail),
     Coverage(Vec<(i64, i64)>),
+    Rates {
+        at: i64,
+        revision: u64,
+        next: Option<usize>,
+        rows: Vec<WireRate>,
+    },
     Error(String),
 }
 impl Filter {
@@ -141,6 +153,7 @@ impl Request {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::History(f) => f.validate()?,
+            Self::Rates { after, .. } => ensure!(*after <= 65536, "连接分页越界"),
             Self::Detail { filter, app, host } => {
                 filter.validate()?;
                 ensure!(
@@ -239,6 +252,19 @@ impl Endpoints {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WireRate {
+    pub pid: u32,
+    pub created: u64,
+    pub endpoints: Endpoints,
+    pub bytes: Bytes,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Alias {
+    pub ip: IpAddr,
+    pub name: String,
+    pub seen: i64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Flow {
     pub at: i64,
     pub app: Process,
@@ -278,6 +304,8 @@ pub struct Tick {
     pub at: i64,
     pub state: CaptureState,
     pub flows: Vec<Flow>,
+    pub aliases: Vec<Alias>,
+    pub dns_available: bool,
     pub interfaces: Vec<Interface>,
     pub lost: u64,
     pub dropped: u64,
