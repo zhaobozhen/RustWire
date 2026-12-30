@@ -1,7 +1,10 @@
 use crate::{range, regular, shard_path};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params, params_from_iter, types::Value};
-use rustwire_core::{Detail, Entry, Filter, Gap, PAGE, Port, Sample, View, blob_ip};
+use rustwire_core::{
+    CoverageRun, Detail, Entry, Filter, Gap, OVERVIEW_WIDTH, Overview, PAGE, Port, Sample, View,
+    blob_ip,
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -43,6 +46,21 @@ fn add(a: &mut i64, b: i64) -> Result<()> {
     *a = a.checked_add(b).context("统计数值溢出")?;
     Ok(())
 }
+fn extend_runs(runs: &mut Vec<CoverageRun>, t: i64, step: i64, observed: i64) -> Result<()> {
+    let end = t.checked_add(step).context("采样时间超出范围")?;
+    if let Some((a, z, n)) = runs.last_mut() {
+        ensure!(*z <= t, "采样时间重叠");
+        if *z == t && *z - *a == *n && step == observed {
+            *z = end;
+            *n = end - *a;
+            return Ok(());
+        }
+    }
+    ensure!(runs.len() < 80_000, "间断数量过多，无法返回概览");
+    runs.push((t, end, observed));
+    Ok(())
+}
+
 fn conditions(f: &Filter, span: (i64, i64)) -> (String, Vec<Value>) {
     let mut args = vec![Value::Integer(span.0), Value::Integer(span.1)];
     let mut cond = "t>=?1 AND t<?2".to_owned();
@@ -80,11 +98,14 @@ impl Reader {
             .map(|r| shard_path(&self.root, r?))
             .collect()
     }
+    /// Compatibility for clients which can only represent precise ranges.
+    /// Do not imply the entire bucket was observed when seconds < step.
     pub fn coverage(&self) -> Result<Vec<(i64, i64)>> {
         let mut data: Vec<(i64, i64)> = Vec::new();
         for path in self.parts(0, i64::MAX)? {
             let db = open(&path)?;
-            let mut s = db.prepare("SELECT t,step FROM coverage WHERE seconds>0 ORDER BY t")?;
+            let mut s =
+                db.prepare("SELECT t,step FROM coverage WHERE seconds=step AND step>0 ORDER BY t")?;
             let mut rows = s.query([])?;
             while let Some(row) = rows.next()? {
                 let (a, step): (i64, i64) = (row.get(0)?, row.get(1)?);
@@ -139,7 +160,22 @@ impl Reader {
             UNION ALL SELECT t,step,app,host,port,proto,0,tx FROM flow WHERE t<{cut} AND proto=6 AND tx>0
             UNION ALL SELECT t,step,app,X'',-1,proto,rx,0 FROM flow WHERE t<{cut} AND proto=6 AND rx>0)"))
     }
+    pub fn overview(&self) -> Result<Overview> {
+        let mut runs = Vec::new();
+        let f = Filter {
+            width: OVERVIEW_WIDTH,
+            ..Default::default()
+        };
+        let view = self.load(&f, Some(&mut runs))?;
+        Ok(Overview {
+            points: view.points,
+            runs,
+        })
+    }
     pub fn query(&self, f: &Filter) -> Result<View> {
+        self.load(f, None)
+    }
+    fn load(&self, f: &Filter, mut runs: Option<&mut Vec<CoverageRun>>) -> Result<View> {
         let (bounds, span) = self.span(f)?;
         let mut view = View {
             bounds,
@@ -148,54 +184,95 @@ impl Reader {
             ..Default::default()
         };
         let (a, z) = span;
-        let mut gaps=self.db.prepare("SELECT start,end,reason FROM gaps WHERE end>?1 AND start<?2 ORDER BY start DESC LIMIT 1000")?;
-        view.gaps = gaps
-            .query_map(params![a, z], |r| {
-                Ok(Gap {
-                    start: r.get(0)?,
-                    end: r.get(1)?,
-                    reason: r.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
+        if runs.is_none() {
+            let mut gaps=self.db.prepare("SELECT start,end,reason FROM gaps WHERE end>?1 AND start<?2 ORDER BY start DESC LIMIT 1000")?;
+            view.gaps = gaps
+                .query_map(params![a, z], |r| {
+                    Ok(Gap {
+                        start: r.get(0)?,
+                        end: r.get(1)?,
+                        reason: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+        }
         let (cond, args) = conditions(f, span);
-        let data = self.dataset(span.0)?;
+        // No object grouping, DNS lookup or historical TCP re-projection
+        // is necessary for the whole-source navigator.
+        let data = if runs.is_some() {
+            "flow".into()
+        } else {
+            self.dataset(span.0)?
+        };
         let key = if f.hosts { "host" } else { "app" };
         let mut counts: HashMap<Key, (i64, i64)> = HashMap::new();
+        let mut last_end = a;
         for path in self.parts(a, z)? {
             let db = open(&path)?;
             db.execute_batch("BEGIN")?;
-            let mut sql = db.prepare(&format!(
-                "SELECT {key},SUM(rx),SUM(tx) FROM {data} WHERE {cond} GROUP BY {key}"
-            ))?;
-            let mut rows = sql.query(params_from_iter(&args))?;
-            while let Some(row) = rows.next()? {
-                let k = if f.hosts {
-                    Key::Host(row.get(0)?)
-                } else {
-                    Key::App(row.get(0)?)
-                };
-                let count = counts.entry(k).or_default();
-                add(&mut count.0, row.get(1)?)?;
-                add(&mut count.1, row.get(2)?)?;
-                ensure!(counts.len() <= 500_000, "对象过多，请缩小时间范围");
+            if runs.is_none() {
+                let mut sql = db.prepare(&format!(
+                    "SELECT {key},SUM(rx),SUM(tx) FROM {data} WHERE {cond} GROUP BY {key}"
+                ))?;
+                let mut rows = sql.query(params_from_iter(&args))?;
+                while let Some(row) = rows.next()? {
+                    let k = if f.hosts {
+                        Key::Host(row.get(0)?)
+                    } else {
+                        Key::App(row.get(0)?)
+                    };
+                    let count = counts.entry(k).or_default();
+                    add(&mut count.0, row.get(1)?)?;
+                    add(&mut count.1, row.get(2)?)?;
+                    ensure!(counts.len() <= 500_000, "对象过多，请缩小时间范围");
+                }
             }
-            let mut timeline=db.prepare(&format!("SELECT c.t,c.step,c.seconds,coalesce(b.rx,0),coalesce(b.tx,0) FROM coverage c LEFT JOIN
-            (SELECT t,sum(rx) rx,sum(tx) tx FROM {data} WHERE {cond} GROUP BY t) b ON b.t=c.t
-            WHERE c.t>=?1 AND c.t<?2 ORDER BY c.t"))?;
-            let mut rows = timeline.query(params_from_iter(&args))?;
+            // Both streams are ordered on the leading columns of the
+            // WITHOUT ROWID keys. Do not materialize a month-sized LEFT JOIN:
+            // besides the scratch space, it would silently hide orphan bytes.
+            let mut traffic=db.prepare(&format!(
+                "SELECT t,step,sum(rx),sum(tx) FROM {data} WHERE {cond} GROUP BY t,step ORDER BY t,step"
+            ))?;
+            let mut volumes = traffic.query_map(params_from_iter(&args), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            let mut volume = volumes.next().transpose()?;
+            let mut timeline =
+                db.prepare("SELECT t,step,seconds FROM coverage WHERE t>=?1 AND t<?2 ORDER BY t")?;
+            let mut rows = timeline.query([a, z])?;
             while let Some(r) = rows.next()? {
                 let t: i64 = r.get(0)?;
-                let point = Point {
+                let mut point = Point {
                     step: r.get(1)?,
                     observed: r.get(2)?,
-                    rx: r.get(3)?,
-                    tx: r.get(4)?,
+                    ..Default::default()
                 };
                 ensure!(
-                    point.observed > 0 && point.observed <= point.step,
-                    "采样时长无效"
+                    matches!(point.step, 1 | 30 | 600 | 3600)
+                        && point.observed > 0
+                        && point.observed <= point.step
+                        && last_end <= t
+                        && t <= z - point.step,
+                    "采样时长无效或存在重叠"
                 );
+                last_end = t + point.step;
+                if let Some((at, step, rx, tx)) = volume {
+                    ensure!(at >= t, "流量记录缺少时间桶");
+                    if at == t {
+                        ensure!(step == point.step, "流量记录与时间桶精度不匹配");
+                        point.rx = rx;
+                        point.tx = tx;
+                        volume = volumes.next().transpose()?;
+                    }
+                }
+                if let Some(runs) = runs.as_deref_mut() {
+                    extend_runs(runs, t, point.step, point.observed)?;
+                }
                 let col = &mut view.points[((t - a) * f.width as i64 / (z - a)) as usize];
                 if col.end == 0 {
                     col.time = t
@@ -212,8 +289,18 @@ impl Reader {
                 add(&mut view.rx, point.rx)?;
                 add(&mut view.tx, point.tx)?;
             }
+            ensure!(volume.is_none(), "流量记录缺少末尾时间桶");
         }
 
+        if runs.is_some() {
+            return Ok(view);
+        }
+        let (mut rx, mut tx) = (0, 0);
+        for &(down, up) in counts.values() {
+            add(&mut rx, down)?;
+            add(&mut tx, up)?;
+        }
+        ensure!((rx, tx) == (view.rx, view.tx), "流量分项与时间轴不一致");
         let mut apps = self.db.prepare("SELECT name,path FROM apps WHERE id=?")?;
         let needle = f.search.trim().to_lowercase();
         let mut entries = Vec::new();

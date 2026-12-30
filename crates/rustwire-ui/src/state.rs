@@ -112,6 +112,9 @@ pub struct Desktop {
     pub chart_rect: Rc<Cell<Bounds<Pixels>>>,
     pub overview_rect: Rc<Cell<Bounds<Pixels>>>,
     pub overview: Arc<Vec<query::Sample>>,
+    overview_seq: u64,
+    overview_pending: bool,
+    overview_at: i64,
     pub nav_drag: Option<NavigatorDrag>,
     pub pinned: Option<Arc<View>>,
     pub show_down: bool,
@@ -221,6 +224,9 @@ impl Desktop {
             chart_rect: Rc::default(),
             overview_rect: Rc::default(),
             overview: Arc::default(),
+            overview_seq: 0,
+            overview_pending: false,
+            overview_at: 0,
             nav_drag: None,
             pinned: None,
             show_down: true,
@@ -367,30 +373,65 @@ impl Desktop {
         self.hover = None;
         self.overview = Arc::default();
         self.view = Arc::default();
-        let path = b.origin.clone();
-        let source = b.key.clone();
         self.current = Some(b);
         self.calendar = Default::default();
+        self.refresh_overview(true, cx);
+        self.preset(300, cx);
+    }
+
+    pub fn refresh_overview(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(batch) = &self.current else {
+            return;
+        };
+        let detailed = self.monitor.status.detailed_overview;
+        let (a, z) = batch.bounds;
+        if !force {
+            if self.overview_pending || !self.is_native() {
+                return;
+            }
+            // Do not make an old peer rescan all applications as a timer.
+            // Re-open the calendar for an on-demand update on long histories.
+            let age = z - self.overview_at;
+            if self.custom {
+                if age == 0 && self.calendar.coverage.is_some() {
+                    return;
+                }
+            } else if !detailed || z - a > 86400 || age < (if z - a <= 3600 { 30 } else { 300 }) {
+                return;
+            }
+        }
+        self.overview_seq += 1;
+        let seq = self.overview_seq;
+        self.overview_pending = true;
+        self.overview_at = z;
+        let path = batch.origin.clone();
+        let source = batch.key.clone();
         let task = cx.background_spawn(async move {
-            let (overview, intervals) = path.overview()?;
-            Ok::<_, anyhow::Error>((
-                overview,
-                crate::calendar::Calendar::from_intervals(&intervals),
-            ))
+            let (overview, intervals) = path.overview(detailed)?;
+            let coverage =
+                intervals.and_then(|runs| crate::calendar::DayCoverage::from_runs(&runs));
+            Ok::<_, anyhow::Error>((overview, coverage))
         });
         cx.spawn(async move |this, cx| {
-            if let Ok((overview, calendar)) = task.await {
-                let _ = this.update(cx, |s, cx| {
-                    if s.current.as_ref().is_some_and(|b| b.key == source) {
-                        s.overview = Arc::new(overview);
-                        s.calendar.coverage = calendar.coverage;
-                        cx.notify()
-                    }
-                });
-            }
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                if s.overview_seq != seq {
+                    return;
+                }
+                s.overview_pending = false;
+                if !s.current.as_ref().is_some_and(|b| b.key == source) {
+                    return;
+                }
+                if let Ok((overview, coverage)) = result {
+                    s.overview = Arc::new(overview);
+                    s.calendar.coverage = coverage;
+                } else {
+                    s.calendar.coverage = None;
+                }
+                cx.notify()
+            });
         })
         .detach();
-        self.preset(300, cx);
     }
     pub fn clear_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.filter.search.clear();
@@ -744,6 +785,7 @@ impl Desktop {
         if self.custom {
             let (a, z) = self.range();
             self.calendar.open((a, z));
+            self.refresh_overview(false, cx);
             self.from.update(cx, |v, cx| {
                 v.set_value(stamp(a), w, cx);
                 v.focus(w, cx)

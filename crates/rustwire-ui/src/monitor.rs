@@ -19,7 +19,7 @@ pub enum Origin {
     Archive(PathBuf),
     Native { legacy: bool },
 }
-type Overview = (Vec<Sample>, Vec<(i64, i64)>);
+type Overview = (Vec<Sample>, Option<Vec<rustwire_core::CoverageRun>>);
 impl Origin {
     pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
         match self {
@@ -50,24 +50,45 @@ impl Origin {
             },
         }
     }
-    pub fn overview(&self) -> Result<Overview> {
+    pub fn overview(&self, detailed: bool) -> Result<Overview> {
         match self {
             Self::Archive(path) => Ok((
-                query::overview(path, 1040)?,
-                query::coverage(path, &Cancel::default())?,
+                query::overview(path, rustwire_core::OVERVIEW_WIDTH)?,
+                Some(
+                    query::coverage(path, &Cancel::default())?
+                        .into_iter()
+                        .map(|(a, z)| (a, z, z - a))
+                        .collect(),
+                ),
             )),
+            Self::Native { .. } if detailed => match call(Request::Overview)? {
+                Reply::Overview(v) => Ok((v.points, Some(v.runs))),
+                _ => bail!("服务返回的概览无效"),
+            },
             Self::Native { .. } => {
-                let overview = self
-                    .data(
-                        &Filter {
-                            width: 1040,
-                            ..Default::default()
-                        },
-                        &Cancel::default(),
-                    )?
-                    .points;
+                let history = self.data(
+                    &Filter {
+                        width: rustwire_core::OVERVIEW_WIDTH,
+                        ..Default::default()
+                    },
+                    &Cancel::default(),
+                )?;
                 match call(Request::Coverage)? {
-                    Reply::Coverage(intervals) => Ok((overview, intervals)),
+                    Reply::Coverage(intervals) => {
+                        let (a, z) = history.range;
+                        let runs = intervals
+                            .into_iter()
+                            .filter_map(|(x, y)| {
+                                let lo = a.max(x);
+                                let hi = z.min(y);
+                                (lo < hi).then_some((lo, hi, hi - lo))
+                            })
+                            .collect::<Vec<_>>();
+                        // Older peers report nominal bucket width. A mismatch
+                        // with exact totals must not turn sparse days green.
+                        let matches = runs.iter().map(|s| s.2).sum::<i64>() == history.covered;
+                        Ok((history.points, matches.then_some(runs)))
+                    }
                     _ => bail!("服务返回的时间范围无效"),
                 }
             }
@@ -261,6 +282,7 @@ impl Desktop {
                 self.filter.start = (end - seconds).max(b.bounds.0);
                 self.filter.end = end;
                 self.request(cx, false);
+                self.refresh_overview(false, cx);
             }
             cx.notify();
         } else if changed || matches!(self.page, Page::Adapters | Page::Settings) {

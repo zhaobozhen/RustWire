@@ -5,11 +5,18 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use gpui::{prelude::*, *};
 use gpui_component::{Sizable, input::Input, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
-use std::collections::BTreeMap;
+use rustwire_core::CoverageRun;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub struct DayCoverage {
+    seconds: BTreeMap<NaiveDate, i64>,
+    uncertain: BTreeSet<NaiveDate>,
+}
 
 #[derive(Default)]
 pub struct Calendar {
-    pub coverage: BTreeMap<NaiveDate, i64>,
+    pub coverage: Option<DayCoverage>,
     pub month: i32,
     anchor: Option<NaiveDate>,
     selected: Option<(NaiveDate, NaiveDate)>,
@@ -40,12 +47,11 @@ fn months_shown(width: f32) -> i32 {
 
 // Binary search the next local date boundary. It may not be midnight and
 // a civil day may last 23 or 25 hours.
-fn split_days(
-    intervals: &[(i64, i64)],
-    date_at: impl Fn(i64) -> NaiveDate,
-) -> BTreeMap<NaiveDate, i64> {
-    let mut coverage = BTreeMap::new();
-    for &(mut a, z) in intervals {
+fn split_days(intervals: &[CoverageRun], date_at: impl Fn(i64) -> NaiveDate) -> DayCoverage {
+    let mut coverage = DayCoverage::default();
+    for &(mut a, z, seconds) in intervals {
+        let missing = z - a - seconds;
+        let crosses_day = missing > 0 && date_at(a) != date_at(z - 1);
         while a < z {
             let day = date_at(a);
             let mut end = z;
@@ -54,27 +60,54 @@ fn split_days(
                 while lo < end {
                     let mid = lo + (end - lo) / 2;
                     if date_at(mid) == day {
-                        lo = mid + 1
+                        lo = mid + 1;
                     } else {
-                        end = mid
+                        end = mid;
                     }
                 }
                 end = lo;
             }
-            *coverage.entry(day).or_insert(0) += end - a;
+            // If a partial archived bucket straddles the local date
+            // boundary, the exact split is gone. Show only guaranteed
+            // seconds per day, never distribute missing time uniformly.
+            if crosses_day {
+                coverage.uncertain.insert(day);
+            }
+            *coverage.seconds.entry(day).or_insert(0) += (end - a - missing).max(0);
             a = end;
         }
     }
     coverage
 }
 
-impl Calendar {
-    pub fn from_intervals(intervals: &[(i64, i64)]) -> Self {
-        Self {
-            coverage: split_days(intervals, local_day),
-            ..Default::default()
+fn day_duration(day: NaiveDate) -> i64 {
+    let midnight = |date: NaiveDate| {
+        Local
+            .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+            .earliest()
+            .map(|dt| dt.timestamp())
+    };
+    let interval = midnight(day).zip(day.succ_opt().and_then(midnight));
+    interval
+        .map(|(a, z)| z - a)
+        .filter(|n| *n > 0)
+        .unwrap_or(86400)
+}
+
+impl DayCoverage {
+    pub fn from_runs(runs: &[CoverageRun]) -> Option<Self> {
+        if !runs
+            .iter()
+            .all(|&(a, z, n)| a >= 0 && a < z && z <= 253402300800 && n > 0 && n <= z - a)
+            || !runs.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+        {
+            return None;
         }
+        Some(split_days(runs, local_day))
     }
+}
+
+impl Calendar {
     pub fn open(&mut self, span: (i64, i64)) {
         let from = local_day(span.0);
         let to = local_day(span.1 - 1);
@@ -143,13 +176,16 @@ impl Desktop {
                     .calendar
                     .selected
                     .is_some_and(|(a, b)| day == a || day == b);
-                let seconds = self
-                    .calendar
-                    .coverage
-                    .get(&day)
-                    .copied()
+                let info = self.calendar.coverage.as_ref();
+                let seconds = info
+                    .and_then(|c| c.seconds.get(&day).copied())
                     .unwrap_or_default();
-                let fraction = (seconds as f32 / 86400.).min(1.);
+                let uncertain = info.is_some_and(|c| c.uncertain.contains(&day));
+                let fraction = if seconds > 0 {
+                    (seconds as f32 / day_duration(day) as f32).min(1.)
+                } else {
+                    0.
+                };
                 let day_id = day.num_days_from_ce() as usize;
                 if day.month() != first.month() {
                     week = week.child(fill_space());
@@ -179,7 +215,15 @@ impl Desktop {
                     .when(selected, |s| s.bg(if edge { p.accent } else { p.soft }))
                     .child(day.day().to_string());
                 if enabled {
-                    let tip = if seconds > 0 {
+                    let tip = if info.is_none() {
+                        format!("{day} · 覆盖信息暂不可用")
+                    } else if uncertain {
+                        format!(
+                            "{} · 至少记录 {}（跨日粗桶无法细分）",
+                            day,
+                            duration(seconds)
+                        )
+                    } else if seconds > 0 {
                         format!("{} · 有记录 {}", day, duration(seconds))
                     } else {
                         format!("{} · 无记录", day)
@@ -191,7 +235,7 @@ impl Desktop {
                         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                             s.choose_day(day, e.click_count() > 1, w, cx)
                         }));
-                    if seconds > 0 {
+                    if seconds > 0 || uncertain {
                         cell = cell.child(
                             div()
                                 .h(px(3.))
@@ -203,7 +247,13 @@ impl Desktop {
                                         .h_full()
                                         .w(relative(fraction.max(0.075)))
                                         .rounded_full()
-                                        .bg(if edge { white() } else { p.teal }),
+                                        .bg(if edge {
+                                            white()
+                                        } else if uncertain {
+                                            p.warning
+                                        } else {
+                                            p.teal
+                                        }),
                                 ),
                         )
                     } else {
@@ -373,7 +423,25 @@ mod tests {
         let a = first_day(2026 * 12 + 11);
         let b = a.succ_opt().unwrap();
         assert_eq!(month(a), 2026 * 12 + 11);
-        let m = split_days(&[(0, 320), (400, 800)], |t| if t < 500 { a } else { b });
-        assert_eq!((m[&a], m[&b]), (420, 300));
+        let m = split_days(&[(0, 320, 320), (400, 800, 400)], |t| {
+            if t < 500 { a } else { b }
+        });
+        assert_eq!((m.seconds[&a], m.seconds[&b]), (420, 300));
+        assert!(m.uncertain.is_empty());
+        let m = split_days(
+            &[(0, 450, 9), (450, 600, 120)],
+            |t| if t < 500 { a } else { b },
+        );
+        assert_eq!((m.seconds[&a], m.seconds[&b]), (29, 70));
+        assert_eq!(m.uncertain.len(), 2);
+    }
+
+    #[test]
+    fn invalid_or_overlapping_coverage_is_never_shown() {
+        use super::DayCoverage;
+        assert!(DayCoverage::from_runs(&[(10, 11, 2)]).is_none());
+        assert!(DayCoverage::from_runs(&[(10, 20, 5), (19, 21, 1)]).is_none());
+        let valid = DayCoverage::from_runs(&[(0, 600, 2), (600, 1200, 3)]).unwrap();
+        assert_eq!(valid.seconds.values().sum::<i64>(), 5);
     }
 }

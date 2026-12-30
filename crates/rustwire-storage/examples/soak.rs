@@ -92,6 +92,23 @@ fn main() -> Result<()> {
                     reader.alerts(0, Some(Kind::App), at)?.items.len() == 16,
                     "first-use dedup mismatch"
                 );
+                let summary = reader.overview()?;
+                ensure!(
+                    summary.runs == [(start, at + 1, sec + 1)]
+                        && summary
+                            .points
+                            .iter()
+                            .map(|p| p.bytes_in as u64)
+                            .sum::<u64>()
+                            == count.rx
+                        && summary
+                            .points
+                            .iter()
+                            .map(|p| p.bytes_out as u64)
+                            .sum::<u64>()
+                            == count.tx,
+                    "navigator mismatch at hour {hour}"
+                );
                 verified += 1;
             }
             println!(
@@ -106,6 +123,29 @@ fn main() -> Result<()> {
             }
         }
     }
+    let end = start + hours * 3600;
+    for (age, expected) in [(8, 600), (92, 3600)] {
+        // Now advance the retention clock *without* claiming live capture.
+        let began = Instant::now();
+        store.compact(end + age * 86400)?;
+        let reader = Reader::open(tmp.path())?;
+        let archived = reader.query(&Filter {
+            width: 1024,
+            ..Default::default()
+        })?;
+        ensure!(
+            archived.max_step == expected
+                && archived.covered == hours * 3600
+                && (archived.rx as u64, archived.tx as u64) == (count.rx, count.tx)
+                && reader.overview()?.runs == [(start, end, end - start)],
+            "retention mismatch after {age} days"
+        );
+        println!(
+            "archive_age_days={age} step={expected} elapsed={:.3}s",
+            began.elapsed().as_secs_f64()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     drop(store);
     let db = Reader::open(tmp.path())?;
     let view = db.query(&Filter {
@@ -114,7 +154,10 @@ fn main() -> Result<()> {
         ..Default::default()
     })?;
     ensure!(
-        (view.rx as u64, view.tx as u64) == (count.rx, count.tx),
+        (view.rx as u64, view.tx as u64) == (count.rx, count.tx)
+            && view.matches == 32
+            && view.gaps.is_empty()
+            && view.covered == end - start,
         "host totals diverged"
     );
     println!(

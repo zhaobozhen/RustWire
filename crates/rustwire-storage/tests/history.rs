@@ -558,3 +558,35 @@ fn multi_tier_incremental_matches_one_shot_after_downtime() {
     let n = ticks.len() as i64;
     assert_eq!((v.rx, v.tx, v.covered), (10 * n, 3 * n, n));
 }
+
+#[test]
+fn a_partial_hour_is_not_reported_as_full_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store
+        .batch(&[&tick(T + 4), &tick(T + 8), &tick(T + 3600), &tick(T + 3601)])
+        .unwrap();
+    store.compact(T + 92 * 86400).unwrap();
+    let reader = Reader::open(tmp.path()).unwrap();
+    let overview = reader.overview().unwrap();
+    assert_eq!(overview.runs, [(T, T + 3600, 2), (T + 3600, T + 7200, 2)]);
+    assert_eq!(overview.points.iter().map(|p| p.observed).sum::<i64>(), 4);
+    assert_eq!(overview.points.iter().map(|p| p.bytes_in).sum::<i64>(), 40);
+    let legacy = reader.coverage().unwrap();
+    // An old client only knows precise intervals. It cannot display the
+    // in-bucket placement of sparse observations from an archived hour.
+    assert!(legacy.iter().map(|(a, b)| b - a).sum::<i64>() <= 4);
+}
+
+#[test]
+fn a_missing_coverage_row_cannot_silently_hide_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store.batch(&[&tick(T), &tick(T + 1)]).unwrap();
+    drop(store);
+    let file = tmp.path().join("traffic-202401.sqlite");
+    let db = rusqlite::Connection::open(file).unwrap();
+    db.execute("DELETE FROM coverage WHERE t=?", [T]).unwrap();
+    assert!(Reader::open(tmp.path()).unwrap().query(&filter()).is_err());
+    assert!(Reader::open(tmp.path()).unwrap().overview().is_err());
+}

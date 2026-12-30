@@ -63,6 +63,17 @@ pub struct View {
     pub tx: i64,
 }
 pub const PAGE: usize = 150;
+pub const OVERVIEW_WIDTH: usize = 1040;
+
+/// Half-open UTC interval and the measured seconds inside it. A partial
+/// interval has no known placement of its missing seconds after rollup.
+pub type CoverageRun = (i64, i64, i64);
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct Overview {
+    pub points: Vec<Sample>,
+    pub runs: Vec<CoverageRun>,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Gap {
@@ -96,6 +107,8 @@ pub struct Status {
     #[serde(default)]
     pub recent_event: i64,
     #[serde(default)]
+    pub detailed_overview: bool,
+    #[serde(default)]
     pub maintenance: Option<Job>,
 }
 /// Requests never carry file paths, free-form expressions, or column names.
@@ -113,6 +126,7 @@ pub enum Request {
         host: Option<Vec<u8>>,
     },
     Coverage,
+    Overview,
     Alerts {
         before: i64,
         kind: Option<Kind>,
@@ -134,6 +148,7 @@ pub enum Reply {
     History(View),
     Detail(Detail),
     Coverage(Vec<(i64, i64)>),
+    Overview(Overview),
     Events(Feed),
     Settings(Policy),
     Vault(Vec<Backup>),

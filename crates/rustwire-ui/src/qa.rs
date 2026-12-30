@@ -84,6 +84,9 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
+            if scene == "live" {
+                eprintln!("QA: opened");
+            }
             for _ in 0..250 {
                 executor.timer(Duration::from_millis(80)).await;
                 let ready = cx
@@ -95,6 +98,9 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 if ready {
                     break;
                 }
+            }
+            if scene == "live" {
+                eprintln!("QA: initial load");
             }
             cx.update(|window, cx| {
                 entity.update(cx, |s, cx| {
@@ -305,6 +311,9 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     break;
                 }
             }
+            if scene == "live" {
+                eprintln!("QA: initial draw");
+            }
             for _ in 0..3 {
                 executor.timer(Duration::from_millis(110)).await;
                 cx.update(|w, cx| {
@@ -447,6 +456,21 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
     let mut trace = String::new();
     macro_rules! verify {
         ($name:expr,$test:expr) => {{
+            if scene == "live" {
+                let _ = cx.update(|_, cx| {
+                    let s = entity.read(cx);
+                    eprintln!(
+                        "QA: {} page={:?} loading={} busy={} available={} error={} seq={}",
+                        $name,
+                        s.page,
+                        s.loading,
+                        s.busy,
+                        s.monitor.available,
+                        !s.error.is_empty(),
+                        s.monitor.status.generation
+                    );
+                });
+            }
             settle(cx, entity).await;
             let ok = cx
                 .update(|_, cx| {
@@ -552,6 +576,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         return trace;
     }
     if scene == "live" {
+        eprintln!("QA: start live");
         cx.background_executor()
             .timer(Duration::from_millis(2400))
             .await;
@@ -632,6 +657,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         settle(cx, entity).await;
         verify!("open network events", |s| s.page == Page::Events);
         verify!("quota usage available", |s| s.alerts.feed.month_bytes > 0);
+        eprintln!("QA: tray");
         let tray_ok = cx
             .update(|w, cx| {
                 entity.update(cx, |s, _| {

@@ -40,6 +40,7 @@ impl Shared {
                 version: env!("CARGO_PKG_VERSION").into(),
                 service_started: now(),
                 unsaved: Some(0),
+                detailed_overview: true,
                 pending: Some(0),
                 ..Default::default()
             }),
@@ -126,6 +127,7 @@ impl Shared {
             }
             Request::History(f) => Ok(Reply::History(Reader::open(&self.root)?.query(&f)?)),
             Request::Coverage => Ok(Reply::Coverage(Reader::open(&self.root)?.coverage()?)),
+            Request::Overview => Ok(Reply::Overview(Reader::open(&self.root)?.overview()?)),
             Request::Detail { filter, app, host } => Ok(Reply::Detail(
                 Reader::open(&self.root)?.detail(&filter, app, host)?,
             )),
@@ -450,6 +452,7 @@ mod tests {
                 revision: 1,
             },
             Request::Manage(Operation::Backup),
+            Request::Overview,
         ];
         let h = shared.clone();
         let replies = rustwire_ipc::roundtrip(Arc::new(move |r| h.reply(r)), requests);
@@ -462,6 +465,9 @@ mod tests {
         assert!(matches!(&replies[3],Reply::Events(f) if f.items.len()==2&&f.policy==policy));
         assert!(matches!(&replies[4],Reply::Rates{rows,..} if rows.len()==1&&rows[0].bytes.tx==8));
         assert!(matches!(&replies[5], Reply::Job(_)));
+        assert!(
+            matches!(&replies[6], Reply::Overview(v) if v.runs==[(now, now+1, 1)] && v.points.iter().map(|p|p.bytes_in).sum::<i64>()==17)
+        );
         assert!(matches!(shared.reply(Request::Vault),Reply::Vault(v) if v.len()==1));
         assert!(matches!(
             shared.reply(Request::Rates {
