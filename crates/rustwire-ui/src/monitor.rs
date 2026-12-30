@@ -202,7 +202,7 @@ impl Desktop {
                 v.starts_with("live")
                     || matches!(
                         v.as_str(),
-                        "service-fixture" | "service-soak" | "service-late"
+                        "service-fixture" | "service-soak" | "service-late" | "service-cycle"
                     )
             })
         {

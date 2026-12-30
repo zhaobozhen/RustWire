@@ -19,7 +19,7 @@ pub fn start() -> Result<Option<Arc<Simulation>>> {
     if env::var_os("RUSTWIRE_QA_DIR").is_some()
         && matches!(
             env::var("RUSTWIRE_QA_VIEW").as_deref(),
-            Ok("service-fixture" | "service-soak" | "service-late")
+            Ok("service-fixture" | "service-soak" | "service-late" | "service-cycle")
         )
     {
         let sim = Arc::new(Simulation::start()?);
@@ -183,6 +183,50 @@ fn rates() -> bool {
             .bytes
             .is_some_and(|b| b.rx > 0 && b.tx == 130_000)
         && table.rows[1].bytes.is_none()
+}
+
+/// Exercise twelve representative states per minute while the private
+/// writer advances. Use only the sample library selected at startup.
+pub fn cycle_step(phase: usize, s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
+    let archive = matches!(phase, 7..=9);
+    if archive == s.is_native() {
+        s.switch_source(w, cx);
+    }
+    match phase {
+        0 => {
+            s.change_page(Page::History, w, cx);
+            s.preset(300, cx);
+        }
+        1 => s.change_page(Page::Apps, w, cx),
+        2 | 9 => s.change_page(Page::Hosts, w, cx),
+        3 => s.change_page(Page::Connections, w, cx),
+        4 => s.change_page(Page::Adapters, w, cx),
+        5 => s.change_page(Page::Events, w, cx),
+        6 => s.show_health(w, cx),
+        7 | 10 => s.change_page(Page::History, w, cx),
+        8 => s.preset(0, cx),
+        11 => s.move_point(0, cx),
+        _ => unreachable!(),
+    }
+}
+pub fn cycle_matches(phase: usize, s: &Desktop) -> bool {
+    if s.is_native() == matches!(phase, 7..=9) || !s.monitor.ok() {
+        return false;
+    }
+    match phase {
+        0 | 10 => s.page == Page::History && s.monitor.follow && s.view.covered == 300,
+        1 => s.page == Page::Apps && !s.filter.hosts && s.view.matches == 2,
+        2 => s.page == Page::Hosts && s.filter.hosts && s.view.matches == 2,
+        3 => s.page == Page::Connections && s.connections.visible() == 2,
+        4 => s.page == Page::Adapters && s.monitor.status.interfaces.len() == 1,
+        5 => s.page == Page::Events && !s.alerts.feed.items.is_empty(),
+        6 => s.page == Page::Settings && s.monitor.diagnostics,
+        7 => s.page == Page::History && !s.monitor.follow && s.view.matches == 16,
+        8 => s.page == Page::History && s.view.matches == 190 && s.view.range == s.view.bounds,
+        9 => s.page == Page::Hosts && s.view.range == s.view.bounds && s.view.matches > 0,
+        11 => s.pinned.is_some() && !s.monitor.follow && s.view.covered == 1,
+        _ => false,
+    }
 }
 
 pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {

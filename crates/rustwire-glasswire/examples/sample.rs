@@ -50,7 +50,11 @@ fn main() -> Result<()> {
     fs::create_dir_all(source.join("stats"))?;
     let lib = root.join("Library");
     fs::create_dir(&lib)?;
-    let main = Connection::open(source.join("glasswire.db"))?;
+    // Hundreds of metadata rows otherwise force hundreds of separate
+    // journal syncs on the same disk as the running monitor. Stage the
+    // whole synthetic catalog, including both shard references, together.
+    let mut catalog = Connection::open(source.join("glasswire.db"))?;
+    let main = catalog.transaction()?;
     main.execute_batch(
         "CREATE TABLE stats_databases(filename,timestamp,scale);
       CREATE TABLE applications(id INTEGER PRIMARY KEY,data BLOB);
@@ -163,7 +167,8 @@ fn main() -> Result<()> {
         }
         tx.commit()?;
     }
-    drop(main);
+    main.commit()?;
+    drop(catalog);
     let stop = Cancel::default();
     let preview = prepare(&source, &stop, |_, _| {})?;
     let key = preview.fingerprint().to_owned();

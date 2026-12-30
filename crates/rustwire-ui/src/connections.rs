@@ -168,7 +168,7 @@ impl Desktop {
         #[cfg(feature = "ui-qa")]
         let simulated = if std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
             match std::env::var("RUSTWIRE_QA_VIEW").as_deref() {
-                Ok("service-soak") => true,
+                Ok("service-soak" | "service-cycle") => true,
                 Ok(v) if v.starts_with("live") => false,
                 _ => return,
             }

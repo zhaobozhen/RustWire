@@ -85,14 +85,17 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
     window.resize(desired);
     window
         .spawn(cx, async move |cx| {
-            if matches!(scene.as_str(), "live-soak" | "service-soak") {
+            if matches!(
+                scene.as_str(),
+                "live-soak" | "service-soak" | "service-cycle"
+            ) {
                 let duration = std::env::var("RUSTWIRE_QA_DURATION")
                     .ok()
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(60)
                     .clamp(10, 259200);
                 soak(cx, &entity, &folder, duration).await;
-                if scene == "service-soak" {
+                if matches!(scene.as_str(), "service-soak" | "service-cycle") {
                     let ok = close_fixture(cx, &entity).await;
                     std::fs::write(
                         folder.join("shutdown.log"),
@@ -1390,12 +1393,13 @@ async fn soak(
     seconds: u64,
 ) {
     use std::{io::Write, time::Instant};
+    let cycle = env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-cycle");
     let path = folder.join("view.csv");
     let Ok(mut log) = std::fs::File::create_new(&path) else {
         return;
     };
     if writeln!(
-        log, "seconds,page,service_generation,online,coverage,query_error,visible_rows,render_us,queue_drops,lost,unsaved,pending,commit_lag_s,written"
+        log, "seconds,page,service_generation,online,coverage,query_error,visible_rows,render_us,queue_drops,lost,unsaved,pending,commit_lag_s,written,phase,native,delayed,unexpected"
     ).is_err() {
         return;
     }
@@ -1414,12 +1418,20 @@ async fn soak(
             .timer(Duration::from_millis(1000))
             .await;
         let elapsed = started.elapsed().as_secs();
-        let current = (elapsed / 300) as usize % pages.len();
+        let current = if cycle {
+            (elapsed / 5) as usize % 12
+        } else {
+            (elapsed / 300) as usize % pages.len()
+        };
         if current != previous {
             previous = current;
             if cx
                 .update(|w, cx| {
                     entity.update(cx, |s, cx| {
+                        if cycle {
+                            crate::qa_service::cycle_step(current, s, w, cx);
+                            return;
+                        }
                         s.change_page(pages[current], w, cx);
                         if current == 0 {
                             s.preset(300, cx)
@@ -1431,6 +1443,7 @@ async fn soak(
                 break;
             }
         }
+        let stable = cycle && elapsed % 5 >= 2;
         let data = cx.update(|w, cx| {
             let before = Instant::now();
             w.refresh();
@@ -1445,7 +1458,7 @@ async fn soak(
             };
             let service = &s.monitor.status;
             format!(
-                "{:?},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{:?},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                 s.page,
                 s.monitor.status.generation,
                 u8::from(s.monitor.ok()),
@@ -1461,7 +1474,11 @@ async fn soak(
                     .committed_at
                     .map(|t| (service.at - t).to_string())
                     .unwrap_or_default(),
-                service.stored_rows
+                service.stored_rows,
+                current,
+                u8::from(s.is_native()),
+                u8::from(s.monitor.delayed),
+                u8::from(stable && !crate::qa_service::cycle_matches(current, s))
             )
         });
         let Ok(data) = data else { break };
