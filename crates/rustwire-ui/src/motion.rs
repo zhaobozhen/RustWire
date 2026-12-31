@@ -7,6 +7,30 @@ use std::time::{Duration, Instant};
 const TRAVEL: Duration = Duration::from_millis(230);
 const REVEAL: Duration = Duration::from_millis(185);
 const QUICK: Duration = Duration::from_millis(135);
+const DISMISS: Duration = Duration::from_millis(155);
+
+#[derive(Default, Clone, Copy)]
+enum Ease {
+    #[default]
+    Travel,
+    Open,
+    Close,
+}
+
+impl Ease {
+    fn sample(self, time: f32) -> f32 {
+        let t = time.clamp(0., 1.);
+        match self {
+            // Quintic smoothstep has zero velocity and acceleration at both ends.
+            Self::Travel => t.powi(3) * (10. + t * (6. * t - 15.)),
+            // The entry covers more distance early. The exit gathers speed
+            // later and settles before the panel disappears.
+            Self::Open => 1. - (1. - t).powi(4) * (1. + 4. * t),
+            Self::Close => t.powi(3) * (4. - 3. * t),
+        }
+        .clamp(0., 1.)
+    }
+}
 
 pub fn appear() -> Animation {
     Animation::new(QUICK).with_easing(ease_out_quint())
@@ -18,6 +42,7 @@ struct Tween {
     to: f32,
     start: Option<Instant>,
     duration: Duration,
+    ease: Ease,
 }
 
 impl Tween {
@@ -32,6 +57,13 @@ impl Tween {
         self.to = to;
         self.start = (from != to).then_some(now);
         self.duration = duration;
+        self.ease = if duration == TRAVEL {
+            Ease::Travel
+        } else if duration == DISMISS {
+            Ease::Close
+        } else {
+            Ease::Open
+        };
     }
 
     fn value(&mut self, now: Instant) -> f32 {
@@ -44,8 +76,17 @@ impl Tween {
             return self.to;
         }
         let t = elapsed.as_secs_f32() / self.duration.as_secs_f32();
-        let progress = 1. - (1. - t).powi(3);
+        let progress = self.ease.sample(t);
         self.from + (self.to - self.from) * progress
+    }
+
+    fn reveal(&mut self, visible: bool, now: Instant, snap: bool) -> f32 {
+        self.approach(
+            f32::from(visible),
+            now,
+            if visible { REVEAL } else { DISMISS },
+            snap,
+        )
     }
 
     fn approach(&mut self, target: f32, now: Instant, duration: Duration, snap: bool) -> f32 {
@@ -79,7 +120,10 @@ impl Route {
 
 #[derive(Clone, Copy, Default)]
 pub struct Frame {
+    #[cfg(any(test, feature = "ui-qa"))]
     pub nav: f32,
+    pub weights: [f32; crate::navigation::TAB_COUNT],
+    pub stretch: f32,
     pub graph: f32,
     pub inspector: f32,
     pub socket: f32,
@@ -99,6 +143,8 @@ pub struct Motion {
     // Neither a private row nor a previous query is retained by the animation.
     inspector_row: Option<(std::sync::Weak<rustwire_core::View>, usize)>,
     nav: Tween,
+    nav_start: [f32; crate::navigation::TAB_COUNT],
+    stretch: Tween,
     graph: Tween,
     inspector: Tween,
     socket: Tween,
@@ -111,6 +157,13 @@ pub struct Motion {
 }
 
 impl Motion {
+    fn marker(&mut self, index: usize, now: Instant) -> [f32; crate::navigation::TAB_COUNT] {
+        let progress = self.nav.value(now);
+        let mut weights = self.nav_start.map(|part| part * (1. - progress));
+        weights[index] += progress;
+        weights
+    }
+
     fn step(&mut self, route: Route, now: Instant, reduced: bool) {
         let old = self.previous.replace(route);
         let immediate = reduced || old.is_none();
@@ -121,7 +174,15 @@ impl Motion {
         if immediate {
             self.enter.snap(0.);
             self.ranking.snap(1.);
+            self.nav.snap(1.);
+            self.stretch.snap(0.);
         } else if different || switching_list {
+            if different {
+                self.nav_start = self.marker(old.index, now);
+                self.nav.play(0., 1., now, TRAVEL);
+                let length = self.frame.stretch;
+                self.stretch.play(length, 0., now, TRAVEL);
+            }
             if both_charts {
                 self.enter.snap(0.);
             } else {
@@ -138,40 +199,35 @@ impl Motion {
             self.ranking.play(0., 1., now, QUICK);
         }
         let page_x = self.enter.value(now);
+        let weights = self.marker(route.index, now);
+        let phase = self.nav.value(now);
         self.frame = Frame {
-            nav: self
-                .nav
-                .approach(route.index as f32, now, TRAVEL, immediate),
+            #[cfg(any(test, feature = "ui-qa"))]
+            nav: weights
+                .iter()
+                .enumerate()
+                .map(|(i, weight)| i as f32 * weight)
+                .sum(),
+            weights,
+            stretch: (self.stretch.value(now) + phase * (1. - phase) * 4.).min(1.),
             graph: self.graph.approach(
                 f32::from(route.page == Page::History),
                 now,
                 TRAVEL,
                 immediate || !both_charts,
             ),
-            inspector: self.inspector.approach(
-                f32::from(route.details),
-                now,
-                REVEAL,
-                immediate || !both_charts,
-            ),
-            socket: self.socket.approach(
-                f32::from(route.socket),
-                now,
-                REVEAL,
-                immediate || different || switching_list,
-            ),
-            picker: self.picker.approach(
-                f32::from(route.calendar),
-                now,
-                REVEAL,
-                immediate || different,
-            ),
-            diagnostics: self.diagnostics.approach(
-                f32::from(route.diagnostics),
-                now,
-                REVEAL,
-                immediate || different,
-            ),
+            inspector: self
+                .inspector
+                .reveal(route.details, now, immediate || !both_charts),
+            socket: self
+                .socket
+                .reveal(route.socket, now, immediate || different || switching_list),
+            picker: self
+                .picker
+                .reveal(route.calendar, now, immediate || different),
+            diagnostics: self
+                .diagnostics
+                .reveal(route.diagnostics, now, immediate || different),
             ranking: self.ranking.value(now),
             page_x,
             opacity: 1. - page_x.abs() / 28.,
@@ -289,6 +345,43 @@ mod tests {
             socket: false,
             diagnostics: false,
         }
+    }
+
+    #[test]
+    fn easing_is_nonlinear_monotone_and_stays_in_range() {
+        use super::Ease;
+        for ease in [Ease::Travel, Ease::Open, Ease::Close] {
+            assert_eq!(ease.sample(0.), 0.);
+            assert_eq!(ease.sample(1.), 1.);
+            assert!((ease.sample(0.25) - 0.25).abs() > 0.05);
+            let mut previous = 0.;
+            for i in 1..=100 {
+                let value = ease.sample(i as f32 / 100.);
+                assert!((previous..=1.).contains(&value));
+                previous = value;
+            }
+        }
+        assert!(Ease::Open.sample(0.5) > 0.5);
+        assert!(Ease::Close.sample(0.5) < 0.5);
+    }
+
+    #[test]
+    fn skipping_tabs_stretches_once_and_reversal_keeps_the_real_marker_position() {
+        let mut m = Motion::default();
+        let now = Instant::now();
+        m.step(route(Page::History), now, false);
+        m.step(route(Page::Settings), now, false);
+        let midway = now + TRAVEL / 2;
+        m.step(route(Page::Settings), midway, false);
+        assert_eq!(m.frame.weights, [0.5, 0., 0., 0., 0., 0., 0.5]);
+        assert_eq!(m.frame.stretch, 1.);
+        let before = m.frame.weights;
+        m.step(route(Page::Apps), midway, false);
+        assert_eq!(m.frame.weights, before);
+        assert_eq!(m.frame.stretch, 1.);
+        m.step(route(Page::Apps), midway + TRAVEL, false);
+        assert_eq!(m.frame.weights[1], 1.);
+        assert_eq!(m.frame.stretch, 0.);
     }
 
     #[test]

@@ -18,6 +18,8 @@ const TABS: [(Page, &str, I); 7] = [
     (Page::Settings, common::SETTINGS, I::Settings),
 ];
 
+pub(crate) const TAB_COUNT: usize = TABS.len();
+
 pub(crate) fn tab_index(page: Page) -> usize {
     TABS.iter()
         .position(|tab| tab.0 == page)
@@ -217,16 +219,16 @@ impl Desktop {
         // of the sidebar, and compact tabs have a different width.
         let centers = std::rc::Rc::new(std::cell::Cell::new([px(0.); TABS.len()]));
         let measured = centers.clone();
-        let current = self.motion.frame.nav;
+        let frame = self.motion.frame;
         let indicator = canvas(
             |_, _, _| (),
             move |b, _, w, _| {
-                let anchors = centers.get();
-                let index = current.floor() as usize;
-                let next = (index + 1).min(anchors.len() - 1);
-                let phase = current.fract();
-                let pos = anchors[index] + (anchors[next] - anchors[index]) * phase;
-                let len = px(16. + phase * (1. - phase) * 28.);
+                let pos = centers
+                    .get()
+                    .into_iter()
+                    .zip(frame.weights)
+                    .fold(px(0.), |sum, (anchor, weight)| sum + anchor * weight);
+                let len = px(16. + 7. * frame.stretch);
                 let area = if vertical {
                     bounds(point(b.left(), pos - len * 0.5), size(px(3.), len))
                 } else {

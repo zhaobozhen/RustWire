@@ -11,51 +11,58 @@ use gpui_kit_assets::IconName as I;
 impl Desktop {
     fn title(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let search_width = (width * 0.38).clamp(228., 460.);
-        // The native traffic lights already reserve 80 points to our left.
-        let leading = if cfg!(target_os = "macos") { 80. } else { 10. };
-        TitleBar::new()
-            .bg(p.bg)
-            .border_color(p.bg)
-            .h(px(44.))
+        let show_search = !matches!(self.page, Page::Settings | Page::Events | Page::Adapters);
+        let field = if self.page == Page::Connections {
+            &self.connection_search
+        } else {
+            &self.search
+        };
+        let edge = px(34.);
+        let group = row()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            // Balance the native traffic lights (80 pt) with the pin and trailing inset.
+            .when(cfg!(target_os = "macos"), |group| group.pr(px(40.)))
+            .justify_center()
+            .gap(px(14.))
             .child(
                 row()
+                    .h(edge)
+                    .flex_shrink_0()
                     .gap(px(9.))
-                    .pl(px(5.))
-                    .w(px(((width - search_width) * 0.5 - leading).max(110.)))
-                    .child(img(self.brand.clone()).size(px(23.)).flex_shrink_0())
+                    .child(img(self.brand.clone()).size(edge).flex_shrink_0())
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(px(16.))
+                            .line_height(px(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("RustWire"),
                     ),
             )
-            .when(
-                !matches!(self.page, Page::Settings | Page::Events | Page::Adapters),
-                |bar| {
-                    let field = if self.page == Page::Connections {
-                        &self.connection_search
-                    } else {
-                        &self.search
-                    };
-                    bar.child(
-                        p.field(
-                            field,
-                            Input::new(field)
-                                .small()
-                                .h(px(31.))
-                                .cleanable(true)
-                                .prefix(icon(I::Search, 15.).text_color(p.muted))
-                                .when(width > 950., |i| {
-                                    i.suffix(label(crate::SHORTCUT_HINT_F, p.muted).pr(px(3.)))
-                                }),
-                            cx,
-                        )
-                        .w(px(search_width)),
-                    )
-                },
-            )
-            .child(fill_space())
+            .when(show_search, |group| {
+                // Input::h applies to multi-line inputs only. Set the actual
+                // single-line editor height, including the whole click target.
+                let input = Styled::h(Input::new(field).small(), edge - px(2.))
+                    .px(px(10.))
+                    .text_size(px(14.))
+                    .cleanable(true)
+                    .prefix(icon(I::Search, 16.).text_color(p.muted))
+                    .when(width > 950., |i| {
+                        i.suffix(label(crate::SHORTCUT_HINT_F, p.muted))
+                    });
+                group.child(
+                    p.field(field, input, cx)
+                        .w(px(search_width))
+                        .h(edge)
+                        .flex_shrink_0(),
+                )
+            });
+        TitleBar::new()
+            .bg(p.bg)
+            .border_color(p.bg)
+            .h(px(48.))
+            .child(group)
             .child(
                 p.glyph(
                     "topmost",
@@ -67,6 +74,7 @@ impl Desktop {
                     },
                     self.prefs.layout.topmost,
                 )
+                .when(cfg!(target_os = "macos"), |button| button.mr(px(8.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_topmost(w, cx))),
             )
@@ -625,7 +633,7 @@ impl Render for Desktop {
         } else if self.page == Page::Adapters {
             main = main.child(self.adapters(p, work, cx));
         } else if self.current.is_some() {
-            let room = height - 172.;
+            let room = height - 176.;
             let tall =
                 (room * self.prefs.layout.chart_fraction()).clamp(164., (room - 138.).max(164.));
             let short = (room * 0.30).clamp(142., 232.);
@@ -738,7 +746,7 @@ impl Render for Desktop {
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
                 s.resize_sidebar(e.position.x.into(), cx);
                 if let Some((origin, start)) = s.split_origin {
-                    let room = f32::from(w.viewport_size().height) - 172.;
+                    let room = f32::from(w.viewport_size().height) - 176.;
                     s.prefs.layout.share = ((start + (f32::from(e.position.y) - origin) / room)
                         .clamp(0.22, 0.76)
                         * 1000.)

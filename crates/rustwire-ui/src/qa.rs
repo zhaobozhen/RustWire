@@ -526,6 +526,11 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let _ = cx.update(|w, _| w.remove_window());
                 return;
             }
+            // A keyboard workflow can finish on the first frame of a transition.
+            // Only the dedicated motion fixture uses a controlled frame clock.
+            if scene != "motion" {
+                settle(cx, &entity).await;
+            }
             let capture = cx.update(|w, cx| {
                 use image::GenericImageView;
                 // A delayed WM_DPICHANGED can arrive during the input workflow.
