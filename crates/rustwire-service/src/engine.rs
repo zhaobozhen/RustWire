@@ -61,6 +61,7 @@ impl Revisions {
 }
 pub struct Shared {
     revisions: Mutex<Revisions>,
+    pages: Mutex<std::collections::VecDeque<(Instant, rustwire_core::View)>>,
     next: Mutex<Option<Command>>,
     cancel: Arc<AtomicBool>,
     status: Mutex<Status>,
@@ -84,6 +85,7 @@ impl Shared {
                 busy: false,
                 last_roll: None,
             }),
+            pages: Default::default(),
             rates: Default::default(),
             next: Default::default(),
             cancel: Default::default(),
@@ -203,7 +205,58 @@ impl Shared {
                 anyhow::ensure!(recv.recv_timeout(Duration::from_secs(6))?, "设置未保存");
                 Ok(Reply::Settings(policy))
             }
-            Request::History(f) => Ok(Reply::History(Reader::open(&self.root)?.query(&f)?)),
+            Request::History(f) => {
+                let epoch = self
+                    .revisions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .index
+                    .epoch;
+                let mut view = Reader::open(&self.root)?.query(&f)?;
+                if let Some(all) = &view.ranking
+                    && all
+                        .iter()
+                        .map(|r| {
+                            std::mem::size_of_val(r)
+                                + r.name.capacity()
+                                + r.detail.capacity()
+                                + r.host.as_ref().map_or(0, Vec::capacity)
+                        })
+                        .sum::<usize>()
+                        <= 64 * 1024 * 1024
+                {
+                    let rev = self.revisions.lock().unwrap_or_else(|e| e.into_inner());
+                    anyhow::ensure!(epoch == rev.index.epoch, "历史已变化");
+                    static SERIAL: std::sync::atomic::AtomicU64 =
+                        std::sync::atomic::AtomicU64::new(1);
+                    view.ticket = Some(
+                        epoch
+                            .wrapping_add(SERIAL.fetch_add(1, Ordering::Relaxed))
+                            .max(1),
+                    );
+                    let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut snapshot = view.clone();
+                    // Navigation keeps the existing curve; never resend it per page.
+                    snapshot.points = Vec::new();
+                    snapshot.gaps = Vec::new();
+                    snapshot.rows = Vec::new();
+                    pages.push_front((Instant::now(), snapshot));
+                    pages.truncate(2);
+                }
+                Ok(Reply::History(view))
+            }
+            Request::HistoryPage { ticket, page } => {
+                let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+                pages.retain(|(at, _)| at.elapsed() < Duration::from_secs(90));
+                let (at, cached) = pages
+                    .iter_mut()
+                    .find(|(_, v)| v.ticket == Some(ticket))
+                    .context("排行已过期")?;
+                *at = Instant::now();
+                let mut view = cached.clone();
+                view.select_page(page);
+                Ok(Reply::History(view))
+            }
             Request::Coverage => Ok(Reply::Coverage(Reader::open(&self.root)?.coverage()?)),
             Request::Overview => Ok(Reply::Overview(Reader::open(&self.root)?.overview()?)),
             Request::Detail { filter, app, host } => Ok(Reply::Detail(
@@ -242,6 +295,7 @@ impl Shared {
                 {
                     let mut state = self.revisions.lock().unwrap_or_else(|p| p.into_inner());
                     state.reset();
+                    self.pages.lock().unwrap_or_else(|e| e.into_inner()).clear();
                     state.busy = false;
                 }
                 let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
@@ -577,6 +631,36 @@ mod tests {
     }
 
     #[test]
+    fn history_ticket_reuses_the_original_ranking() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Shared::new(dir.path().into());
+        let mut v = rustwire_core::View {
+            ticket: Some(11),
+            ..Default::default()
+        };
+        v.paginate(
+            (0..151)
+                .map(|rx| rustwire_core::Entry {
+                    rx,
+                    ..Default::default()
+                })
+                .collect(),
+            0,
+        );
+        shared.pages.lock().unwrap().push_front((Instant::now(), v));
+        assert!(
+            matches!(shared.reply(Request::HistoryPage{ticket:11,page:1}),Reply::History(v) if v.rows.len()==1 && v.rows[0].rx==150 && !v.more)
+        );
+        assert!(matches!(
+            shared.reply(Request::HistoryPage {
+                ticket: 12,
+                page: 1
+            }),
+            Reply::Error(_)
+        ));
+    }
+
+    #[test]
     fn complete_local_protocol_against_temporary_history() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_owned();
@@ -614,6 +698,7 @@ mod tests {
             epoch: index.epoch,
             revision: index.revision(now, now + 1),
             offset: 0,
+            after: None,
         };
         assert!(
             matches!(shared.reply(Request::SyncPage(page.clone())),Reply::SyncPage(p)

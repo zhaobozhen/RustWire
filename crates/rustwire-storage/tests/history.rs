@@ -29,6 +29,121 @@ fn filter() -> Filter {
         ..Default::default()
     }
 }
+fn export_fixture(
+    count: usize,
+) -> (
+    tempfile::TempDir,
+    Reader,
+    rustwire_core::replication::ReadPage,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    let mut idle = tick(T + (count / 1000) as i64);
+    idle.flows.clear();
+    store.record(&idle).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(tmp.path().join("traffic-202401.sqlite")).unwrap();
+    db.execute_batch(&format!("BEGIN;
+        CREATE TEMP TABLE seed AS SELECT app FROM flow;
+        DELETE FROM flow;
+        WITH RECURSIVE seconds(t) AS (VALUES({T}+1) UNION ALL SELECT t+1 FROM seconds WHERE t+1<{end})
+        INSERT OR IGNORE INTO coverage SELECT t,1,1 FROM seconds WHERE t<{end};
+        WITH RECURSIVE hosts(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM hosts WHERE n<999)
+        INSERT INTO flow SELECT t,1,seed.app,cast(printf('%04d',n) as blob),443,6,1,2 FROM coverage CROSS JOIN seed CROSS JOIN hosts WHERE t<{end};
+        COMMIT;",end=idle.at)).unwrap();
+    let db = Reader::open(tmp.path()).unwrap();
+    (
+        tmp,
+        db,
+        rustwire_core::replication::ReadPage {
+            start: T,
+            end: idle.at + 1,
+            offset: 0,
+            after: None,
+            epoch: 1,
+            revision: 0,
+        },
+    )
+}
+
+#[test]
+fn cursor_preserves_same_second_rows_and_idle_seconds() {
+    let (_tmp, reader, mut q) = export_fixture(2000);
+    let mut keys = std::collections::BTreeSet::new();
+    let mut idle = 0;
+    loop {
+        let page = reader.export_page(&q).unwrap();
+        if q.offset > 0 {
+            let legacy = reader
+                .export_page(&rustwire_core::replication::ReadPage {
+                    after: None,
+                    ..q.clone()
+                })
+                .unwrap();
+            assert_eq!(legacy.cursor, page.cursor);
+            assert_eq!(legacy.rows.len(), page.rows.len());
+        }
+        for r in page.rows {
+            if r.app.is_none() {
+                idle += 1;
+            } else {
+                assert!(keys.insert((r.t, r.host)));
+            }
+        }
+        let Some(n) = page.next else { break };
+        assert!(page.cursor > q.after);
+        q.offset = n;
+        q.after = page.cursor;
+    }
+    assert_eq!((keys.len(), idle), (2000, 1));
+}
+
+#[test]
+#[ignore = "synthetic release performance measurement"]
+fn export_scaling() {
+    use std::time::Instant;
+    for n in [10_000, 100_000, 1_000_000] {
+        let (_tmp, reader, mut q) = export_fixture(n);
+        let start = Instant::now();
+        let mut view = reader
+            .query(&Filter {
+                hosts: true,
+                ..filter()
+            })
+            .unwrap();
+        let query = start.elapsed();
+        assert_eq!(view.matches, 1000);
+        let start = Instant::now();
+        for page in 0..view.matches.div_ceil(rustwire_core::PAGE) {
+            view.select_page(page);
+        }
+        let pages = start.elapsed();
+        let start = Instant::now();
+        let mut count = 0;
+        loop {
+            let p = reader.export_page(&q).unwrap();
+            count += p.rows.len();
+            let Some(next) = p.next else { break };
+            q.after = p.cursor;
+            q.offset = next;
+        }
+        let all = start.elapsed();
+        assert_eq!(count, n + 1);
+        let start = Instant::now();
+        let cursor = reader.export_page(&q).unwrap();
+        let seek = start.elapsed();
+        q.after = None;
+        let start = Instant::now();
+        let offset = reader.export_page(&q).unwrap();
+        let skip = start.elapsed();
+        assert_eq!(cursor.rows.len(), offset.rows.len());
+        println!(
+            "rows={n} query={query:?} seven_pages={pages:?} export={all:?} last_cursor={seek:?} last_offset={skip:?}"
+        );
+    }
+}
+
 #[test]
 fn boundary_and_rollups() {
     let temp = tempfile::tempdir().unwrap();
@@ -214,6 +329,7 @@ fn time_scoped_dns_is_a_candidate_not_a_replacement_for_an_ip() {
             start: T,
             end: T + 1,
             offset: 0,
+            after: None,
             epoch: 0,
             revision: 0,
         })

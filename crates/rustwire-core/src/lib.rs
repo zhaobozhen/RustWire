@@ -79,8 +79,13 @@ pub struct Sample {
     pub observed: i64,
     pub intervals: u32,
 }
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct View {
+    /// Local immutable ranking; only bounded pages cross IPC.
+    #[serde(skip)]
+    pub ranking: Option<std::sync::Arc<Vec<Entry>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<u64>,
     pub bounds: (i64, i64),
     pub range: (i64, i64),
     pub covered: i64,
@@ -94,6 +99,27 @@ pub struct View {
     pub more: bool,
     pub rx: i64,
     pub tx: i64,
+}
+impl View {
+    pub fn paginate(&mut self, rows: Vec<Entry>, page: usize) {
+        self.matches = rows.len();
+        if rows.len() <= PAGE {
+            self.rows = if page == 0 { rows } else { Vec::new() };
+            self.more = false;
+            self.ranking = None;
+            return;
+        }
+        self.ranking = Some(std::sync::Arc::new(rows));
+        self.select_page(page);
+    }
+    pub fn select_page(&mut self, page: usize) {
+        if let Some(rows) = &self.ranking {
+            let start = page.saturating_mul(PAGE).min(rows.len());
+            let end = (start + PAGE).min(rows.len());
+            self.rows = rows[start..end].to_vec();
+            self.more = end < rows.len();
+        }
+    }
 }
 pub const PAGE: usize = 150;
 pub const OVERVIEW_WIDTH: usize = 1040;
@@ -160,6 +186,10 @@ pub enum Request {
         after: u64,
     },
     History(Filter),
+    HistoryPage {
+        ticket: u64,
+        page: usize,
+    },
     Detail {
         filter: Filter,
         app: Option<i64>,
@@ -235,6 +265,9 @@ impl Request {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::SyncPage(page) => page.validate()?,
+            Self::HistoryPage { ticket, page } => {
+                ensure!(*ticket != 0 && *page <= 200000, "无效排行页")
+            }
             Self::History(f) => f.validate()?,
             Self::Alerts { before, .. } => ensure!(*before >= 0, "事件游标无效"),
             Self::Settings(p) => p.validate()?,

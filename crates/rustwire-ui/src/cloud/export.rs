@@ -187,6 +187,7 @@ pub(super) fn publish(
                             start: a,
                             end,
                             offset: 0,
+                            after: None,
                             epoch: meta.epoch,
                             revision,
                         };
@@ -202,6 +203,11 @@ pub(super) fn publish(
                             }
                             let Some(next) = data.next else { break };
                             ensure!(next > page.offset, "导出分页异常");
+                            ensure!(
+                                page.after.is_none() || data.cursor > page.after,
+                                "导出游标没有前进"
+                            );
+                            page.after = data.cursor;
                             page.offset = next;
                         }
                         Ok(())

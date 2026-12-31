@@ -6,7 +6,7 @@ use crate::{
     vault::{Session, check},
 };
 use anyhow::{Result, ensure};
-use rustwire_core::{Detail, Entry, Filter, Gap, Overview, PAGE, Port, Sample, View, ip_blob};
+use rustwire_core::{Detail, Entry, Filter, Gap, Overview, Port, Sample, View, ip_blob};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
@@ -322,10 +322,8 @@ impl Replica {
                 self.pinned.store(true, Ordering::Release);
             }
         }
-        view.matches = view.rows.len();
-        let offset = f.page.saturating_mul(PAGE);
-        view.more = view.matches > offset.saturating_add(PAGE);
-        view.rows = view.rows.into_iter().skip(offset).take(PAGE).collect();
+        let rows = std::mem::take(&mut view.rows);
+        view.paginate(rows, f.page);
         Ok(view)
     }
 

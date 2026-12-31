@@ -635,18 +635,6 @@ fn begin_commit(stop: &AtomicBool) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{AtomicBool, Ordering, begin_commit};
-    #[test]
-    fn cancellation_wins_before_persistence() {
-        let stop = AtomicBool::new(true);
-        assert!(begin_commit(&stop).is_err());
-        let stop = AtomicBool::new(false);
-        assert!(begin_commit(&stop).is_ok());
-        assert!(stop.swap(true, Ordering::AcqRel));
-    }
-}
 fn run(
     action: Action,
     root: &std::path::Path,
@@ -691,4 +679,17 @@ fn run(
     begin_commit(stop)?;
     p.save()?;
     p.cached()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AtomicBool, Ordering, begin_commit};
+    #[test]
+    fn cancellation_wins_before_persistence() {
+        let stop = AtomicBool::new(true);
+        assert!(begin_commit(&stop).is_err());
+        let stop = AtomicBool::new(false);
+        assert!(begin_commit(&stop).is_ok());
+        assert!(stop.swap(true, Ordering::AcqRel));
+    }
 }

@@ -676,7 +676,7 @@ impl Desktop {
         self.nav_drag = None;
         self.preview = None;
         self.monitor.delayed = false;
-        self.schedule_query(cx, debounce, None);
+        self.schedule_query(cx, debounce, None, false);
     }
 
     /// Only timer-driven refreshes can keep a previous result. A user
@@ -685,7 +685,7 @@ impl Desktop {
     pub(crate) fn advance_live(&mut self, next: (i64, i64), cx: &mut Context<Self>) {
         let prior = (self.filter.start, self.filter.end);
         (self.filter.start, self.filter.end) = next;
-        self.schedule_query(cx, false, Some(prior));
+        self.schedule_query(cx, false, Some(prior), false);
     }
     fn begin_query(&mut self) -> Cancel {
         self.query_stop.store(true, Ordering::Relaxed);
@@ -768,18 +768,28 @@ impl Desktop {
         };
         if drag.moved {
             // Leave the last preview on screen until the exact answer arrives.
-            self.schedule_query(cx, false, None);
+            self.schedule_query(cx, false, None, false);
         } else {
             cx.notify();
         }
     }
 
+    pub(crate) fn turn_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if self.busy || self.nav_drag.is_some() || self.preview.is_some() {
+            return;
+        }
+        self.filter.page = page;
+        self.monitor.delayed = false;
+        self.schedule_query(cx, false, None, true);
+    }
     fn schedule_query(
         &mut self,
         cx: &mut Context<Self>,
         debounce: bool,
         prior: Option<(i64, i64)>,
+        turn: bool,
     ) {
+        let previous = turn.then(|| self.view.clone());
         let Some(batch) = &self.current else { return };
         let path = self.history(batch);
         let stop = self.begin_query();
@@ -793,7 +803,12 @@ impl Desktop {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            Some(path.data(&f, &stop, false).and_then(|mut view| {
+            let result = if let Some(v) = previous {
+                path.turn(&v, &f, &stop)
+            } else {
+                path.data(&f, &stop, false)
+            };
+            Some(result.and_then(|mut view| {
                 let host_labels = if f.hosts {
                     let needle = f.search.trim().to_lowercase();
                     view.rows

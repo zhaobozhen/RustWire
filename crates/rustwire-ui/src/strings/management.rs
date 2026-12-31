@@ -15,7 +15,6 @@ pub const TX_BYTES: &str = "上传字节";
 // Keep the existing CSV dimension stable when a navigation label changes.
 pub const CSV_HOSTS: &str = "主机";
 pub const CANCELLED: &str = "导出已取消";
-pub const CHANGED: &str = "导出期间数据已变化，请暂停跟随后重试";
 pub const ROW_COUNT: &str = "清单行数不一致";
 pub const INVALID: &str = "校验未通过";
 pub const BATCH_INVALID: &str = "批次校验失败";

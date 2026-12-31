@@ -2,8 +2,7 @@ use crate::{range, regular, shard_path};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, params, params_from_iter, types::Value};
 use rustwire_core::{
-    CoverageRun, Detail, Entry, Filter, Gap, OVERVIEW_WIDTH, Overview, PAGE, Port, Sample, View,
-    blob_ip,
+    CoverageRun, Detail, Entry, Filter, Gap, OVERVIEW_WIDTH, Overview, Port, Sample, View, blob_ip,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -90,7 +89,7 @@ impl Reader {
         &self,
         page: &rustwire_core::replication::ReadPage,
     ) -> Result<rustwire_core::replication::Page> {
-        use rustwire_core::replication::{Page, Record};
+        use rustwire_core::replication::{Cursor, Page, Record};
         page.validate()?;
         let (a, z) = (page.start, page.end);
         let Some(path) = self.parts(a, z)?.into_iter().next() else {
@@ -102,27 +101,34 @@ impl Reader {
             [],
             |r| r.get(0),
         )?;
-        let mut apps = self.db.prepare("SELECT name,path FROM apps WHERE id=?")?;
-        let mut aliases=self.db.prepare("SELECT name,seen FROM aliases WHERE host=? AND seen>=? AND seen<? ORDER BY name,seen LIMIT 2049")?;
-        let mut gaps = self
-            .db
-            .prepare("SELECT EXISTS(SELECT 1 FROM gaps WHERE end>? AND start<?)")?;
-        let mut stmt = db.prepare(
-            "SELECT c.t,c.step,c.seconds,f.app,f.host,f.port,f.proto,f.rx,f.tx
-            FROM coverage c LEFT JOIN flow f ON f.t=c.t AND f.step=c.step
-            WHERE c.t>=?1 AND c.t<?2 ORDER BY c.t,f.app,f.host,f.port,f.proto LIMIT 257 OFFSET ?3",
-        )?;
-        let mut rows = stmt.query(params![a, z, page.offset])?;
-        let mut out = Page::default();
-        let mut emitted = HashSet::new();
-        let mut n = 0;
-        let mut bytes = 0;
+        // Both arms are ordered by their primary keys; do not discard empty
+        // coverage seconds, or seek using a projected (legacy TCP) address.
+        let base = Cursor {
+            t: a - 1,
+            ..Default::default()
+        };
+        let k = page.after.as_ref().unwrap_or(&base);
+        let offset = if page.after.is_none() { page.offset } else { 0 }; // pre-cursor clients
+        let mut stmt=db.prepare(
+            "SELECT f.t,f.step,c.seconds,f.app,f.host,f.port,f.proto,f.rx,f.tx
+             FROM flow f CROSS JOIN coverage c ON c.t=f.t AND c.step=f.step
+             WHERE (f.t,f.step,f.app,f.host,f.port,f.proto)>(?1,?2,?3,?4,?5,?6) AND f.t<?7
+             UNION ALL
+             SELECT c.t,c.step,c.seconds,NULL,NULL,NULL,NULL,NULL,NULL FROM coverage c
+             WHERE c.t>?1 AND c.t<?7 AND NOT EXISTS(SELECT 1 FROM flow f WHERE f.t=c.t AND f.step=c.step)
+             ORDER BY 1,2,4,5,6,7 LIMIT 257 OFFSET ?8")?;
+        let mut rows = stmt.query(params![
+            k.t, k.step, k.app, k.host, k.port, k.protocol, z, offset
+        ])?;
+        let mut raw = Vec::new();
+        let mut ids = HashSet::new();
+        let mut ips = HashSet::new();
+        let mut more = false;
         while let Some(r) = rows.next()? {
-            if n == 256 || bytes >= 512 * 1024 {
-                out.next = Some(page.offset + n);
+            if raw.len() == 256 {
+                more = true;
                 break;
             }
-            n += 1;
             let mut row = Record {
                 t: r.get(0)?,
                 step: r.get(1)?,
@@ -130,28 +136,82 @@ impl Reader {
                 app: r.get(3)?,
                 ..Default::default()
             };
-            ensure!(row.t + row.step <= z, "时间桶跨越导出窗口");
-            row.partial = gaps.query_row(params![row.t, row.t + row.step], |g| g.get(0))?;
+            ensure!(row.t >= a && row.t + row.step <= z, "时间桶跨越导出窗口");
+            let mut key = Cursor {
+                t: row.t,
+                step: row.step,
+                ..Default::default()
+            };
             if let Some(id) = row.app {
-                (row.name, row.path) = apps.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                row.port = r.get(5)?;
-                row.protocol = r.get(6)?;
+                ids.insert(id);
+                key.app = id;
+                key.host = r.get(4)?;
+                key.port = r.get(5)?;
+                key.protocol = r.get(6)?;
+                row.port = Some(key.port);
+                row.protocol = Some(key.protocol);
                 row.rx = r.get(7)?;
                 row.tx = r.get(8)?;
-                let host: Vec<u8> = r.get(4)?;
-                row.host = blob_ip(&host);
-                if let Some(ip) = row.host
-                    && !(row.t < cut && row.protocol == Some(6) && row.rx > 0 && row.tx == 0)
-                    && emitted.insert(ip)
-                {
-                    row.aliases = aliases
-                        .query_map(params![host, a - 300, z], |r| Ok((r.get(0)?, r.get(1)?)))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    ensure!(
-                        row.aliases.len() <= 2048,
-                        "单一地址的域名事件过多，已保留上次同步"
-                    );
+                row.host = blob_ip(&key.host);
+                if row.host.is_some() {
+                    ips.insert(key.host.clone());
                 }
+            }
+            raw.push((key, row));
+        }
+        let placeholders = |n| std::iter::repeat_n("?", n).collect::<Vec<_>>().join(",");
+        let mut apps = HashMap::<i64, (String, String)>::new();
+        if !ids.is_empty() {
+            let mut q = self.db.prepare(&format!(
+                "SELECT id,name,path FROM apps WHERE id IN ({})",
+                placeholders(ids.len())
+            ))?;
+            let mut data = q.query(params_from_iter(ids))?;
+            while let Some(r) = data.next()? {
+                apps.insert(r.get(0)?, (r.get(1)?, r.get(2)?));
+            }
+        }
+        let mut aliases = HashMap::<Vec<u8>, Vec<(String, Option<i64>)>>::new();
+        if !ips.is_empty() {
+            let mut q=self.db.prepare(&format!("SELECT host,name,seen FROM aliases WHERE seen>=? AND seen<? AND host IN ({}) ORDER BY host,name,seen", placeholders(ips.len())))?;
+            let args = [Value::Integer(a - 300), Value::Integer(z)]
+                .into_iter()
+                .chain(ips.into_iter().map(Value::Blob));
+            let mut data = q.query(params_from_iter(args))?;
+            while let Some(r) = data.next()? {
+                let names = aliases.entry(r.get(0)?).or_default();
+                ensure!(names.len() < 2048, "单一地址的域名事件过多，已保留上次同步");
+                names.push((r.get(1)?, r.get(2)?));
+            }
+        }
+        let mut gaps = self
+            .db
+            .prepare("SELECT start,end FROM gaps WHERE end>? AND start<? ORDER BY start")?;
+        let mut gaps = gaps.query([a, z])?;
+        let mut gap = None::<(i64, i64)>;
+        let mut out = Page::default();
+        let mut bytes = 0;
+        let mut last = None;
+        let total = raw.len();
+        for (n, (key, mut row)) in raw.into_iter().enumerate() {
+            if bytes >= 512 * 1024 {
+                out.next = Some(page.offset + n as u32);
+                break;
+            }
+            while gap.is_none_or(|(_, end)| end <= row.t) {
+                gap = Some(if let Some(g) = gaps.next()? {
+                    (g.get(0)?, g.get(1)?)
+                } else {
+                    (i64::MAX, i64::MAX)
+                });
+            }
+            row.partial = gap.is_some_and(|(start, _)| start < row.t + row.step);
+            if !(row.t < cut && row.protocol == Some(6) && row.rx > 0 && row.tx == 0) {
+                row.aliases = aliases.remove(&key.host).unwrap_or_default();
+            }
+            last = Some(key);
+            if let Some(id) = row.app {
+                (row.name, row.path) = apps.get(&id).context("缺少应用记录")?.clone();
                 bytes += row.path.len()
                     + row.name.len()
                     + row
@@ -181,6 +241,12 @@ impl Reader {
                 }
             }
             out.rows.push(row);
+        }
+        if more && out.next.is_none() {
+            out.next = Some(page.offset + total as u32);
+        }
+        if out.next.is_some() {
+            out.cursor = last;
         }
         Ok(out)
     }
@@ -528,7 +594,5 @@ pub(crate) fn paginate(view: &mut View, f: &Filter, mut entries: Vec<Entry>) {
         dir.then_with(|| x.app.cmp(&y.app))
             .then_with(|| x.host.cmp(&y.host))
     });
-    view.matches = entries.len();
-    view.more = view.matches > (f.page + 1) * PAGE;
-    view.rows = entries.into_iter().skip(f.page * PAGE).take(PAGE).collect();
+    view.paginate(entries, f.page);
 }

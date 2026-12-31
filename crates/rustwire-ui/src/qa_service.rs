@@ -68,6 +68,7 @@ fn read_only(req: &Request) -> bool {
             | Request::SyncPage(_)
             | Request::Subscribe { .. }
             | Request::History(_)
+            | Request::HistoryPage { .. }
             | Request::Detail { .. }
             | Request::Coverage
             | Request::Overview

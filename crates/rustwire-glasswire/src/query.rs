@@ -218,7 +218,11 @@ pub fn leaders(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
     load(path, f, cancel, Projection::Leaders)
 }
 
+pub fn export_rows(path: &Path, f: &Filter, stop: &Cancel) -> Result<View> {
+    load(path, f, stop, Projection::Export)
+}
 enum Projection {
+    Export,
     Timeline,
     Ranking(fn(&str, &str) -> bool),
     Full,
@@ -327,7 +331,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
     let mut apps = db.prepare("SELECT name,path FROM apps WHERE id=?1")?;
     let mut dns = db.prepare("SELECT hostname FROM dns WHERE address=?1 ORDER BY hostname")?;
     let q = f.search.trim().to_lowercase();
-    let limit = if matches!(projection, Projection::Ranking(_)) {
+    let limit = if matches!(projection, Projection::Ranking(_) | Projection::Export) {
         usize::MAX
     } else {
         PAGE

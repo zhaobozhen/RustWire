@@ -6,7 +6,7 @@ use crate::{
     state::Desktop,
 };
 use anyhow::{Context, Result, ensure};
-use rustwire_core::{Contribution, Detail, Entry, Filter, PAGE, View};
+use rustwire_core::{Contribution, Detail, Entry, Filter, View};
 use rustwire_glasswire::{Cancel, query};
 use std::{collections::HashMap, sync::atomic::Ordering};
 
@@ -189,6 +189,37 @@ impl History {
         self.read(f, stop, leaders, false)
     }
 
+    // Called only by the page buttons. Any other query (including a new
+    // selection, device or refresh) starts a fresh snapshot.
+    pub fn turn(&self, previous: &View, f: &Filter, stop: &Cancel) -> Result<View> {
+        check(stop)?;
+        let mut page = previous.clone();
+        if previous.ranking.is_some() {
+            page.select_page(f.page);
+        } else if let Some(id) = previous.ticket {
+            match ticket_page(id, f.page) {
+                Ok(next) => {
+                    page.rows = next.rows;
+                    page.more = next.more;
+                }
+                Err(_) => return self.data(f, stop, false),
+            }
+        } else {
+            return self.data(f, stop, false);
+        }
+        for item in &mut page.rows {
+            if item.contributions.is_empty() {
+                item.contributions.push(Contribution {
+                    batch: None,
+                    app: item.app,
+                    host: item.host.clone(),
+                    rx: item.rx,
+                    tx: item.tx,
+                });
+            }
+        }
+        Ok(page)
+    }
     /// Warm a little extra curve on either side of short windows. Reuse
     /// exactly the same source boundaries and object filters as a full read.
     pub fn preview(&self, mut f: Filter, stop: &Cancel) -> Result<View> {
@@ -257,13 +288,18 @@ impl History {
                     query::ranking_with_aliases(path, &q, stop, crate::services::matches)?
                 }
                 Origin::Archive(path) if global => query::ranking(path, &q, stop)?,
+                Origin::Archive(path) if export => query::export_rows(path, &q, stop)?,
                 Origin::Archive(path) if leaders => query::leaders(path, &q, stop)?,
                 origin => origin.data(&q, stop)?,
             };
             if part.id().is_some() {
                 ensure!(result.range.1 <= part.until, "导入时间桶跨越本机记录边界");
             }
-            if global {
+            if global || export {
+                if let Some(all) = result.ranking.take() {
+                    result.rows = std::sync::Arc::unwrap_or_clone(all);
+                    result.more = false;
+                }
                 // A live peer is paginated. Do not merge a truncated page or
                 // count its timeline again while fetching the other rows.
                 (q.start, q.end) = result.range;
@@ -271,7 +307,11 @@ impl History {
                 while result.more {
                     check(stop)?;
                     q.page += 1;
-                    let mut next = part.batch.origin.data(&q, stop)?;
+                    let mut next = if let Some(ticket) = result.ticket {
+                        ticket_page(ticket, q.page)?
+                    } else {
+                        part.batch.origin.data(&q, stop)?
+                    };
                     ensure!(
                         !next.rows.is_empty()
                             && (result.range, result.rx, result.tx, result.matches)
@@ -442,6 +482,15 @@ fn identity(e: &Entry) -> Option<Identity> {
     None
 }
 
+fn ticket_page(ticket: u64, page: usize) -> Result<View> {
+    let rustwire_core::Reply::History(v) =
+        crate::call(rustwire_core::Request::HistoryPage { ticket, page })?
+    else {
+        anyhow::bail!("排行已过期，请重试")
+    };
+    ensure!(v.ticket == Some(ticket), "历史已变化，请重试");
+    Ok(v)
+}
 fn merge_rows(
     view: &mut View,
     rows: Vec<Entry>,
@@ -509,15 +558,13 @@ fn merge_rows(
             .then_with(|| a.host.cmp(&b.host))
             .then_with(|| imported(a).cmp(&imported(b)))
     });
-    let start = f.page.saturating_mul(PAGE);
     view.matches = merged.len();
     if export {
         view.rows = merged;
         view.more = false;
         return Ok(());
     }
-    view.more = view.matches > start.saturating_add(PAGE);
-    view.rows = merged.into_iter().skip(start).take(PAGE).collect();
+    view.paginate(merged, f.page);
     Ok(())
 }
 
@@ -525,6 +572,7 @@ fn merge_rows(
 mod tests {
     use super::*;
     use rusqlite::{Connection, params};
+    use rustwire_core::PAGE;
 
     fn fixture(dir: &std::path::Path, name: &str, id: i64, rows: &[(i64, i64, i64)]) -> Batch {
         let key = name.repeat(64);

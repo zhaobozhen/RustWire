@@ -85,41 +85,32 @@ pub(crate) fn export(
     ])?;
     filter.page = 0;
     let mut count = 0;
-    let mut first = None;
-    loop {
+    ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
+    let view = origin.export_page(&filter, stop)?;
+    for item in &view.rows {
         ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
-        let view = origin.export_page(&filter, stop)?;
-        let signature = (view.rx, view.tx, view.range, view.matches);
-        ensure!(first.is_none_or(|v| v == signature), text::CHANGED);
-        first = Some(signature);
-        for item in &view.rows {
-            writer.write_record([
-                view.range.0.to_string(),
-                view.range.1.to_string(),
-                origin.source(item),
-                if filter.hosts {
-                    text::CSV_HOSTS
-                } else {
-                    common::APPS
-                }
-                .to_owned(),
-                safe_cell(&item.name),
-                item.app
-                    .filter(|_| item.contributions.len() <= 1)
-                    .map(|id| id.to_string())
-                    .unwrap_or_default(),
-                safe_cell(&item.detail),
-                item.rx.to_string(),
-                item.tx.to_string(),
-            ])?;
-            count += 1;
-        }
-        if !view.more {
-            ensure!(count == view.matches, text::ROW_COUNT);
-            break;
-        }
-        filter.page += 1;
+        writer.write_record([
+            view.range.0.to_string(),
+            view.range.1.to_string(),
+            origin.source(item),
+            if filter.hosts {
+                text::CSV_HOSTS
+            } else {
+                common::APPS
+            }
+            .to_owned(),
+            safe_cell(&item.name),
+            item.app
+                .filter(|_| item.contributions.len() <= 1)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            safe_cell(&item.detail),
+            item.rx.to_string(),
+            item.tx.to_string(),
+        ])?;
+        count += 1;
     }
+    ensure!(!view.more && count == view.matches, text::ROW_COUNT);
     writer.flush()?;
     drop(writer);
     tmp.as_file().sync_all()?;

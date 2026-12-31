@@ -397,8 +397,7 @@ impl Desktop {
                         .when(page == 0, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if page > 0 {
-                                s.filter.page = page - 1;
-                                s.request(cx, false)
+                                s.turn_page(page - 1, cx)
                             }
                         })),
                 )
@@ -411,8 +410,7 @@ impl Desktop {
                         .when(!self.view.more, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(|s, _, _, cx| {
                             if s.view.more {
-                                s.filter.page += 1;
-                                s.request(cx, false)
+                                s.turn_page(s.filter.page + 1, cx)
                             }
                         })),
                 );
