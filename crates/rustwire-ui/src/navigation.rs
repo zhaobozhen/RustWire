@@ -11,7 +11,7 @@ use gpui_kit_assets::IconName as I;
 const TABS: [(Page, &str, I); 7] = [
     (Page::History, common::HISTORY, I::ChartSpline),
     (Page::Apps, common::APPS, I::AppWindow),
-    (Page::Hosts, common::HOSTS, I::Globe),
+    (Page::Hosts, common::REMOTE, I::Globe),
     (Page::Connections, common::CONNECTIONS, I::ArrowLeftRight),
     (Page::Adapters, common::ADAPTERS, I::Network),
     (Page::Events, common::EVENTS, I::Bell),

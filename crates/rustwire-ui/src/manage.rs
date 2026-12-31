@@ -101,7 +101,7 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
                     }
                 },
                 if filter.hosts {
-                    common::HOSTS
+                    text::CSV_HOSTS
                 } else {
                     common::APPS
                 }

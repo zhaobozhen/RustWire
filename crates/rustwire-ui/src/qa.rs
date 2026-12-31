@@ -384,8 +384,8 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.prefs.layout.expanded = true;
                         }
                         "hosts" => s.change_page(Page::Hosts, window, cx),
-                        "regions" | "region-detail" => {
-                            s.accent_note = "合成数据 · 离线归属地验证".into();
+                        "regions" | "region-detail" | "region-search" => {
+                            s.accent_note = "合成数据 · 远端地址".into();
                             s.change_page(Page::Hosts, window, cx);
                         }
                         "apps" => s.change_page(Page::Apps, window, cx),
@@ -515,29 +515,37 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 };
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
+            if scene == "region-search" {
+                settle(cx, &entity).await;
+                send_key(cx, "ctrl-f");
+                settle(cx, &entity).await;
+                for key in "cdn.orbit.test".chars() {
+                    send_key(cx, &key.to_string());
+                }
+                settle(cx, &entity).await;
+                let matched = cx.update(|_, app| {
+                    let s = entity.read(app);
+                    s.page == Page::Hosts
+                        && s.view.rows.len() == 1
+                        && s.view.rows[0].name == "8.8.8.8"
+                        && s.host_labels.len() == 1
+                        && s.host_labels[0].domain.as_deref() == Some("cdn.orbit.test")
+                        && s.view.rows[0].detail.contains("assets.orbit.test")
+                        && s.view.rows[0].rx < s.view.rx
+                }).unwrap();
+                let result = if matched {
+                    "PASS search shows matching alias and keeps original selection total"
+                } else {
+                    "FAIL domain search"
+                };
+                std::fs::write(folder.join("tests.log"), result).unwrap();
+            }
             if matches!(scene.as_str(), "regions" | "region-detail") {
                 settle(cx, &entity).await;
-                let report = cx.update(|_,app|entity.update(app, |s,cx| {
-                    use crate::regions::Region;
-                    let mut report=String::new();
-                    let labels=&s.regions;
-                    let index=labels.iter().position(|r| matches!(r,Region::Country(c) if c.code=="US"));
-                    for (name,ok) in [
-                        ("host and region row counts match", s.filter.hosts && labels.len()==s.view.rows.len() && !labels.is_empty()),
-                        ("US flag and IPv4 lookup", s.view.rows.iter().zip(labels).any(|(e,r)|e.name=="8.8.8.8" && matches!(r,Region::Country(c) if c.flag.as_ref()=="🇺🇸"))),
-                        ("private IPv4 and IPv6 marked as LAN", labels.iter().filter(|r|**r==Region::Lan).count()>=2),
-                        ("loopback, shared and reserved stay distinct", [Region::Loopback,Region::Shared,Region::Reserved].iter().all(|r|labels.contains(r))),
-                        ("public IPv6 covered",s.view.rows.iter().zip(labels).any(|(e,r)|e.name.contains(':')&&matches!(r,Region::Country(_)))),
-                        ("rank totals unchanged",s.view.rows.iter().map(|e|e.rx).sum::<i64>()==s.view.rx && s.view.rows.iter().map(|e|e.tx).sum::<i64>()==s.view.tx)
-                    ] {
-                        report.push_str(if ok {"PASS "}else{"FAIL "});
-                        report.push_str(name);
-                        report.push('\n');
-                    }
-                    if scene=="region-detail" {s.select_row(index,cx);}
-                    report
+                let report = cx.update(|_, app| entity.update(app, |s, cx| {
+                    region_report(s, scene == "region-detail", cx)
                 })).unwrap();
-                std::fs::write(folder.join("tests.log"),report).unwrap();
+                std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             if scene == "motion" {
                 let report = motion::exercise(cx, &entity, &folder).await;
@@ -659,6 +667,79 @@ async fn close_fixture(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) ->
     cx.background_spawn(async { qa_service_shutdown() }).await
 }
 
+fn region_report(s: &mut Desktop, detail: bool, cx: &mut Context<Desktop>) -> String {
+    use crate::regions::Region;
+    use std::fmt::Write;
+    let labels = &s.host_labels;
+    let rows = &s.view.rows;
+    let us = rows.iter().position(|e| e.name == "8.8.8.8");
+    let us_label = us.and_then(|i| labels.get(i));
+    let has = |region| labels.iter().any(|v| v.region == region);
+    let mut report = String::new();
+    for (name, ok) in [
+        (
+            "host and region row counts match",
+            s.filter.hosts && labels.len() == rows.len() && !labels.is_empty(),
+        ),
+        (
+            "known domain appears below the address",
+            us_label.and_then(|v| v.domain.as_deref()) == Some("assets.orbit.test"),
+        ),
+        (
+            "no subtitle for unmapped LAN address",
+            rows.iter()
+                .zip(labels)
+                .any(|(e, h)| e.name == "192.168.2.11" && h.domain.is_none()),
+        ),
+        (
+            "US flag and IPv4 lookup",
+            matches!(us_label.map(|v| v.region), Some(Region::Country(c)) if c.flag.as_ref() == "🇺🇸"),
+        ),
+        (
+            "private IPv4 and IPv6 marked as LAN",
+            labels.iter().filter(|v| v.region == Region::Lan).count() >= 2,
+        ),
+        (
+            "loopback, shared and reserved stay distinct",
+            [Region::Loopback, Region::Shared, Region::Reserved]
+                .into_iter()
+                .all(has),
+        ),
+        (
+            "public IPv6 covered",
+            rows.iter()
+                .zip(labels)
+                .any(|(e, h)| e.name.contains(':') && matches!(h.region, Region::Country(_))),
+        ),
+        (
+            "rank totals unchanged",
+            rows.iter().map(|e| e.rx).sum::<i64>() == s.view.rx
+                && rows.iter().map(|e| e.tx).sum::<i64>() == s.view.tx,
+        ),
+    ] {
+        writeln!(report, "{} {name}", if ok { "PASS" } else { "FAIL" }).unwrap();
+    }
+    if detail {
+        s.select_row(us, cx);
+    }
+    report
+}
+
+fn send_key(cx: &mut AsyncWindowContext, raw: &str) {
+    let stroke = if cfg!(target_os = "macos") {
+        let key = if let Some(rest) = raw.strip_prefix("ctrl-") {
+            format!("cmd-{rest}")
+        } else {
+            raw.to_string()
+        };
+        Keystroke::parse_with_os(&key, OperatingSystem::Mac)
+    } else {
+        Keystroke::parse_with_os(raw, OperatingSystem::Windows)
+    }
+    .unwrap();
+    cx.update(|w, cx| w.dispatch_keystroke(stroke, cx)).unwrap();
+}
+
 async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
     for _ in 0..500 {
         cx.background_executor()
@@ -753,19 +834,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
     }
     macro_rules! key {
         ($value:expr) => {{
-            let raw: &str = $value;
-            let stroke = if cfg!(target_os = "macos") {
-                let key = if let Some(rest) = raw.strip_prefix("ctrl-") {
-                    format!("cmd-{rest}")
-                } else {
-                    raw.to_string()
-                };
-                Keystroke::parse_with_os(&key, OperatingSystem::Mac)
-            } else {
-                Keystroke::parse(raw)
-            }
-            .unwrap();
-            cx.update(|w, cx| w.dispatch_keystroke(stroke, cx)).unwrap();
+            send_key(cx, $value);
         }};
     }
     macro_rules! click {

@@ -100,7 +100,7 @@ pub struct Desktop {
     pub transfer: Transfer,
     pub filter: Filter,
     pub view: Arc<View>,
-    pub regions: Vec<crate::regions::Region>,
+    pub host_labels: Vec<crate::regions::HostLabel>,
     pub brand: Arc<RenderImage>,
     pub icons: std::collections::HashMap<i64, Arc<RenderImage>>,
     pub live_icons: crate::live_icons::LiveIcons,
@@ -216,7 +216,7 @@ impl Desktop {
             transfer: Transfer::Idle,
             filter: Filter::default(),
             view: Arc::default(),
-            regions: Vec::new(),
+            host_labels: Vec::new(),
             brand: Arc::new(RenderImage::new([image::Frame::new(
                 image::RgbaImage::from_raw(
                     48,
@@ -363,7 +363,7 @@ impl Desktop {
                             if !matches!(s.page, Page::Connections | Page::Adapters) {
                                 s.page = Page::Settings;
                             }
-                            s.regions.clear();
+                            s.host_labels.clear();
                             s.view = Arc::default();
                             s.overview = Arc::default();
                             s.query_stop.store(true, Ordering::Relaxed);
@@ -423,7 +423,7 @@ impl Desktop {
         self.probe.clear();
         self.hover = None;
         self.overview = Arc::default();
-        self.regions.clear();
+        self.host_labels.clear();
         self.view = Arc::default();
         self.current = Some(b);
         self.calendar = Default::default();
@@ -635,15 +635,16 @@ impl Desktop {
                 return None;
             }
             Some(path.data(&f, &stop).map(|view| {
-                let regions = if f.hosts {
+                let host_labels = if f.hosts {
+                    let needle = f.search.trim().to_lowercase();
                     view.rows
                         .iter()
-                        .map(|entry| crate::regions::Region::for_entry(&path, entry))
+                        .map(|entry| crate::regions::HostLabel::for_entry(&path, entry, &needle))
                         .collect()
                 } else {
                     Vec::new()
                 };
-                (view, regions)
+                (view, host_labels)
             }))
         });
         cx.spawn(async move |this, cx| {
@@ -654,7 +655,7 @@ impl Desktop {
                 }
                 s.busy = false;
                 match result {
-                    Ok((mut view, regions)) => {
+                    Ok((mut view, host_labels)) => {
                         s.monitor.delayed = false;
                         for (_, old) in s.icons.drain() {
                             cx.drop_image(old, None)
@@ -668,7 +669,7 @@ impl Desktop {
                             }
                         }
                         s.view = Arc::new(view);
-                        s.regions = regions;
+                        s.host_labels = host_labels;
                         s.refresh_live_icons(cx);
                         s.refresh_probe(cx);
                         if !s.monitor.follow {
@@ -694,7 +695,7 @@ impl Desktop {
                         }
                         s.probe.clear();
                         s.error = text::query_error(e);
-                        s.regions.clear();
+                        s.host_labels.clear();
                         s.view = Arc::default()
                     }
                 }

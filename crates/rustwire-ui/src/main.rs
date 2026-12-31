@@ -130,7 +130,7 @@ fn install_macos_menus(cx: &mut App) {
         Menu::new(menu::VIEW).items([
             MenuItem::action(common::HISTORY, ShowHistory),
             MenuItem::action(common::APPS, ShowApps),
-            MenuItem::action(common::HOSTS, ShowHosts),
+            MenuItem::action(common::REMOTE, ShowHosts),
             MenuItem::action(common::CONNECTIONS, ShowConnections),
             MenuItem::action(common::ADAPTERS, ShowAdapters),
             MenuItem::action(common::EVENTS, ShowEvents),

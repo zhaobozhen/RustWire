@@ -96,6 +96,15 @@ fn main() -> Result<()> {
         bytes.extend([50, path.len() as u8]);
         bytes.extend(path.bytes());
         main.execute("INSERT INTO applications VALUES(?,?)", params![i, bytes])?;
+        if regions && matches!(i, 1 | 5 | 7 | 8) {
+            continue;
+        }
+        if regions && i == 0 {
+            main.execute(
+                "INSERT INTO hostnames VALUES(?,?)",
+                params![address(1), b"cdn.orbit.test".as_slice()],
+            )?;
+        }
         main.execute(
             "INSERT INTO hostnames VALUES(?,?)",
             params![address((i + 1) as u8), alias.as_bytes()],

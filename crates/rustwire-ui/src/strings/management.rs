@@ -12,6 +12,8 @@ pub const APP_ID: &str = "应用 ID";
 pub const DETAIL: &str = "详情";
 pub const RX_BYTES: &str = "下载字节";
 pub const TX_BYTES: &str = "上传字节";
+// Keep the existing CSV dimension stable when a navigation label changes.
+pub const CSV_HOSTS: &str = "主机";
 pub const CANCELLED: &str = "导出已取消";
 pub const CHANGED: &str = "导出期间数据已变化，请暂停跟随后重试";
 pub const ROW_COUNT: &str = "清单行数不一致";

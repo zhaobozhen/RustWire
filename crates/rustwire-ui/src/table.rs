@@ -16,6 +16,7 @@ struct Layout {
     both: bool,
     ratio: bool,
     inline_hint: bool,
+    subtitles: bool,
     region: f32,
 }
 const SHARE_WIDTH: f32 = 148.;
@@ -29,12 +30,13 @@ fn share(entry: &Entry, all: f64) -> [f32; 2] {
     [entry.rx, entry.tx].map(|bytes| (bytes as f64 / all).clamp(0., 1.) as f32)
 }
 impl Layout {
-    fn for_width(width: f32, hosts: bool) -> Self {
+    fn for_width(width: f32, hosts: bool, subtitles: bool) -> Self {
         Self {
             cell: if width >= 820. { 124. } else { 94. },
             both: width >= if hosts { 570. } else { 520. },
             ratio: width > if hosts { 875. } else { 700. },
-            inline_hint: width > if hosts { 950. } else { 745. },
+            inline_hint: !hosts && width > 745.,
+            subtitles,
             region: if !hosts {
                 0.
             } else if width >= 970. {
@@ -128,7 +130,9 @@ impl Desktop {
         for (id, name) in [
             (
                 3,
-                if self.filter.hosts {
+                if layout.subtitles {
+                    text::ADDRESS_AND_DOMAIN
+                } else if self.filter.hosts {
                     text::REMOTE_HOST
                 } else {
                     text::APP_NAME
@@ -212,7 +216,7 @@ impl Desktop {
         let mut body = row()
             .id(("record", i))
             .w_full()
-            .h(px(30.))
+            .h(px(if layout.subtitles { 44. } else { 30. }))
             .px(px(9.))
             .cursor_pointer()
             .when(selected, |s| s.bg(p.soft))
@@ -260,37 +264,60 @@ impl Desktop {
                                 .into_any_element()
                         })
                     })
-                    .child(
-                        div()
-                            .id(("host-title", i))
+                    .child({
+                        let name = div()
                             .truncate()
-                            .when(self.filter.hosts, |s| {
-                                let original = title.clone();
-                                s.tooltip(move |w, cx| LabelTip::new(original.clone()).build(w, cx))
-                            })
+                            .min_w_0()
                             .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
-                            .child(title),
-                    )
-                    .when(layout.inline_hint && !entry.detail.is_empty(), |s| {
-                        let hint = match &self.current.as_ref().map(|batch| &batch.origin) {
-                            _ if entry.app.is_none() => {
-                                entry.detail.split(" · ").next().unwrap_or("")
-                            }
-                            #[cfg(target_os = "macos")]
-                            Some(crate::monitor::Origin::Observed(_, _)) => {
-                                crate::live_icons::app_hint(&entry.detail)
-                            }
-                            _ => entry.detail.rsplit('\\').nth(1).unwrap_or(""),
-                        };
-                        s.child(
-                            label(hint.to_owned(), p.muted)
-                                .truncate()
-                                .max_w(relative(0.48)),
-                        )
-                    }),
+                            .child(title.clone());
+                        if self.filter.hosts {
+                            let domain = self.host_labels.get(i).and_then(|v| v.domain.clone());
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .justify_center()
+                                .child(name.id(("host-title", i)).line_height(px(18.)).tooltip(
+                                    move |w, cx| LabelTip::new(title.clone()).build(w, cx),
+                                ))
+                                .when_some(domain, |line, alias| {
+                                    line.child(
+                                        label(alias.clone(), p.muted)
+                                            .id(("host-domain", i))
+                                            .truncate()
+                                            .line_height(px(16.))
+                                            .tooltip(move |w, cx| {
+                                                LabelTip::new(alias.clone()).build(w, cx)
+                                            }),
+                                    )
+                                })
+                                .into_any_element()
+                        } else {
+                            name.into_any_element()
+                        }
+                    })
+                    .when(
+                        layout.inline_hint && entry.app.is_some() && !entry.detail.is_empty(),
+                        |s| {
+                            let hint = match &self.current.as_ref().map(|batch| &batch.origin) {
+                                #[cfg(target_os = "macos")]
+                                Some(crate::monitor::Origin::Observed(_, _)) => {
+                                    crate::live_icons::app_hint(&entry.detail)
+                                }
+                                _ => entry.detail.rsplit('\\').nth(1).unwrap_or(""),
+                            };
+                            s.child(
+                                label(hint.to_owned(), p.muted)
+                                    .truncate()
+                                    .max_w(relative(0.48)),
+                            )
+                        },
+                    ),
             );
         if layout.region > 0. {
-            let region = self.regions.get(i).copied().unwrap_or(Region::Unknown);
+            let region = self
+                .host_labels
+                .get(i)
+                .map_or(Region::Unknown, |label| label.region);
             body = body.child(
                 region_label(region, p)
                     .id(("region", i))
@@ -451,13 +478,13 @@ impl Desktop {
         };
         if let Some(e) = row_data {
             if self.filter.hosts
-                && let Some(region) = self.selected.and_then(|i| self.regions.get(i))
+                && let Some(host) = self.selected.and_then(|i| self.host_labels.get(i))
             {
                 panel = panel.child(
                     row()
                         .gap(px(12.))
                         .child(label(location::COUNTRY, p.muted))
-                        .child(region_label(*region, p)),
+                        .child(region_label(host.region, p)),
                 );
             }
             if e.app.is_some() || e.host.is_some() {
@@ -585,8 +612,10 @@ impl Desktop {
         let panel_width = (width * 0.28).clamp(258., 348.);
         let open = self.motion.frame.inspector;
         let space = width - panel_width * open;
-        let layout = Layout::for_width(space, self.filter.hosts);
         let hosts = self.filter.hosts;
+        // GPUI virtualizes at a uniform height. Keep address-only pages compact.
+        let subtitles = hosts && self.host_labels.iter().any(|label| label.domain.is_some());
+        let layout = Layout::for_width(space, hosts, subtitles);
         let mut toolbar = row().h(px(42.)).flex_shrink_0().px(px(12.)).gap(px(3.));
         if space > 488. {
             toolbar = toolbar.child(div().font_weight(FontWeight::SEMIBOLD).mr(px(9.)).child(
@@ -600,7 +629,7 @@ impl Desktop {
             ));
         }
         if self.page == Page::History {
-            for (id, caption) in [(false, common::APPS), (true, common::HOSTS)] {
+            for (id, caption) in [(false, common::APPS), (true, common::REMOTE)] {
                 let active = id == hosts;
                 toolbar = toolbar.child(
                     p.button(("table-view", id as usize), active)

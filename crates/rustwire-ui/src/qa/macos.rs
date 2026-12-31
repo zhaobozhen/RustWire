@@ -343,11 +343,11 @@ pub(super) async fn recording(cx: &mut AsyncWindowContext, entity: &Entity<Deskt
                 && desktop.filter.hosts
                 && !desktop.busy
                 && desktop.error.is_empty()
-                && desktop.regions.len() == desktop.view.rows.len()
+                && desktop.host_labels.len() == desktop.view.rows.len()
                 && desktop
-                    .regions
+                    .host_labels
                     .iter()
-                    .all(|region| !region.name().is_empty())
+                    .all(|host| !host.region.name().is_empty() && host.domain.is_none())
                 && desktop.view.rows.iter().any(|row| row.host.is_some())
                 && desktop
                     .view

@@ -8,6 +8,61 @@ use gpui::SharedString;
 use rustwire_core::Entry;
 use std::{net::IpAddr, sync::OnceLock};
 
+/// Prepared with the ranking page. Never resolve an address while drawing.
+pub struct HostLabel {
+    pub region: Region,
+    pub domain: Option<SharedString>,
+}
+
+impl HostLabel {
+    pub fn for_entry(source: &Origin, entry: &Entry, needle: &str) -> Self {
+        Self {
+            region: Region::for_entry(source, entry),
+            domain: domain(source, entry, needle).map(|name| name.to_owned().into()),
+        }
+    }
+}
+
+fn domain<'a>(source: &Origin, entry: &'a Entry, needle: &str) -> Option<&'a str> {
+    if entry.host.is_none() || entry.app.is_some() || entry.detail.is_empty() {
+        return None;
+    }
+    // GlassWire lists aliases in name order. The service lists timestamped
+    // DNS candidates newest first. Keep their original order and prefer a
+    // matching alias when the user searched for one.
+    let separator = match source {
+        Origin::Archive(_) => " · ",
+        Origin::Native { .. } => " / ",
+        #[cfg(target_os = "macos")]
+        Origin::Observed(_, _) => return None,
+    };
+    let mut first = None;
+    for item in entry.detail.split(separator) {
+        let name = item.split_once(" · ").map_or(item, |(name, _)| name).trim();
+        let host = name.strip_suffix('.').unwrap_or(name);
+        if host.len() > 253
+            || !host.contains('.')
+            || host.parse::<IpAddr>().is_ok()
+            || !host.split('.').all(|part| {
+                !part.is_empty()
+                    && part.len() <= 63
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+            })
+        {
+            continue;
+        }
+        if needle.is_empty() || name.to_lowercase().contains(needle) {
+            return Some(name);
+        }
+        first.get_or_insert(name);
+    }
+    first
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
     Country(&'static Country),
@@ -216,6 +271,43 @@ mod tests {
         assert!(matches!(lookup("2001:4860:4860::8888"), Region::Country(_)));
         assert!(country("AAx").is_none() && country("uS").is_none());
         assert!(std::ptr::eq(us, country("US").unwrap()));
+    }
+
+    #[test]
+    fn domain_subtitles_prefer_search_hits_and_exclude_unrelated_metadata() {
+        let archive = Origin::Archive(Default::default());
+        let native = Origin::Native { legacy: false };
+        let mut entry = Entry {
+            host: Some(vec![10, 0, 0, 8]),
+            detail: "alpha.test · Beta.test · 例子.测试".into(),
+            ..Default::default()
+        };
+        assert_eq!(domain(&archive, &entry, ""), Some("alpha.test"));
+        assert_eq!(domain(&archive, &entry, "beta"), Some("Beta.test"));
+        assert_eq!(domain(&archive, &entry, "测试"), Some("例子.测试"));
+        assert_eq!(domain(&archive, &entry, "10.0"), Some("alpha.test"));
+        entry.detail =
+            "nas.local · 系统 DNS 12-31 10:20 / other.test · 系统 DNS 12-30 10:00".into();
+        assert_eq!(domain(&native, &entry, ""), Some("nas.local"));
+        assert_eq!(domain(&native, &entry, "other"), Some("other.test"));
+        for invalid in [
+            "",
+            "10.0.0.8",
+            "fe80::8",
+            "/tmp/name.app",
+            "0.2.0 旧记录，不推断远端",
+            "bad..test",
+            "https://foo.test",
+        ] {
+            entry.detail = invalid.into();
+            assert_eq!(domain(&archive, &entry, ""), None);
+        }
+        entry.detail = "ignored.test".into();
+        entry.app = Some(5);
+        assert_eq!(domain(&archive, &entry, ""), None);
+        entry.app = None;
+        entry.host = None;
+        assert_eq!(domain(&native, &entry, ""), None);
     }
 
     #[test]
