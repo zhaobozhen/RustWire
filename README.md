@@ -185,7 +185,14 @@ MSI 只安装当前用户的桌面端及配套文件。后台服务独立安装�
 | Windows x64 | 静态 CRT 便携 ZIP 和当前用户 MSI，桌面端绑定随包服务 SHA256 |
 | macOS arm64 | 保留应用执行权限的 ZIP 和经只读挂载核验的 DMG |
 
-解开 Actions 外层归档后，先核对 `BUILD-INFO.txt` 中的提交，再用 `SHA256SUMS.txt` 校验内层文件。打包脚本只写入新建的 `dist/ci`，仅从锁定的运行依赖和随包说明收集声明。详情见[脚本](.github/scripts/package.ps1)。这些构建未做发布者签名和公证，公开分发前仍需复核依赖许可和签名。
+解开 Actions 外层归档后，先核对 `BUILD-INFO.txt` 中的提交，再用 `SHA256SUMS.txt` 校验内层文件。打包脚本只写入新建的 `dist/ci`，从锁定的运行依赖、[补充署名](docs/CRATE_NOTICES.txt)和[地图数据许可](docs/IP_GEOLOCATION.txt)生成声明。详情见[脚本](.github/scripts/package.ps1)。这些构建未做发布者签名和公证，公开分发前仍需复核依赖许可和签名。
+
+### 发布者签名
+
+校验清单用于核对文件，不能证明发布者身份。当前流程不接触签名凭据。
+
+- Windows 的 [SignPath Foundation](https://signpath.org/terms) 面向符合条件的开源项目。Microsoft Store 可为通过认证的 MSIX 代签，直接提交 EXE 或 MSI 仍需[自行签名](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options)。以后接入签名时应先签服务，再将签后哈希绑定到桌面端，签桌面端和 CLI，最后组装并签 MSI、重算校验清单。
+- macOS 在商店外分发通常使用 [Developer ID Application](https://developer.apple.com/help/glossary/developer-id-certificate/) 和[公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。符合条件的机构可申请[会费减免](https://developer.apple.com/help/account/membership/fee-waivers/)。临时签名无法提供受信任的发布者身份。以后应让 ZIP 和 DMG 复用同一个已签名、经公证的应用包，并相应调整文件白名单。
 
 ## 从源码构建与验证
 

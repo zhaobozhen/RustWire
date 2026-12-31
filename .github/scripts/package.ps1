@@ -51,7 +51,9 @@ function New-WindowsPackage {
     Write-Hashes $stage $files
     New-Item -ItemType Directory -Path "$stage/Library" | Out-Null
     $zip = "$out/$name.zip"
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
+    [IO.Compression.ZipFile]::CreateFromDirectory(
+        $stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false, [Text.Encoding]::UTF8
+    )
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $expected = $files + @('SHA256SUMS.txt', 'Library/')
@@ -82,7 +84,10 @@ function New-MacPackage {
 
     # Actions' artifact wrapper does not preserve execute bits. Ship a real ZIP.
     $zip = "$out/$name.zip"
-    /usr/bin/ditto -c -k --norsrc --keepParent $app $zip
+    # Set the ZIP UTF-8 flag for 快速开始.txt, including on non-Apple readers.
+    [IO.Compression.ZipFile]::CreateFromDirectory(
+        $app, $zip, [IO.Compression.CompressionLevel]::Optimal, $true, [Text.Encoding]::UTF8
+    )
     /usr/bin/ditto -x -k $zip "$work/expanded"
     $unpacked = "$work/expanded/RustWire.app"
     /usr/bin/diff -r $app $unpacked
