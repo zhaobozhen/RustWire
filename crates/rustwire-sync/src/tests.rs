@@ -261,6 +261,13 @@ fn incomplete_revision_falls_back_only_to_a_whole_cached_parent() -> Result<()> 
     let fallback = second.prepare(&f, &stop)?;
     assert_eq!(fallback.version(), first.version());
     assert_eq!(fallback.query(&f, &stop)?.rx, 15);
+    let latest = publish(&a, 110)?;
+    let missing = &latest[0].manifest.segments[1].packs[0].hash;
+    fs::remove_file(tmp.path().join("vault/objects").join(missing))?;
+    let third = b.sync(&stop, |_| unreachable!())?.remove(0);
+    assert_eq!(third.prepare(&f, &stop)?.version(), first.version());
+    assert!(a.sync(&stop, |w| w.require_sources(["windows"])).is_err());
+    a.sync(&stop, |w| w.require_sources(["windows", "import"]))?;
     fs::write(path, data)?;
     assert_eq!(second.prepare(&f, &stop)?.query(&f, &stop)?.rx, 95);
     Ok(())

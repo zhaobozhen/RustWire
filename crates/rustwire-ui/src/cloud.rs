@@ -519,7 +519,8 @@ impl Desktop {
                 c.busy = false;
                 match result {
                     Ok((profile, devices)) => {
-                        let start = profile.as_ref().is_some_and(|p| !p.paused)
+                        let start = (action != Action::Restore || !c.stop.load(Ordering::Acquire))
+                            && profile.as_ref().is_some_and(|p| !p.paused)
                             && matches!(
                                 action,
                                 Action::Restore
@@ -606,6 +607,8 @@ fn public_error(err: &anyhow::Error) -> &'static str {
         "存储端不支持安全的条件创建，只能查看",
         "另一个窗口正在同步",
         "同步已暂停",
+        "操作已取消",
+        "原历史来源缺失，已保留上次同步",
         "本机历史已修订，等待下次同步",
         "本机服务读取失败，已保留上次同步",
         "拒绝重解析点，请使用完整下载的本地文件",
@@ -621,6 +624,29 @@ fn public_error(err: &anyhow::Error) -> &'static str {
     "未完成 · 请检查网络、目录权限、凭据和可用空间，原有历史未覆盖"
 }
 
+// The UI and the worker race for a single boundary. Once claimed,
+// the durable operation cannot be reported as cancelled.
+fn begin_commit(stop: &AtomicBool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        stop.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok(),
+        "操作已取消"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AtomicBool, Ordering, begin_commit};
+    #[test]
+    fn cancellation_wins_before_persistence() {
+        let stop = AtomicBool::new(true);
+        assert!(begin_commit(&stop).is_err());
+        let stop = AtomicBool::new(false);
+        assert!(begin_commit(&stop).is_ok());
+        assert!(stop.swap(true, Ordering::AcqRel));
+    }
+}
 fn run(
     action: Action,
     root: &std::path::Path,
@@ -635,12 +661,16 @@ fn run(
     }
     if let Some((cfg, code, create)) = setup {
         let mut p = Profile::connect(root, cfg, name, &code, create)?;
+        begin_commit(stop)?;
         p.save()?;
+        let devices = p.cached()?;
         *profile = Some(p);
+        return Ok(devices);
     }
     let Some(p) = profile else { return Ok(vec![]) };
     match action {
         Action::Disconnect | Action::Erase => {
+            begin_commit(stop)?;
             p.disconnect(action == Action::Erase)?;
             *profile = None;
             return Ok(vec![]);
@@ -658,6 +688,7 @@ fn run(
         Action::Rename => p.rename(name)?,
         _ => return p.cached(),
     }
+    begin_commit(stop)?;
     p.save()?;
     p.cached()
 }

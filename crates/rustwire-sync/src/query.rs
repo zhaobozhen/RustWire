@@ -9,13 +9,13 @@ use anyhow::{Result, ensure};
 use rustwire_core::{Detail, Entry, Filter, Gap, Overview, PAGE, Port, Sample, View, ip_blob};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 impl Replica {
     /// Preflight a range before changing the active view. If a folder client
     /// delivered the manifest ahead of its blocks, use only a *complete*,
-    /// already cached parent, never a mixture of revisions.
+    /// previously readable cached version, never a mixture of revisions.
     pub fn prepare(&self, filter: &Filter, stop: &AtomicBool) -> Result<Self> {
         let Err(error) = self.query(filter, stop) else {
             return Ok(self.clone());
@@ -27,7 +27,7 @@ impl Replica {
         let session = Session::new(&self.profile, stop)?;
         let Ok(bytes) = session.cache.0.query_row(
             "SELECT body FROM previous WHERE device=?",
-            [self.device()],
+            [format!("{}:{}", self.device(), self.channel)],
             |r| r.get::<_, Vec<u8>>(0),
         ) else {
             return Err(error);
@@ -36,9 +36,9 @@ impl Replica {
             self.profile.unseal("local", &bytes)?;
         manifest.validate()?;
         ensure!(
-            hash == self.manifest.parent
-                && manifest.device == self.device()
-                && manifest.seq + 1 == self.manifest.seq,
+            manifest.device == self.device()
+                && manifest.seq < self.manifest.seq
+                && (manifest.seq + 1 != self.manifest.seq || hash == self.manifest.parent),
             "上一版本不匹配"
         );
         let mut offline = (*self.profile).clone();
@@ -47,6 +47,7 @@ impl Replica {
             profile: std::sync::Arc::new(offline),
             manifest: std::sync::Arc::new(manifest),
             revision: hash,
+            pinned: std::sync::Arc::default(),
             channel: self.channel,
         };
         if older.segments().next().is_none()
@@ -54,6 +55,23 @@ impl Replica {
             || older.bounds().1 < filter.end
         {
             return Err(error);
+        }
+        // Do not resurrect a withdrawn source or a deleted time range.
+        let mut active = self.segments().peekable();
+        for old in older.segments().filter(|s| {
+            s.stats.end > filter.start && (filter.end == 0 || s.stats.start < filter.end)
+        }) {
+            while active.peek().is_some_and(|s| s.until <= old.from) {
+                active.next();
+            }
+            if active.peek().is_none_or(|s| {
+                s.source != old.source
+                    || s.from > old.from
+                    || s.until < old.until
+                    || s.stats.observed < old.stats.observed
+            }) {
+                return Err(error);
+            }
         }
         older.query(filter, stop)?;
         Ok(older)
@@ -275,6 +293,22 @@ impl Replica {
                 .then_with(|| x.app.cmp(&y.app))
                 .then_with(|| x.host.cmp(&y.host))
         });
+        check(stop)?;
+        if !self.profile.paused && !self.pinned.load(Ordering::Acquire) {
+            // Never let a late query promote a stale manifest over a newer one.
+            let session = Session::new(&self.profile, stop)?;
+            let db = &session.cache.0;
+            let body: Vec<u8> = db.query_row(
+                "SELECT body FROM accepted WHERE device=?",
+                [self.device()],
+                |r| r.get(0),
+            )?;
+            let (id, _): (String, crate::model::Commit) = self.profile.unseal("local", &body)?;
+            if id == self.revision {
+                db.execute("INSERT OR REPLACE INTO previous SELECT ?1,body FROM accepted WHERE device=?2 AND body=?3",rusqlite::params![format!("{}:{}", self.device(),self.channel),self.device(),body])?;
+                self.pinned.store(true, Ordering::Release);
+            }
+        }
         view.matches = view.rows.len();
         let offset = f.page.saturating_mul(PAGE);
         view.more = view.matches > offset.saturating_add(PAGE);

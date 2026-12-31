@@ -740,10 +740,16 @@ impl Desktop {
                         .when(c.updated > 0, |el| {
                             el.child(label(stamp(c.updated), p.muted))
                         })
-                        .when(c.busy, |el| {
+                        .when(c.busy && !c.stop.load(Ordering::Acquire), |el| {
                             el.child(p.button("cancel-cloud-work", false).child("取消").on_click(
                                 cx.listener(|s, _, _, cx| {
-                                    s.cloud.stop.store(true, Ordering::Release);
+                                    s.cloud.message =
+                                        if s.cloud.stop.swap(true, Ordering::AcqRel) {
+                                            "正在提交，已无法取消"
+                                        } else {
+                                            "正在取消…"
+                                        }
+                                        .into();
                                     cx.notify()
                                 }),
                             ))

@@ -32,6 +32,7 @@ pub struct Replica {
     pub(crate) manifest: Arc<Commit>,
     pub(crate) channel: u8,
     pub(crate) revision: String,
+    pub(crate) pinned: Arc<AtomicBool>,
 }
 impl std::fmt::Debug for Replica {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,10 +140,19 @@ impl Cache {
     fn accept(&self, p: &Profile, v: &Version) -> Result<()> {
         let body = p.seal("local", &(&v.hash, v.manifest.as_ref()))?;
         let tx = self.0.unchecked_transaction()?;
-        tx.execute(
-            "INSERT OR REPLACE INTO previous SELECT * FROM accepted WHERE device=?",
-            [&v.manifest.device],
-        )?;
+        for channel in 1..=3 {
+            if !v
+                .manifest
+                .segments
+                .iter()
+                .any(|s| s.channel == channel && s.stats.rows > 0)
+            {
+                tx.execute(
+                    "DELETE FROM previous WHERE device=?",
+                    [format!("{}:{channel}", v.manifest.device)],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT OR REPLACE INTO accepted VALUES(?,?)",
             params![v.manifest.device, body],
@@ -354,6 +364,16 @@ impl Publisher<'_, '_> {
         let token = self.session.p.token(source.as_bytes())?;
         Ok(self.previous.keys().any(|(_, _, id)| *id == token))
     }
+    // Include withdrawn imports: they explicitly attest to a user removal.
+    pub fn require_sources<'s>(&self, sources: impl IntoIterator<Item = &'s str>) -> Result<()> {
+        let mut missing: std::collections::HashSet<_> =
+            self.previous.keys().map(|(_, _, id)| id.as_str()).collect();
+        for source in sources {
+            missing.remove(self.session.p.token(source.as_bytes())?.as_str());
+        }
+        ensure!(missing.is_empty(), "原历史来源缺失，已保留上次同步");
+        Ok(())
+    }
     pub fn cancelled(&self) -> Result<()> {
         check(self.session.stop)
     }
@@ -521,6 +541,7 @@ impl Profile {
                     replicas.push(Replica {
                         profile: p.clone(),
                         revision: v.hash.clone(),
+                        pinned: Arc::default(),
                         manifest: v.manifest.clone(),
                         channel,
                     });

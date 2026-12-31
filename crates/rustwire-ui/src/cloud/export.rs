@@ -94,9 +94,19 @@ pub(super) fn publish(
             withdrawn: false,
         })
     };
+    #[cfg(windows)]
+    let available = meta.as_ref().map(|_| "windows");
+    #[cfg(target_os = "macos")]
+    let available = native.as_ref().map(|_| "mac");
+    writer.require_sources(lib.batches.iter().map(|b| b.key.as_str()).chain(available))?;
     let current = native.or_else(|| lib.batches.iter().find(|b| !b.withdrawn).cloned());
     let Some(current) = current else {
         if !writer.first() {
+            let (latest, _) = library::read(Some(root.to_path_buf()))?;
+            ensure!(
+                latest.skipped == 0 && signature(&lib) == signature(&latest),
+                "导入历史已改变"
+            );
             writer.commit(true)?;
         }
         return Ok(());
