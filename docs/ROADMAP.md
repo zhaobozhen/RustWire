@@ -118,6 +118,11 @@ Windows ETW / Mac 流报告 ──> 后台队列 ──> 本机库 ──> 受�
 - [ ] 每端独立验证全新安装、升级、取消、失败恢复、卸载保留历史和可逆回退。核对签名与权限配置、依赖许可、文件白名单和校验值，不携带私人数据。
 - [ ] 如变更存储格式，在已校验副本上升级，保留上版程序与对应历史。回退不自动合并两段时间线。外部分发前另行取得授权。
 
+#### 双端自动化构建
+
+- [x] [GitHub Actions](../.github/workflows/ci.yml) 用原生 runner 编译和测试两端。手动选择 Windows、macOS 或双端，使用 Release 默认特性生成空白 ZIP、MSI 与 DMG，附带提交和校验清单。
+- [ ] 公开分发前复核第三方声明，申请适用的发布者签名与公证。CI 不安装服务或扩展，不替代安装升级、真实采集和交互验收。
+
 #### macOS `.app` 与 DMG 本地打包进度（阶段 5 子集）
 
 - 新增 `crates/rustwire-package/src/macos_package.rs` 与随包说明 `docs/MAC_QUICKSTART.txt`，支持 `--macos-app` 与 `--macos-dmg` 两个命令。工作区版本直接写入 `CFBundleShortVersionString`（`0.3.0`），`CFBundleVersion` 为数值递增形式（`0.3.0` → `3000`），Bundle ID 为 `com.rustwire.desktop`。

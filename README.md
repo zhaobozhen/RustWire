@@ -174,6 +174,19 @@ MSI 只安装当前用户的桌面端及配套文件。后台服务独立安装�
 - **升级与回退**。使用原安装账户，预留一份完整历史库的可用空间和一个快照名额。升级在已校验副本上启动新版本。服务回退只切换到已配对的上版程序和历史，当前数据另留快照。操作期间避免关机。
 - **卸载**。要停止采集，先在「设置 → 本机监控」卸载服务，再从 Windows 已安装应用卸载桌面端。两者均保留数据。回退桌面端时先卸载新版，再安装旧版。手动管理服务的 `--install`、`--rollback` 和 `--uninstall` 均需管理员确认。
 
+## GitHub Actions
+
+[Build, test and package](https://github.com/zhaobozhen/RustWire/actions/workflows/ci.yml) 在推送到 `main` 和提交 PR 时运行 Windows x64 MSVC 与 macOS Apple Silicon 的格式、Clippy、测试和 Release 编译。两端分别检查默认与全部特性，Release 使用默认特性。
+
+手动打包时，打开该工作流，点 **Run workflow**，选择分支，`platform` 选 `both`、`windows` 或 `macos`。也可执行 `gh workflow run ci.yml --ref main -f platform=both`。测试通过后，在该次运行的 **Artifacts** 下载对应平台的产物，保留 14 天。不会创建标签或发布 GitHub Release。
+
+| 平台 | Release 产物 |
+| --- | --- |
+| Windows x64 | 静态 CRT 便携 ZIP 和当前用户 MSI，桌面端绑定随包服务 SHA256 |
+| macOS arm64 | 保留应用执行权限的 ZIP 和经只读挂载核验的 DMG |
+
+解开 Actions 外层归档后，先核对 `BUILD-INFO.txt` 中的提交，再用 `SHA256SUMS.txt` 校验内层文件。打包脚本只写入新建的 `dist/ci`，仅从锁定的运行依赖和随包说明收集声明。详情见[脚本](.github/scripts/package.ps1)。这些构建未做发布者签名和公证，公开分发前仍需复核依赖许可和签名。
+
 ## 从源码构建与验证
 
 Windows 完整构建需要 Windows 10/11 x64、稳定版 Rust MSVC 工具链、Visual Studio C++ Build Tools 和 Windows SDK。以下命令同样适用于原生 macOS（`rustwire-service` 在 Mac 上提供应用内记录线程，不安装系统服务；`rustwire-package` 在 Mac 上编译上述 macOS 打包工具，Windows 下仍是原 MSI 工具）：
