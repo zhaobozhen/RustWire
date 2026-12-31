@@ -232,7 +232,7 @@ impl Desktop {
                 .iter()
                 .chain(self.probe.rows.iter().map(|(entry, _)| entry))
                 .chain(&self.view.rows)
-                .filter(|entry| entry.app.is_some())
+                .filter(|entry| entry.app.is_some() && crate::history::imported(entry).is_none())
             {
                 request(&entry.detail);
             }
@@ -306,9 +306,12 @@ impl Desktop {
 
     pub fn row_icon(&self, row: &Entry) -> Option<&Arc<RenderImage>> {
         let id = row.app?;
+        if let Some(key) = crate::history::imported(row) {
+            return self.icons.get(&(key.to_owned(), id));
+        }
         match &self.current.as_ref()?.origin {
             Origin::Observed(_, _) => self.live_icons.get(&row.detail),
-            Origin::Archive(_) => self.icons.get(&id),
+            Origin::Archive(_) => None,
             Origin::Native { .. } => None,
         }
     }

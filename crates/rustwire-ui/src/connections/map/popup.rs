@@ -108,7 +108,16 @@ impl Desktop {
             .remote
             .map_or_else(|| common::NO_PEER.into(), |addr| addr.to_string());
         let detail = text::socket_detail(&protocol, &remote);
+        let tag = crate::endpoints::remote(conn.key.remote);
         let tip = text::socket_tip(conn.app_name(), conn.app.pid, &detail, conn.status());
+        let tip = if let Some(tag) = tag {
+            tag.tip(&tip)
+        } else {
+            tip
+        };
+        let latency = conn
+            .tcp_rtt_us()
+            .filter(|_| fresh && !self.connections.map.hide_rtt);
         let selected = conn.clone();
         let snapshot = std::sync::Arc::downgrade(&self.connections.map.data.table);
         row()
@@ -126,12 +135,26 @@ impl Desktop {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_height(px(18.))
-                            .truncate()
-                            .child(conn.app_name().to_owned()),
+                        row()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_height(px(18.))
+                                    .truncate()
+                                    .child(conn.app_name().to_owned()),
+                            )
+                            .when_some(tag, |row, tag| row.child(tag.badge(p, true)))
+                            .when_some(latency, |row, us| {
+                                row.child(
+                                    label(text::latency(us), WorldInk::new(p.dark).rtt(us))
+                                        .flex_shrink_0()
+                                        .line_height(px(18.)),
+                                )
+                            }),
                     )
                     .child(label(detail, p.muted).line_height(px(16.)).truncate()),
             )
@@ -166,6 +189,7 @@ impl Desktop {
                 } else {
                     let mut old = selected.clone();
                     old.bytes = None;
+                    old.rtt_us = None;
                     model.picked = Some(old);
                     model.stale = true;
                 }
@@ -214,17 +238,7 @@ impl Desktop {
             .gap(px(7.))
             .pl(px(12.))
             .pr(px(6.))
-            .child(
-                div()
-                    .font_family(if cfg!(target_os = "macos") {
-                        "Apple Color Emoji"
-                    } else {
-                        "Segoe UI Emoji"
-                    })
-                    .flex_shrink_0()
-                    .text_size(px(17.))
-                    .child(route.country.flag.clone()),
-            )
+            .child(flag(route.country))
             .child(
                 div()
                     .min_w_0()
@@ -240,6 +254,18 @@ impl Desktop {
                 .flex_shrink_0(),
             )
             .child(fill_space())
+            .when_some(
+                route.median_rtt_us.filter(|_| fresh && !m.hide_rtt),
+                |header, us| {
+                    header.child(
+                        label(
+                            format!("RTT {}", text::latency(us)),
+                            WorldInk::new(p.dark).rtt(us),
+                        )
+                        .flex_shrink_0(),
+                    )
+                },
+            )
             .child(
                 p.glyph("pin-region", I::Pin, text::PIN, pinned)
                     .on_click(cx.listener(move |s, _, w, cx| {

@@ -275,7 +275,9 @@ impl Desktop {
         height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let bounds = self.current.as_ref().expect("active history").bounds;
+        let bounds = self
+            .library
+            .extent(self.current.as_ref().expect("active history"));
         let lo = local_day(bounds.0);
         let hi = local_day(bounds.1 - 1);
         let count = months_shown(width).min(month(hi) - month(lo) + 1);

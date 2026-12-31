@@ -211,6 +211,7 @@ impl MacObserver {
                     },
                     app: app.clone(),
                     state: socket.state,
+                    rtt_us: socket.rtt_us,
                     bytes,
                 });
             }

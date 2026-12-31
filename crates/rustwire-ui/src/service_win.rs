@@ -1,7 +1,7 @@
 //! Administrative operations are only reachable from the installer's explicit
 //! two-step UI. The service never executes client requests as commands.
 use crate::strings::{common, windows as text};
-use crate::{skin::*, state::Desktop};
+use crate::{monitor::Monitor, skin::*, state::Desktop};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{prelude::*, *};
 use rustwire_ipc::wide;
@@ -27,23 +27,69 @@ use windows_sys::{
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
+    Install,
     Update,
-    Rollback,
     Remove,
 }
 
+fn release(version: &str) -> Option<[u32; 3]> {
+    let mut fields = version.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let field = fields.next()?;
+        if !field.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *number = field.parse().ok()?;
+    }
+    fields.next().is_none().then_some(numbers)
+}
+
+fn needs_update(installed: &str, has_event_cursor: bool, bundled: &str) -> bool {
+    let (base, candidate) = match installed.split_once("-rc.") {
+        Some((base, rc)) if rc.parse::<u32>().is_ok() => (base, true),
+        _ => (installed, false),
+    };
+    let (Some(current), Some(target)) = (release(base), release(bundled)) else {
+        return false;
+    };
+    // The earlier 0.3.0 predates recent_event. Some(0) is already current.
+    current < target || (current == target && (candidate || (base == "0.3.0" && !has_event_cursor)))
+}
+
 impl Action {
+    fn label(self, monitor: &Monitor) -> Option<&'static str> {
+        match self {
+            Self::Install if !monitor.available => Some(text::REPAIR),
+            Self::Update
+                if monitor.available
+                    && needs_update(
+                        &monitor.status.version,
+                        monitor.status.recent_event.is_some(),
+                        env!("CARGO_PKG_VERSION"),
+                    ) =>
+            {
+                Some(text::UPDATE)
+            }
+            Self::Remove
+                if monitor.available
+                    || (monitor.started && monitor.fault != common::NOT_INSTALLED) =>
+            {
+                Some(text::UNINSTALL)
+            }
+            _ => None,
+        }
+    }
+
     fn arg(self) -> &'static str {
         match self {
-            Self::Update => "--install",
-            Self::Rollback => "--rollback",
+            Self::Install | Self::Update => "--install",
             Self::Remove => "--uninstall",
         }
     }
     fn description(self) -> &'static str {
         match self {
-            Self::Update => text::INSTALL_WARNING,
-            Self::Rollback => text::ROLLBACK_WARNING,
+            Self::Install | Self::Update => text::INSTALL_WARNING,
             Self::Remove => text::UNINSTALL_WARNING,
         }
     }
@@ -125,7 +171,10 @@ impl Desktop {
         if cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
             return;
         }
-        if self.service.pending || self.service.confirm != Some(action) {
+        if self.service.pending
+            || self.service.confirm != Some(action)
+            || action.label(&self.monitor).is_none()
+        {
             return;
         }
         self.service.pending = true;
@@ -156,7 +205,11 @@ impl Desktop {
         if self.service.pending {
             return body.child(label(text::WAITING, p.muted));
         }
-        if let Some(action) = self.service.confirm {
+        if let Some(action) = self
+            .service
+            .confirm
+            .filter(|action| action.label(&self.monitor).is_some())
+        {
             return body
                 .child(div().text_color(p.warning).child(action.description()))
                 .child(
@@ -182,33 +235,21 @@ impl Desktop {
                 );
         }
         let mut buttons = row().gap(px(6.));
-        let current = self.monitor.available;
-        for (i, (action, text)) in [
-            (
-                Action::Update,
-                if current { text::UPDATE } else { text::REPAIR },
-            ),
-            (Action::Rollback, text::ROLLBACK),
-            (Action::Remove, text::UNINSTALL),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if (!current && action == Action::Rollback)
-                || (action == Action::Remove
-                    && !current
-                    && (!self.monitor.started || self.monitor.fault == common::NOT_INSTALLED))
-            {
+        for action in [Action::Install, Action::Update, Action::Remove] {
+            let Some(text) = action.label(&self.monitor) else {
                 continue;
-            }
+            };
             buttons = buttons.child(
-                p.button(("service-action", i), i == 0)
-                    .child(text)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.management.confirm = None;
-                        s.service.confirm = Some(action);
-                        cx.notify()
-                    })),
+                p.button(
+                    ("service-action", action as usize),
+                    action != Action::Remove,
+                )
+                .child(text)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.management.confirm = None;
+                    s.service.confirm = Some(action);
+                    cx.notify()
+                })),
             )
         }
         if option_env!("RUSTWIRE_VERIFIED_SERVICE").is_some() {
@@ -232,7 +273,40 @@ impl Desktop {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Digest, Sha256, fs, verify_binary};
+    use super::{Action, Digest, Monitor, Sha256, common, fs, needs_update, verify_binary};
+
+    #[test]
+    fn only_confirmed_older_services_offer_an_update() {
+        assert!(needs_update("0.2.9", true, "0.2.10"));
+        assert!(!needs_update("0.2.10", false, "0.2.9"));
+        assert!(needs_update("0.3.0-rc.3", true, "0.3.0"));
+        assert!(needs_update("0.3.0", false, "0.3.0"));
+        assert!(!needs_update("0.3.0", true, "0.3.0"));
+        assert!(!needs_update("0.3.1", false, "0.3.1"));
+        for version in ["", "0.2", "0.1.x", "0.2.1.0", "0.2.1-rc.x", "0.99.3"] {
+            assert!(!needs_update(version, false, "0.3.0"), "{version}");
+        }
+    }
+
+    #[test]
+    fn maintenance_actions_follow_connection_and_capability_changes() {
+        let mut m = Monitor {
+            started: true,
+            fault: common::NOT_INSTALLED.into(),
+            ..Default::default()
+        };
+        m.status.version = "0.2.0".into();
+        assert!(Action::Install.label(&m).is_some());
+        assert!(Action::Update.label(&m).is_none());
+        assert!(Action::Remove.label(&m).is_none());
+        m.available = true;
+        assert!(Action::Install.label(&m).is_none());
+        assert!(Action::Update.label(&m).is_some());
+        m.status.version = env!("CARGO_PKG_VERSION").into();
+        m.status.recent_event = Some(0);
+        assert!(Action::Update.label(&m).is_none());
+        assert!(Action::Remove.label(&m).is_some());
+    }
     #[test]
     fn other_bytes_cannot_be_launched() {
         let tmp = tempfile::tempdir().unwrap();

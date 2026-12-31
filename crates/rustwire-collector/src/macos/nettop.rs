@@ -16,6 +16,7 @@ pub(super) struct Endpoint {
 
 pub(super) struct Socket {
     pub state: SocketState,
+    pub rtt_us: Option<u32>,
     pub counters: Option<Bytes>,
     pub interface: String,
 }
@@ -98,6 +99,17 @@ struct Columns {
     interface: Option<usize>,
     inbound: usize,
     outbound: usize,
+    rtt: Option<usize>,
+}
+
+// Only accept explicitly identified units. In particular, an unsupported
+// column or a change in nettop's raw output must not fabricate a delay.
+fn rtt_us(raw: &str) -> Option<u32> {
+    let ms = raw.strip_suffix("ms")?.trim().parse::<f64>().ok()?;
+    let us = (ms * 1000.).round();
+    (1.0..f64::from(u32::MAX))
+        .contains(&us)
+        .then_some(us as u32)
 }
 
 impl Columns {
@@ -119,6 +131,7 @@ impl Columns {
             state: index("state")?,
             inbound: index("bytes_in")?,
             outbound: index("bytes_out")?,
+            rtt: index("rtt_avg"),
             interface: if header.contains(&"interface") {
                 Some(index("interface")?)
             } else {
@@ -162,6 +175,11 @@ impl Columns {
             },
             Socket {
                 state,
+                rtt_us: if state == SocketState::Established && remote.is_some() {
+                    self.rtt.and_then(|i| rtt_us(values[i]))
+                } else {
+                    None
+                },
                 counters,
                 interface: self
                     .interface
@@ -218,6 +236,7 @@ pub(super) fn parse(output: &str) -> io::Result<Frame> {
                 .entry(endpoint)
                 .and_modify(|existing| {
                     existing.counters = None;
+                    existing.rtt_us = None;
                     if existing.state != socket.state {
                         existing.state = SocketState::Unknown;
                     }
@@ -260,6 +279,37 @@ pub(super) fn parse(output: &str) -> io::Result<Frame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_rtt_is_per_established_socket_and_never_breaks_counters() {
+        let frame = parse(
+            ",rtt_avg,state,bytes_in,bytes_out,\nDemo.42,80 ms,,20,30,\n\
+             tcp4 127.0.0.1:81<->127.0.0.1:9,39.81 ms,Established,10,12,\n\
+             tcp4 127.0.0.1:82<->127.0.0.1:9,-,Established,10,12,\n\
+             udp4 127.0.0.1:83<->127.0.0.1:9,42 ms,,10,12,\n\
+             tcp4 127.0.0.1:84<->127.0.0.1:9,1 ms,Established,10,12,\n\
+             tcp4 127.0.0.1:84<->127.0.0.1:9,2 ms,Established,10,12,\n",
+        )
+        .unwrap();
+        let sockets = &frame.owners[&42].sockets;
+        assert_eq!(sockets.len(), 4);
+        assert_eq!(
+            sockets
+                .values()
+                .filter_map(|s| s.rtt_us)
+                .collect::<Vec<_>>(),
+            [39810]
+        );
+        assert_eq!(
+            sockets.values().nth(1).unwrap().counters,
+            Some(Bytes { rx: 10, tx: 12 })
+        );
+        for raw in [
+            "", "0 ms", "-1 ms", "NaN ms", "inf ms", "1e99 ms", "42", "3 s",
+        ] {
+            assert_eq!(rtt_us(raw), None);
+        }
+    }
 
     #[test]
     fn reordered_columns_ipv6_scope_zero_and_missing_values() {

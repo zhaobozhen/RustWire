@@ -5,7 +5,6 @@ use crate::strings::{common, management as text};
 use crate::{
     format::*,
     library,
-    monitor::Origin,
     skin::*,
     state::{Desktop, Page},
 };
@@ -64,7 +63,12 @@ fn safe_cell(text: &str) -> String {
     }
 }
 
-fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Result<usize> {
+pub(crate) fn export(
+    origin: &crate::history::History,
+    mut filter: Filter,
+    to: &Path,
+    stop: &Cancel,
+) -> Result<usize> {
     let mut tmp = output(to, "csv")?;
     tmp.write_all(&[0xef, 0xbb, 0xbf])?;
     let mut writer = csv::Writer::from_writer(tmp.as_file_mut());
@@ -84,7 +88,7 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
     let mut first = None;
     loop {
         ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
-        let view = origin.data(&filter, stop)?;
+        let view = origin.export_page(&filter, stop)?;
         let signature = (view.rx, view.tx, view.range, view.matches);
         ensure!(first.is_none_or(|v| v == signature), text::CHANGED);
         first = Some(signature);
@@ -92,14 +96,7 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
             writer.write_record([
                 view.range.0.to_string(),
                 view.range.1.to_string(),
-                match origin {
-                    Origin::Archive(_) => "GlassWire".to_owned(),
-                    Origin::Native { .. } => "RustWire".to_owned(),
-                    #[cfg(target_os = "macos")]
-                    Origin::Observed(_, kind) => {
-                        crate::strings::macos::observed(crate::strings::macos::source(*kind))
-                    }
-                },
+                origin.source(item),
                 if filter.hosts {
                     text::CSV_HOSTS
                 } else {
@@ -107,7 +104,10 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
                 }
                 .to_owned(),
                 safe_cell(&item.name),
-                item.app.map(|id| id.to_string()).unwrap_or_default(),
+                item.app
+                    .filter(|_| item.contributions.len() <= 1)
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
                 safe_cell(&item.detail),
                 item.rx.to_string(),
                 item.tx.to_string(),
@@ -166,7 +166,7 @@ impl Desktop {
             return;
         }
         self.monitor.follow = false;
-        let origin = batch.origin.clone();
+        let origin = self.history(batch);
         let mut filter = self.filter.clone();
         (filter.start, filter.end) = self.view.range;
         let suggested = format!(
@@ -228,11 +228,11 @@ impl Desktop {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 s.management.writing = false;
-                s.management.message = match result {
-                    Ok(_) => text::COPY_SAVED.into(),
+                let msg = match result {
+                    Ok(_) => text::COPY_SAVED.to_owned(),
                     Err(e) => text::backup_failed(e),
                 };
-                cx.notify()
+                s.toast(&msg, cx)
             });
         })
         .detach();
@@ -267,7 +267,10 @@ impl Desktop {
                         s.management.message = text::RESTORED.into();
                         s.load_library(Some(s.library.root.clone()), Some(id), w, cx)
                     }
-                    Err(e) => s.management.message = text::recovery_failed(e),
+                    Err(e) => {
+                        s.management.message = text::recovery_failed(e);
+                        s.transfer = crate::state::Transfer::Problem(s.management.message.clone());
+                    }
                 }
                 cx.notify()
             });
@@ -334,6 +337,10 @@ impl Desktop {
             {
                 if self.monitor.status.bounds.is_some() {
                     self.live(w, cx)
+                } else if let Some(archive) =
+                    self.library.batches.iter().find(|b| !b.withdrawn).cloned()
+                {
+                    self.activate(archive, w, cx);
                 } else {
                     self.current = None;
                     self.page = Page::Settings
@@ -343,6 +350,13 @@ impl Desktop {
         }
         cx.notify()
     }
+    fn native_selection(&self) -> bool {
+        self.is_native()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|b| self.view.range.0 >= b.bounds.0 && self.view.range.1 <= b.bounds.1)
+    }
     pub(crate) fn admin_request(&mut self, q: Request, cx: &mut Context<Self>) {
         if !self.modern_service()
             || self.management.waiting
@@ -351,7 +365,7 @@ impl Desktop {
             return;
         }
         if let Request::Manage(Operation::Clear { start, end }) = &q
-            && (!self.is_native() || self.busy || self.view.range != (*start, *end))
+            && (!self.native_selection() || self.busy || self.view.range != (*start, *end))
         {
             self.management.confirm = None;
             self.management.message = text::RANGE_CHANGED.into();
@@ -450,7 +464,7 @@ impl Desktop {
                             .child(text::BACKUP)
                             .on_click(cx.listener(|s, _, _, cx| s.ask(Operation::Backup, cx))),
                     );
-                    if self.is_native() && self.view.covered > 0 {
+                    if self.native_selection() && self.view.covered > 0 {
                         title = title.child(
                             p.button("clean-selection", false)
                                 .child(text::CLEAN)
@@ -580,7 +594,8 @@ mod tests {
 
 #[cfg(test)]
 mod file_tests {
-    use super::{Cancel, Filter, Origin, duplicate, export, query};
+    use super::{Cancel, Filter, duplicate, export, query};
+    use crate::{history::History, library::Batch, monitor::Origin};
     use rusqlite::Connection;
     use std::{fs, sync::atomic::Ordering};
 
@@ -613,7 +628,18 @@ mod file_tests {
             query::identity(&file).unwrap(),
             query::identity(&backup).unwrap()
         );
-        let origin = Origin::Archive(backup);
+        let (key, bounds) = query::identity(&backup).unwrap();
+        let origin = History::new(
+            &Batch {
+                key,
+                origin: Origin::Archive(backup),
+                bounds,
+                size: 0,
+                withdrawn: false,
+            },
+            &Default::default(),
+            None,
+        );
         let filter = Filter {
             width: 128,
             page: 1,

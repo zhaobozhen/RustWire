@@ -16,7 +16,6 @@ struct Layout {
     both: bool,
     ratio: bool,
     inline_hint: bool,
-    subtitles: bool,
     region: f32,
 }
 const SHARE_WIDTH: f32 = 148.;
@@ -30,13 +29,12 @@ fn share(entry: &Entry, all: f64) -> [f32; 2] {
     [entry.rx, entry.tx].map(|bytes| (bytes as f64 / all).clamp(0., 1.) as f32)
 }
 impl Layout {
-    fn for_width(width: f32, hosts: bool, subtitles: bool) -> Self {
+    fn for_width(width: f32, hosts: bool) -> Self {
         Self {
             cell: if width >= 820. { 124. } else { 94. },
-            both: width >= if hosts { 570. } else { 520. },
-            ratio: width > if hosts { 875. } else { 700. },
+            both: width >= if hosts { 690. } else { 520. },
+            ratio: width > if hosts { 985. } else { 700. },
             inline_hint: !hosts && width > 745.,
-            subtitles,
             region: if !hosts {
                 0.
             } else if width >= 970. {
@@ -52,15 +50,7 @@ impl Layout {
 
 fn region_label(region: Region, p: Skin) -> Div {
     let glyph = match region {
-        Region::Country(country) => div()
-            .text_size(px(16.))
-            .font_family(if cfg!(target_os = "macos") {
-                "Apple Color Emoji"
-            } else {
-                "Segoe UI Emoji"
-            })
-            .child(country.flag.clone())
-            .into_any_element(),
+        Region::Country(country) => flag(country),
         other => icon(
             match other {
                 Region::Lan => I::Network,
@@ -130,10 +120,8 @@ impl Desktop {
         for (id, name) in [
             (
                 3,
-                if layout.subtitles {
+                if self.filter.hosts {
                     text::ADDRESS_AND_DOMAIN
-                } else if self.filter.hosts {
-                    text::REMOTE_HOST
                 } else {
                     text::APP_NAME
                 },
@@ -163,7 +151,7 @@ impl Desktop {
                         s.w(px(layout.cell)).flex_shrink_0().justify_end()
                     })
                     .when(id == 1 || id == 2, |s| {
-                        s.child(sq(if id == 1 { p.blue } else { p.teal }).size(px(6.)))
+                        s.child(dot(if id == 1 { p.blue } else { p.teal }).size(px(6.)))
                     })
                     .child(name)
                     .when(active, |s| {
@@ -189,7 +177,7 @@ impl Desktop {
                         .pl(px(6.))
                         .w(px(layout.region))
                         .flex_shrink_0()
-                        .child(location::COUNTRY)
+                        .child(location::REGION)
                         .tooltip(|w, cx| LabelTip::new(location::source()).build(w, cx)),
                 );
             }
@@ -210,13 +198,16 @@ impl Desktop {
         let entry = &self.view.rows[i];
         let selected = self.selected == Some(i);
         let title = entry.name.clone();
+        let host = self.host_labels.get(i).filter(|_| self.filter.hosts);
+        let service = host.and_then(|v| v.service);
+        let endpoint = host.and_then(|v| v.endpoint);
         let all = self.view.rx as f64 + self.view.tx as f64;
         let n = total(entry);
         let active = entry.app.is_some() || entry.host.is_some();
         let mut body = row()
             .id(("record", i))
             .w_full()
-            .h(px(if layout.subtitles { 44. } else { 30. }))
+            .h(px(if self.filter.hosts { 44. } else { 30. }))
             .px(px(9.))
             .cursor_pointer()
             .when(selected, |s| s.bg(p.soft))
@@ -241,17 +232,16 @@ impl Desktop {
                     .gap(px(8.))
                     .px(px(8.))
                     .overflow_hidden()
-                    .child(
-                        icon(
-                            if selected {
-                                I::ChevronDown
-                            } else {
-                                I::ChevronRight
-                            },
-                            12.,
-                        )
-                        .text_color(p.muted),
-                    )
+                    .when(self.filter.hosts, |line| {
+                        line.child(if let Some(service) = service {
+                            img(service.icon(p.dark))
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .into_any_element()
+                        } else {
+                            icon(I::Globe, 20.).text_color(p.muted).into_any_element()
+                        })
+                    })
                     .when(!self.filter.hosts, |line| {
                         line.child(if let Some(pic) = self.row_icon(entry) {
                             img(pic.clone())
@@ -271,25 +261,51 @@ impl Desktop {
                             .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                             .child(title.clone());
                         if self.filter.hosts {
-                            let domain = self.host_labels.get(i).and_then(|v| v.domain.clone());
+                            let alias =
+                                host.map_or_else(|| location::NO_DOMAIN.into(), |v| v.subtitle());
+                            let full_title = service
+                                .map_or_else(|| title.clone(), |s| format!("{}  {title}", s.name));
                             col()
                                 .flex_1()
                                 .min_w_0()
                                 .justify_center()
-                                .child(name.id(("host-title", i)).line_height(px(18.)).tooltip(
-                                    move |w, cx| LabelTip::new(title.clone()).build(w, cx),
-                                ))
-                                .when_some(domain, |line, alias| {
-                                    line.child(
-                                        label(alias.clone(), p.muted)
-                                            .id(("host-domain", i))
-                                            .truncate()
-                                            .line_height(px(16.))
-                                            .tooltip(move |w, cx| {
-                                                LabelTip::new(alias.clone()).build(w, cx)
-                                            }),
-                                    )
-                                })
+                                .child(
+                                    row()
+                                        .id(("host-title", i))
+                                        .min_w_0()
+                                        .gap(px(8.))
+                                        .line_height(px(18.))
+                                        .when_some(service, |line, s| {
+                                            line.child(
+                                                div()
+                                                    .truncate()
+                                                    .min_w_0()
+                                                    .max_w(relative(0.46))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(s.name),
+                                            )
+                                        })
+                                        .child(name)
+                                        .when_some(endpoint, |line, tag| {
+                                            line.child(tag.badge(p, false))
+                                        })
+                                        .tooltip(move |w, cx| {
+                                            LabelTip::new(endpoint.map_or_else(
+                                                || full_title.clone(),
+                                                |tag| tag.tip(&full_title),
+                                            ))
+                                            .build(w, cx)
+                                        }),
+                                )
+                                .child(
+                                    label(alias.clone(), p.muted)
+                                        .id(("host-domain", i))
+                                        .truncate()
+                                        .line_height(px(16.))
+                                        .tooltip(move |w, cx| {
+                                            LabelTip::new(alias.clone()).build(w, cx)
+                                        }),
+                                )
                                 .into_any_element()
                         } else {
                             name.into_any_element()
@@ -300,7 +316,9 @@ impl Desktop {
                         |s| {
                             let hint = match &self.current.as_ref().map(|batch| &batch.origin) {
                                 #[cfg(target_os = "macos")]
-                                Some(crate::monitor::Origin::Observed(_, _)) => {
+                                Some(crate::monitor::Origin::Observed(_, _))
+                                    if crate::history::imported(entry).is_none() =>
+                                {
                                     crate::live_icons::app_hint(&entry.detail)
                                 }
                                 _ => entry.detail.rsplit('\\').nth(1).unwrap_or(""),
@@ -314,10 +332,7 @@ impl Desktop {
                     ),
             );
         if layout.region > 0. {
-            let region = self
-                .host_labels
-                .get(i)
-                .map_or(Region::Unknown, |label| label.region);
+            let region = host.map_or(Region::Unknown, |label| label.region);
             body = body.child(
                 region_label(region, p)
                     .id(("region", i))
@@ -421,6 +436,11 @@ impl Desktop {
         let name = row_data
             .map(|e| e.name.as_str())
             .unwrap_or(text::SELECTED_RANGE);
+        let host = self
+            .selected
+            .and_then(|i| self.host_labels.get(i))
+            .filter(|_| self.filter.hosts && row_data.is_some());
+        let service = host.and_then(|v| v.service);
         let title_icon = match row_data {
             Some(e) if e.host.is_some() => I::Globe,
             Some(_) => I::AppWindow,
@@ -436,7 +456,12 @@ impl Desktop {
             row()
                 .gap(px(6.))
                 .flex_shrink_0()
-                .child(if let Some(pic) = row_data.and_then(|e| self.row_icon(e)) {
+                .child(if let Some(service) = service {
+                    img(service.icon(p.dark))
+                        .size(px(21.))
+                        .flex_shrink_0()
+                        .into_any_element()
+                } else if let Some(pic) = row_data.and_then(|e| self.row_icon(e)) {
                     img(pic.clone())
                         .size(px(21.))
                         .flex_shrink_0()
@@ -477,13 +502,41 @@ impl Desktop {
             0.
         };
         if let Some(e) = row_data {
-            if self.filter.hosts
-                && let Some(host) = self.selected.and_then(|i| self.host_labels.get(i))
-            {
+            if let Some(host) = host {
+                if let Some(tag) = host.endpoint {
+                    panel = panel.child(tag.details(p));
+                }
+                if let Some(s) = service {
+                    if host.endpoint.is_some_and(|tag| tag.provider == s.name) {
+                        if !s.info.is_empty() && s.info != s.name {
+                            panel = panel.child(label(s.info, p.muted));
+                        }
+                    } else {
+                        panel = panel.child(
+                            row()
+                                .id("host-service")
+                                .gap(px(12.))
+                                .child(label(location::SERVICE, p.muted))
+                                .child(
+                                    col()
+                                        .min_w_0()
+                                        .child(
+                                            div().font_weight(FontWeight::SEMIBOLD).child(s.name),
+                                        )
+                                        .when(!s.info.is_empty() && s.info != s.name, |line| {
+                                            line.child(label(s.info, p.muted).truncate())
+                                        }),
+                                )
+                                .tooltip(|w, cx| {
+                                    LabelTip::new(location::SERVICE_HINT).build(w, cx)
+                                }),
+                        );
+                    }
+                }
                 panel = panel.child(
                     row()
                         .gap(px(12.))
-                        .child(label(location::COUNTRY, p.muted))
+                        .child(label(location::REGION, p.muted))
                         .child(region_label(host.region, p)),
                 );
             }
@@ -509,7 +562,7 @@ impl Desktop {
                             if e.app.is_some() {
                                 text::APP_PATH
                             } else {
-                                if self.is_native() {
+                                if crate::history::imported(e).is_none() {
                                     text::DNS_CANDIDATES
                                 } else {
                                     text::BACKUP_DNS
@@ -552,7 +605,7 @@ impl Desktop {
             panel = panel.child(
                 row()
                     .gap(px(6.))
-                    .child(sq(ink))
+                    .child(dot(ink))
                     .child(name)
                     .child(fill_space())
                     .child(quantity(v)),
@@ -563,45 +616,50 @@ impl Desktop {
             match &self.detail {
                 None => panel = panel.child(label(text::READING_DETAIL, p.muted)),
                 Some(Err(e)) => panel = panel.child(label(e.clone(), p.warning)),
-                Some(Ok(d)) => {
-                    for (title, text) in [
-                        (text::FIRST, stamp(d.first)),
-                        (text::LAST, stamp(d.end)),
-                        (
-                            if entry.app.is_some() {
-                                text::HOSTS
-                            } else {
-                                text::APPS
-                            },
-                            text::item_count(d.peers),
-                        ),
-                    ] {
-                        panel = panel.child(
+                Some(Ok(details)) => {
+                    for (source, d) in details {
+                        if details.len() > 1 || crate::history::imported(entry).is_some() {
+                            panel = panel.child(label(source.clone(), p.muted));
+                        }
+                        for (title, text) in [
+                            (text::FIRST, stamp(d.first)),
+                            (text::LAST, stamp(d.end)),
+                            (
+                                if entry.app.is_some() {
+                                    text::HOSTS
+                                } else {
+                                    text::APPS
+                                },
+                                text::item_count(d.peers),
+                            ),
+                        ] {
+                            panel = panel.child(
+                                row()
+                                    .justify_between()
+                                    .child(label(title, p.muted))
+                                    .child(label(text, p.fg)),
+                            );
+                        }
+                        panel = panel.child(p.line()).child(
                             row()
                                 .justify_between()
-                                .child(label(title, p.muted))
-                                .child(label(text, p.fg)),
+                                .child(label(text::PORTS, p.muted))
+                                .child(label(common::TRAFFIC, p.muted)),
                         );
-                    }
-                    panel = panel.child(p.line()).child(
-                        row()
-                            .justify_between()
-                            .child(label(text::PORTS, p.muted))
-                            .child(label(common::TRAFFIC, p.muted)),
-                    );
-                    for port in &d.endpoints {
-                        let key = format!(
-                            "{} / #{}",
-                            port.number
-                                .map_or_else(|| common::UNKNOWN.into(), |v| v.to_string()),
-                            port.protocol.map_or_else(|| "?".into(), |v| v.to_string())
-                        );
-                        panel = panel.child(
-                            row()
-                                .justify_between()
-                                .child(key)
-                                .child(amount(port.rx as f64 + port.tx as f64)),
-                        );
+                        for port in &d.endpoints {
+                            let key = format!(
+                                "{} / #{}",
+                                port.number
+                                    .map_or_else(|| common::UNKNOWN.into(), |v| v.to_string()),
+                                port.protocol.map_or_else(|| "?".into(), |v| v.to_string())
+                            );
+                            panel = panel.child(
+                                row()
+                                    .justify_between()
+                                    .child(key)
+                                    .child(amount(port.rx as f64 + port.tx as f64)),
+                            );
+                        }
                     }
                 }
             }
@@ -613,9 +671,7 @@ impl Desktop {
         let open = self.motion.frame.inspector;
         let space = width - panel_width * open;
         let hosts = self.filter.hosts;
-        // GPUI virtualizes at a uniform height. Keep address-only pages compact.
-        let subtitles = hosts && self.host_labels.iter().any(|label| label.domain.is_some());
-        let layout = Layout::for_width(space, hosts, subtitles);
+        let layout = Layout::for_width(space, hosts);
         let mut toolbar = row().h(px(42.)).flex_shrink_0().px(px(12.)).gap(px(3.));
         if space > 488. {
             toolbar = toolbar.child(div().font_weight(FontWeight::SEMIBOLD).mr(px(9.)).child(
@@ -640,8 +696,18 @@ impl Desktop {
                 );
             }
         }
+        let preview = self.preview.is_some();
+        let summary = if preview {
+            if self.nav_drag.is_some() {
+                crate::strings::chart::PREVIEW_RANKING.into()
+            } else {
+                text::QUERYING.into()
+            }
+        } else {
+            text::rows(count(self.view.matches as i64))
+        };
         toolbar = toolbar
-            .child(label(text::rows(count(self.view.matches as i64)), p.muted).ml(px(8.)))
+            .child(label(summary, p.muted).ml(px(8.)))
             .child(fill_space());
         if hosts && space > 520. {
             toolbar = toolbar.child(
@@ -654,8 +720,10 @@ impl Desktop {
         if space > 760. && !self.busy {
             toolbar = toolbar.child(label(text::DRILL_HINT, p.muted).mr(px(7.)));
         }
-        toolbar = toolbar.child(self.page_buttons(p, cx));
-        if space > 435. || !self.view.more && self.filter.page == 0 {
+        if !preview {
+            toolbar = toolbar.child(self.page_buttons(p, cx));
+        }
+        if !preview && (space > 435. || !self.view.more && self.filter.page == 0) {
             toolbar = toolbar.child(
                 p.glyph("export-usage", I::Download, text::EXPORT, false)
                     .on_click(cx.listener(|s, _, w, cx| s.export_csv(w, cx))),
@@ -702,7 +770,11 @@ impl Desktop {
                 div()
                     .relative()
                     .top(px(5. * (1. - self.motion.frame.ranking)))
-                    .opacity(0.42 + 0.58 * self.motion.frame.ranking)
+                    .opacity(if preview {
+                        0.42
+                    } else {
+                        0.42 + 0.58 * self.motion.frame.ranking
+                    })
                     .flex_1()
                     .min_h_0()
                     .child(list)
@@ -715,7 +787,7 @@ impl Desktop {
             .min_h_0()
             .flex_1()
             .child(main)
-            .when(open > 0., |el| {
+            .when(open > 0. && !preview, |el| {
                 el.child(
                     row()
                         .flex_shrink_0()

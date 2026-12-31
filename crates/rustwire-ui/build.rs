@@ -1,7 +1,89 @@
 //! Draw the same magnifying glass over a dot matrix in the title bar and the Windows icon resource.
-use std::{env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::PathBuf};
 
 mod brand;
+
+// The map catalog contains both region codes and time zone names. Embed only
+// the former and fail the build if a mapped region is missing its artwork.
+fn flag_index() -> String {
+    println!("cargo:rerun-if-changed=src/connections/map/places.tsv");
+    println!("cargo:rerun-if-changed=assets/flags.json.gz");
+    let compressed = include_bytes!("assets/flags.json.gz");
+    let mut flags: BTreeMap<String, String> =
+        serde_json::from_reader(flate2::read::GzDecoder::new(&compressed[..]))
+            .expect("invalid flag-icons bundle");
+    let mut index = String::from("match code {\n");
+    for line in include_str!("src/connections/map/places.tsv").lines() {
+        let code = line.split('\t').next().unwrap();
+        if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) {
+            let svg = flags
+                .remove(code)
+                .unwrap_or_else(|| panic!("missing or duplicate flag {code}"));
+            writeln!(index, "{code:?} => Some({svg:?}),").unwrap();
+        }
+    }
+    assert!(flags.is_empty(), "unused flags: {:?}", flags.keys());
+    index.push_str("_ => None }");
+    index
+}
+
+// Compile reviewed domain boundaries into a lookup. No downloads or icon
+// directories are needed on the user's machine.
+fn service_index() -> String {
+    println!("cargo:rerun-if-changed=assets/services");
+    let companies: BTreeMap<_, _> = include_str!("assets/services/companies.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split_once('|').unwrap())
+        .collect();
+    let catalog: Vec<_> = include_str!("assets/services/catalog.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let mut index = format!("static SERVICES: [Service; {}] = [\n", catalog.len());
+    let mut lookup = BTreeMap::new();
+    for (i, line) in catalog.iter().enumerate() {
+        let [name, artwork, _, rules] = line.split('|').collect::<Vec<_>>().try_into().unwrap();
+        let [library, icon, style] = artwork.split(':').collect::<Vec<_>>().try_into().unwrap();
+        assert!(
+            icon.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        );
+        let (variant, tint) = match (library, style) {
+            ("lobe", "color") => ("color", None),
+            ("lobe", "mono") => ("mono", Some("000000")),
+            ("simple", hex) if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                ("regular", Some(hex))
+            }
+            _ => panic!("invalid artwork: {artwork}"),
+        };
+        let mut info = "";
+        for rule in rules.split_whitespace() {
+            let host = rule.trim_start_matches('=');
+            assert!(
+                host.contains('.')
+                    && host.bytes().all(|b| b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b".-".contains(&b))
+            );
+            assert!(
+                lookup.insert((host, rule.starts_with('=')), i).is_none(),
+                "duplicate: {rule}"
+            );
+            if let Some(value) = companies.get(host) {
+                info = value;
+            }
+        }
+        let info = info.trim_end_matches('|').replace('|', " · ");
+        writeln!(index, "Service::new({name:?}, {info:?}, {tint:?}, pictogram_icons_{library}::r#{icon}::{variant}),").unwrap();
+    }
+    index.push_str("];\nfn by_rule(host: &str, exact: bool) -> Option<&'static Service> { match (host, exact) {\n");
+    for ((host, exact), i) in lookup {
+        writeln!(index, "({host:?}, {exact}) => Some(&SERVICES[{i}]),").unwrap();
+    }
+    index.push_str("_ => None } }");
+    index
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -12,6 +94,8 @@ fn main() {
         println!("cargo:rustc-env=RUSTWIRE_VERIFIED_SERVICE={digest}");
     }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(dir.join("flags.rs"), flag_index()).unwrap();
+    fs::write(dir.join("services.rs"), service_index()).unwrap();
     // The macOS packager renders the inset ICNS separately. A normal
     // non-Windows build only needs the 2x title-bar asset.
     if env::var_os("CARGO_CFG_WINDOWS").is_none() {

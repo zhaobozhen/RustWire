@@ -78,7 +78,7 @@ impl Layout {
 
 impl Desktop {
     pub fn page_name(&self, page: Page) -> &'static str {
-        if page == Page::History && self.is_native() {
+        if page == Page::History {
             common::TRAFFIC
         } else {
             TABS[tab_index(page)].1
@@ -184,13 +184,11 @@ impl Desktop {
                 })
                 .when(unread, |s| {
                     s.child(
-                        div()
+                        dot(p.accent)
+                            .size(px(5.))
                             .absolute()
                             .right(px(3.))
-                            .top(px(4.))
-                            .bg(p.accent)
-                            .size(px(5.))
-                            .continuous(3.),
+                            .top(px(4.)),
                     )
                 })
                 .when(active && vertical, |s| s.bg(p.soft).text_color(p.accent))
@@ -326,7 +324,7 @@ impl Desktop {
         if side || split {
             self.layout_changed(w, cx)
         }
-        self.nav_drag = None;
+        self.finish_navigation(cx);
     }
 }
 

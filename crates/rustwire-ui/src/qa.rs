@@ -2,6 +2,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 mod motion;
+mod navigator;
 mod readouts;
 use crate::state::{Desktop, Page};
 use gpui::*;
@@ -140,6 +141,11 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
     window.resize(desired);
     window
         .spawn(cx, async move |cx| {
+            #[cfg(windows)]
+            if scene == "tray-close" {
+                crate::tray::check_close(cx, &entity, &folder).await;
+                return;
+            }
             if matches!(
                 scene.as_str(),
                 "live-soak" | "service-soak" | "service-cycle"
@@ -204,6 +210,24 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                         s.accent_note="合成数据".into();
                     }
                     match scene.as_str() {
+                        #[cfg(windows)]
+                        "maintenance-old" | "maintenance-early" | "maintenance-newer" | "maintenance-missing" => {
+                            s.page = Page::Settings;
+                            let m = &mut s.monitor;
+                            m.started = true;
+                            if scene == "maintenance-missing" {
+                                m.fault = crate::strings::common::NOT_INSTALLED.into();
+                            } else {
+                                m.available = true;
+                                m.status.state = rustwire_core::CaptureState::Active;
+                                m.status.version = match scene.as_str() {
+                                    "maintenance-old" => "0.2.0",
+                                    "maintenance-early" => "0.3.0",
+                                    _ => "0.4.0",
+                                }.into();
+                                m.status.recent_event = (scene == "maintenance-newer").then_some(0);
+                            }
+                        }
                         "events" | "rules" | "event-small" | "vault" => {
                             use rustwire_core::{Alert, Backup, Kind, Policy};
                             s.monitor.available = true;
@@ -267,7 +291,12 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 }];
                             }
                         }
-                        "connections" | "conn-detail" | "group-check" | "group-reopen" => {
+                        "connections-loading" | "mac-loading" => {
+                            s.accent_note = "合成数据 · 窗口状态".into();
+                            s.page = Page::Connections;
+                            s.connections.loading = true;
+                        }
+                        "connections" | "conn-detail" | "group-check" | "group-reopen" | "endpoint-connections" | "endpoint-detail" => {
                             use rustwire_collector::connections::{
                                 Connection, Snapshot, SocketKey,
                             };
@@ -282,6 +311,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                     "Mosaic Studio.exe",
                                 ][i as usize % 5];
                                 let row = Connection {
+                                    rtt_us: None,
                                     key: SocketKey {
                                         source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                                         pid: 1200 + i,
@@ -310,13 +340,19 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 };
                                 data.rows.push(row)
                             }
-                            if scene == "conn-detail" {
+                            if scene.starts_with("endpoint-") {
+                                for (i, addr) in [(0, "1.1.1.1:853"), (10, "223.5.5.5:53"), (15, "[2001:4860:4860::8888]:443"), (20, "203.0.113.8:53"), (3,"129.6.15.28:13")] {
+                                    data.rows[i].key.remote = Some(addr.parse().unwrap());
+                                }
+                            }
+                            if scene == "conn-detail" || scene == "endpoint-detail" {
                                 s.connections.picked = data.rows.first().cloned();
                             }
                             s.connections.replace(data, true);
                             s.page = Page::Connections;
                         }
-                        "dashboard" | "nics" | "diagnostics" | "legacy-info" => {
+                        "dashboard" | "nics" | "nics-select" | "diagnostics" | "legacy-info" => {
+                            s.alerts.unread = scene == "dashboard";
                             let m = &mut s.monitor;
                             m.available = true;
                             m.follow = true;
@@ -359,7 +395,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             if let Some(b) = s.current.as_mut() {
                                 b.origin = crate::monitor::Origin::Native { legacy: false }
                             }
-                            if scene == "nics" {
+                            if matches!(scene.as_str(), "nics" | "nics-select") {
                                 s.page = Page::Adapters
                             } else if matches!(scene.as_str(), "diagnostics" | "legacy-info") {
                                 let info = &mut s.monitor.status;
@@ -390,18 +426,19 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.prefs.side = true;
                             s.prefs.layout.expanded = true;
                         }
-                        "world" | "world-paused" | "world-empty" | "world-fault" | "world-motion" | "world-static" | "world-keys" | "world-focus" | "world-hover" | "world-popup" | "world-many" | "world-theme" => {
+                        "world" | "world-rtt-off" | "world-stale" | "world-paused" | "world-empty" | "world-fault" | "world-motion" | "world-static" | "world-keys" | "world-focus" | "world-hover" | "world-popup" | "world-many" | "world-theme" => {
                             crate::connections::map::qa::fixtures(s, window, cx, &scene);
                         }
                         "hosts" => s.change_page(Page::Hosts, window, cx),
-                        "regions" | "region-detail" | "region-search" => {
+                        "regions" | "region-detail" | "region-search" | "brands" | "brand-detail" | "brand-search" | "endpoints" | "endpoint-host" | "endpoint-search" => {
                             s.accent_note = "合成数据 · 远端地址".into();
                             s.change_page(Page::Hosts, window, cx);
                         }
                         "apps" => s.change_page(Page::Apps, window, cx),
-                        "settings" => s.change_page(Page::Settings, window, cx),
+                        "settings" | "autostart" | "autostart-error" => s.change_page(Page::Settings, window, cx),
+                        "import-page" => {s.change_page(Page::Settings,window,cx); s.transfer = crate::state::Transfer::Import;}
                         #[cfg(target_os="macos")]
-                        "mac-start" | "mac-health" | "mac-keep" | "mac-events" | "mac-stopped" | "mac-loading" | "mac-views" => {
+                        "mac-start" | "mac-health" | "mac-keep" | "mac-events" | "mac-stopped" | "mac-views" => {
                             macos::states(s,window,cx,&scene);
                         }
                         "preview" | "cycle" | "import" | "problem" => {
@@ -537,11 +574,83 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let report=crate::connections::map::qa::exercise(cx,&entity,&scene,&folder).await;
                 std::fs::write(folder.join("tests.log"),report).unwrap();
             }
-            if scene == "region-search" {
+            #[cfg(windows)]
+            if matches!(scene.as_str(), "autostart" | "autostart-error") {
+                let mut report = String::new();
+                for enabled in [true, false, true] {
+                    settle(cx, &entity).await;
+                    cx.update(|w, app| {
+                        let half = w.viewport_size().width * 0.5;
+                        let at = point(half + (half-px(20.)).min(px(452.)) - px(37.), px(415.));
+                        left(w, app, at, at, 1);
+                    }).unwrap();
+                    settle(cx, &entity).await;
+                    let ok = cx.update(|_,app| {
+                        let login = &entity.read(app).autostart;
+                        if scene=="autostart-error" {
+                            login.enabled==Some(false) && login.notice.is_some()
+                        } else {
+                            login.enabled==Some(enabled) && login.notice.is_none()
+                        }
+                    }).unwrap();
+                    report.push_str(if ok {"PASS login switch reflects backend\n"} else {"FAIL login switch\n"});
+                    if scene=="autostart-error" { break; }
+                }
+                std::fs::write(folder.join("tests.log"),report).unwrap();
+            }
+            if scene == "nics-select" {
+                settle(cx, &entity).await;
+                cx.update(|w, app| {
+                    let second = point(px(150.), px(374.));
+                    left(w, app, second, second, 1);
+                    w.simulate_mouse_move(point(px(150.), px(407.)), app);
+                }).unwrap();
+                settle(cx, &entity).await;
+                let selected = cx.update(|_, app| entity.read(app).monitor.chosen == Some(2)).unwrap();
+                std::fs::write(folder.join("tests.log"), if selected {
+                    "PASS second adapter stays selected while hovering over the third"
+                } else {
+                    "FAIL adapter selection"
+                }).unwrap();
+            }
+            if scene.starts_with("endpoint") {
+                settle(cx, &entity).await;
+                if scene == "endpoint-search" {
+                    send_key(cx, "ctrl-f");
+                    settle(cx, &entity).await;
+                    for key in ["d","n","s"] { send_key(cx, key); }
+                    settle(cx, &entity).await;
+                }
+                let ok = cx.update(|_, app| entity.update(app, |s, cx| {
+                    use crate::endpoints::{Kind,remote};
+                    if s.page == Page::Connections {
+                        let peers = &s.connections.table.rows;
+                        return peers.iter().filter(|c| remote(c.key.remote).is_some()).count() == 4
+                            && peers.iter().any(|c| c.key.remote.is_some_and(|p| p.port()==53) && remote(c.key.remote).is_none());
+                    }
+                    let labels = &s.host_labels;
+                    let count = |kind| labels.iter().filter(|h| h.endpoint.is_some_and(|e| e.kind == kind)).count();
+                    if count(Kind::PublicDns)!=6 { return false; }
+                    if scene == "endpoint-search" {
+                        return labels.len()==6 && s.view.rows.iter().map(|e| e.rx).sum::<i64>() < s.view.rx;
+                    }
+                    let ok = count(Kind::Time)==1 && labels.iter().any(|h| h.endpoint.is_some() && h.subtitle().as_ref()=="无域名")
+                        && labels.iter().any(|h| h.endpoint.is_some() && h.service.is_some_and(|v| v.name=="Google"))
+                        && labels.iter().any(|h| h.endpoint.is_some() && h.service.is_some_and(|v| v.name=="Cloudflare"))
+                        && s.view.rows.iter().map(|e| e.rx).sum::<i64>()==s.view.rx;
+                    if scene == "endpoint-host" {
+                        s.select_row(s.view.rows.iter().position(|e| e.name=="1.0.0.1"),cx);
+                    }
+                    ok
+                })).unwrap();
+                std::fs::write(folder.join("tests.log"), if ok { "PASS exact endpoint labels" } else { "FAIL endpoint labels" }).unwrap();
+            }
+            if scene == "region-search" || scene == "brand-search" {
+                let brand = scene == "brand-search";
                 settle(cx, &entity).await;
                 send_key(cx, "ctrl-f");
                 settle(cx, &entity).await;
-                for key in "cdn.orbit.test".chars() {
+                for key in (if brand { "youtube" } else { "cdn.orbit.test" }).chars() {
                     send_key(cx, &key.to_string());
                 }
                 settle(cx, &entity).await;
@@ -549,10 +658,16 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     let s = entity.read(app);
                     s.page == Page::Hosts
                         && s.view.rows.len() == 1
-                        && s.view.rows[0].name == "8.8.8.8"
                         && s.host_labels.len() == 1
-                        && s.host_labels[0].domain.as_deref() == Some("cdn.orbit.test")
-                        && s.view.rows[0].detail.contains("assets.orbit.test")
+                        && (if brand {
+                            s.view.rows[0].name == "223.5.5.5"
+                                && s.host_labels[0].subtitle().as_ref() == "video.googlevideo.com"
+                                && s.host_labels[0].service.is_some_and(|v| v.name == "YouTube")
+                        } else {
+                            s.view.rows[0].name == "8.8.8.8"
+                                && s.host_labels[0].domain.as_deref() == Some("cdn.orbit.test")
+                                && s.view.rows[0].detail.contains("assets.orbit.test")
+                        })
                         && s.view.rows[0].rx < s.view.rx
                 }).unwrap();
                 let result = if matched {
@@ -562,11 +677,15 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 };
                 std::fs::write(folder.join("tests.log"), result).unwrap();
             }
-            if matches!(scene.as_str(), "regions" | "region-detail") {
+            if matches!(scene.as_str(), "regions" | "region-detail" | "brands" | "brand-detail") {
                 settle(cx, &entity).await;
                 let report = cx.update(|_, app| entity.update(app, |s, cx| {
-                    region_report(s, scene == "region-detail", cx)
+                    region_report(s, &scene, cx)
                 })).unwrap();
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            if matches!(scene.as_str(), "navigator" | "service-navigator") {
+                let report = navigator::exercise(cx, &entity, &folder).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             if scene == "motion" {
@@ -577,7 +696,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let report = readouts::exercise(cx, &entity, &folder);
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
-            if scene == "service-fixture" {
+            if matches!(scene.as_str(), "service-fixture" | "service-history") {
                 let report = qa_service_workflow(cx, &entity).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
@@ -658,7 +777,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     std::fs::write(folder.join("error.log"), format!("{e:#}")).unwrap();
                 }
             }
-            if matches!(scene.as_str(), "service-fixture" | "service-late") {
+            if matches!(scene.as_str(), "service-fixture" | "service-history" | "service-late" | "service-navigator") {
                 use std::io::Write;
                 let ok = close_fixture(cx, &entity).await;
                 let mut log = std::fs::OpenOptions::new()
@@ -689,7 +808,7 @@ async fn close_fixture(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) ->
     cx.background_spawn(async { qa_service_shutdown() }).await
 }
 
-fn region_report(s: &mut Desktop, detail: bool, cx: &mut Context<Desktop>) -> String {
+fn region_report(s: &mut Desktop, scene: &str, cx: &mut Context<Desktop>) -> String {
     use crate::regions::Region;
     use std::fmt::Write;
     let labels = &s.host_labels;
@@ -698,6 +817,28 @@ fn region_report(s: &mut Desktop, detail: bool, cx: &mut Context<Desktop>) -> St
     let us_label = us.and_then(|i| labels.get(i));
     let has = |region| labels.iter().any(|v| v.region == region);
     let mut report = String::new();
+    let brands = scene.starts_with("brand");
+    if brands {
+        for (ip, domain, service) in [
+            ("8.8.8.8", "download-cdn.jetbrains.com", Some("JetBrains")),
+            ("1.0.0.1", "chatgpt.com", Some("ChatGPT")),
+            ("114.114.114.114", "dl.google.com", Some("Google")),
+            ("2001:4860:4860::8888", "i0.hdslb.com", Some("哔哩哔哩")),
+            ("203.0.113.12", "chatgpt.com.example.test", None),
+        ] {
+            let ok = rows.iter().zip(labels).any(|(e, l)| {
+                e.name == ip
+                    && l.subtitle().as_ref() == domain
+                    && l.service.map(|s| s.name) == service
+            });
+            writeln!(
+                report,
+                "{} original address, domain and brand: {domain}",
+                if ok { "PASS" } else { "FAIL" }
+            )
+            .unwrap();
+        }
+    }
     for (name, ok) in [
         (
             "host and region row counts match",
@@ -705,17 +846,22 @@ fn region_report(s: &mut Desktop, detail: bool, cx: &mut Context<Desktop>) -> St
         ),
         (
             "known domain appears below the address",
-            us_label.and_then(|v| v.domain.as_deref()) == Some("assets.orbit.test"),
+            us_label.and_then(|v| v.domain.as_deref())
+                == Some(if brands {
+                    "download-cdn.jetbrains.com"
+                } else {
+                    "assets.orbit.test"
+                }),
         ),
         (
-            "no subtitle for unmapped LAN address",
-            rows.iter()
-                .zip(labels)
-                .any(|(e, h)| e.name == "192.168.2.11" && h.domain.is_none()),
+            "explicit no-domain subtitle, no brand for unmapped LAN address",
+            rows.iter().zip(labels).any(|(e, h)| {
+                e.name == "192.168.2.11" && h.subtitle().as_ref() == "无域名" && h.service.is_none()
+            }),
         ),
         (
-            "US flag and IPv4 lookup",
-            matches!(us_label.map(|v| v.region), Some(Region::Country(c)) if c.flag.as_ref() == "🇺🇸"),
+            "US SVG flag and IPv4 lookup",
+            matches!(us_label.map(|v| v.region), Some(Region::Country(c)) if c.code == "US" && c.flag.as_ref().is_some_and(|image| image.format == ImageFormat::Svg)),
         ),
         (
             "private IPv4 and IPv6 marked as LAN",
@@ -741,7 +887,9 @@ fn region_report(s: &mut Desktop, detail: bool, cx: &mut Context<Desktop>) -> St
     ] {
         writeln!(report, "{} {name}", if ok { "PASS" } else { "FAIL" }).unwrap();
     }
-    if detail {
+    if scene == "brand-detail" {
+        s.select_row(rows.iter().position(|e| e.name == "1.0.0.1"), cx);
+    } else if scene == "region-detail" {
         s.select_row(us, cx);
     }
     report
@@ -770,7 +918,7 @@ pub(crate) async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>
         let ready = cx
             .update(|w, cx| {
                 let s = entity.read(cx);
-                if s.loading || s.busy || s.transfer.working() {
+                if s.loading || s.busy || s.autostart.busy || s.transfer.working() {
                     return false;
                 }
                 w.refresh();
@@ -1041,15 +1189,15 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             let before = cx
                 .update(|_, cx| entity.read(cx).monitor.status.generation)
                 .unwrap();
-            cx.update(|w, cx| entity.update(cx, |s, cx| s.switch_source(w, cx)))
+            cx.update(|_, cx| entity.update(cx, |s, cx| s.preset(0, cx)))
                 .unwrap();
-            verify!("selected independent archive", |s| !s.is_native()
+            verify!("unified history spans imports and local capture", |s| s
+                .is_native()
                 && !s.monitor.follow
                 && s.view.covered > 0
-                && s.view.matches > 0
                 && s.current
                     .as_ref()
-                    .is_some_and(|b| s.view.bounds == b.bounds));
+                    .is_some_and(|b| s.view.bounds.0 == s.library.extent(b).0));
             let totals = cx
                 .update(|_, cx| {
                     let v = &entity.read(cx).view;
@@ -1057,7 +1205,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
                 })
                 .unwrap();
             key!("ctrl-3");
-            verify!("archive host dimension", |s| !s.is_native()
+            verify!("unified host dimension", |s| s.is_native()
                 && s.filter.hosts);
             let unchanged = cx
                 .update(|_, cx| {
@@ -1080,28 +1228,27 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
                     let s = entity.read(cx);
                     s.monitor.ok()
                         && s.monitor.status.generation > before
-                        && !s.is_native()
+                        && s.is_native()
                         && (s.view.rx, s.view.tx, s.view.range) == totals
                 })
                 .unwrap();
             writeln!(
                 trace,
-                "{} service advances without changing archive",
+                "{} service advances without changing frozen history",
                 if updating { "PASS" } else { "FAIL" }
             )
             .unwrap();
-            // End on the native source even if several archive reads complete later.
             let turns = if scene == "live-burst" { 6 } else { 1 };
             for turn in 0..turns {
-                cx.update(|w, cx| {
+                cx.update(|_, cx| {
                     entity.update(cx, |s, cx| {
-                        for _ in 0..if turn == 0 { 3 } else { 4 } {
-                            s.switch_source(w, cx)
+                        for seconds in [0, 86400, 300] {
+                            s.preset(seconds, cx);
                         }
                     })
                 })
                 .unwrap();
-                verify!("last source wins racing lookups", |s| s.is_native()
+                verify!("last time range wins racing lookups", |s| s.is_native()
                     && s.monitor.follow
                     && s.view.covered > 0);
                 cx.update(|_, cx| {
@@ -1474,9 +1621,9 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
         key!("down");
         settle(cx, entity).await;
         verify!("metadata", |s| s.selected == Some(0)
-            && s.detail
-                .as_ref()
-                .is_some_and(|d| d.as_ref().is_ok_and(|r| r.peers > 0)));
+            && s.detail.as_ref().is_some_and(|d| d.as_ref().is_ok_and(
+                |details| details.iter().any(|(_, r)| r.peers > 0)
+            )));
         key!("escape");
         key!("0");
         verify!("all time", |s| s.view.range == s.view.bounds

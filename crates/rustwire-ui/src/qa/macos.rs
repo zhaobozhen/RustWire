@@ -15,10 +15,6 @@ pub(super) fn states(s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>,
             s.monitor.stopped = true;
             s.page = Page::Adapters;
         }
-        "mac-loading" => {
-            s.page = Page::Connections;
-            s.connections.loading = true;
-        }
         "mac-start" => {
             s.current = None;
             s.view = Default::default();
@@ -138,6 +134,7 @@ pub(super) fn fixtures(
         for offset in 0..sockets {
             let udp = offset == 1;
             table.rows.push(Connection {
+                rtt_us: None,
                 key: SocketKey {
                     source: SnapshotSource::MacNettop,
                     pid: app.pid,

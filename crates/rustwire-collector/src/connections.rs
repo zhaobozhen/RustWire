@@ -1,6 +1,8 @@
 #[cfg(windows)]
 use crate::lookup;
 #[cfg(windows)]
+mod rtt;
+#[cfg(windows)]
 use anyhow::{Result, bail, ensure};
 use rustwire_core::{Bytes, Process, WireRate};
 #[cfg(windows)]
@@ -113,9 +115,21 @@ pub struct Connection {
     pub app: Process,
     pub state: SocketState,
     pub bytes: Option<Bytes>,
+    /// OS estimate for this socket in this snapshot only, never a byte delta.
+    pub rtt_us: Option<u32>,
 }
 
 impl Connection {
+    pub fn tcp_rtt_us(&self) -> Option<u32> {
+        self.rtt_us.filter(|&us| {
+            self.key.protocol == 6
+                && self.state == SocketState::Established
+                && self.key.remote.is_some()
+                && us != 0
+                && us != u32::MAX
+        })
+    }
+
     pub fn status(&self) -> &'static str {
         self.state.label()
     }
@@ -310,6 +324,11 @@ fn table(ipv6: bool, tcp: bool) -> Result<Vec<Raw>> {
 
 #[cfg(windows)]
 pub fn snapshot() -> Snapshot {
+    snapshot_with_rtt(false)
+}
+
+#[cfg(windows)]
+pub fn snapshot_with_rtt(include_rtt: bool) -> Snapshot {
     let before = crate::process::UNIX_BASE
         + SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -323,6 +342,7 @@ pub fn snapshot() -> Snapshot {
             result.missing += 1;
             continue;
         };
+        let first = result.rows.len();
         for (pid, local, remote, state) in data {
             let app = procs
                 .entry(pid)
@@ -348,7 +368,11 @@ pub fn snapshot() -> Snapshot {
                 app,
                 state: SocketState::from_ip_helper(state),
                 bytes: None,
+                rtt_us: None,
             });
+        }
+        if tcp && include_rtt {
+            rtt::sample(&mut result.rows[first..], ipv6);
         }
     }
     result
@@ -443,6 +467,37 @@ mod tests {
         }
     }
     #[test]
+    fn only_established_tcp_has_an_rtt() {
+        let mut row = Connection {
+            key: SocketKey {
+                source: SnapshotSource::WindowsIpHelper,
+                local: "192.0.2.1:1234".parse().unwrap(),
+                remote: Some("203.0.113.1:443".parse().unwrap()),
+                pid: 7,
+                birth: 12,
+                protocol: 6,
+            },
+            app: Process::default(),
+            state: SocketState::Established,
+            bytes: None,
+            rtt_us: None,
+        };
+        for value in [None, Some(0), Some(u32::MAX)] {
+            row.rtt_us = value;
+            assert_eq!(row.tcp_rtt_us(), None);
+        }
+        row.rtt_us = Some(500);
+        assert_eq!(row.tcp_rtt_us(), Some(500));
+        row.key.protocol = 17;
+        assert_eq!(row.tcp_rtt_us(), None);
+        row.key.protocol = 6;
+        row.state = SocketState::TimeWait;
+        assert_eq!(row.tcp_rtt_us(), None);
+        row.state = SocketState::Established;
+        row.key.remote = None;
+        assert_eq!(row.tcp_rtt_us(), None);
+    }
+    #[test]
     fn only_exact_pid_lifetime_matches() {
         let local = "192.0.2.1:222".parse().unwrap();
         let remote = "203.0.113.1:443".parse().unwrap();
@@ -460,6 +515,7 @@ mod tests {
                 app: Process::default(),
                 state: SocketState::Established,
                 bytes: None,
+                rtt_us: None,
             }],
         };
         let mut rate = WireRate {

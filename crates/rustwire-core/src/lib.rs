@@ -33,6 +33,19 @@ pub struct Entry {
     pub host: Option<Vec<u8>>,
     pub rx: i64,
     pub tx: i64,
+    /// Local query provenance. Never accepted from or sent to a service.
+    #[serde(skip)]
+    pub contributions: Vec<Contribution>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Contribution {
+    /// None denotes the local recording; imported IDs are batch-local.
+    pub batch: Option<String>,
+    pub app: Option<i64>,
+    pub host: Option<Vec<u8>>,
+    pub rx: i64,
+    pub tx: i64,
 }
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default)]
 pub struct Sample {

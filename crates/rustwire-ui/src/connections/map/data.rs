@@ -29,6 +29,7 @@ pub(super) struct Route {
     pub at: Location,
     pub members: Vec<usize>,
     pub measured: usize,
+    pub median_rtt_us: Option<u32>,
     // Sum up to an entire snapshot of u64 rates without wrapping.
     pub rx: u128,
     pub tx: u128,
@@ -42,6 +43,15 @@ impl Route {
     pub fn moving(&self) -> bool {
         self.rx > 0 || self.tx > 0
     }
+}
+
+fn median(mut samples: Vec<u32>) -> Option<u32> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    let n = samples.len();
+    Some(samples[(n - 1) / 2].midpoint(samples[n / 2]))
 }
 
 #[derive(Default)]
@@ -65,6 +75,14 @@ impl Summary {
                 .map(|index| (index, Endpoint::from(&table.rows[index]))),
         );
         for route in &mut summary.routes {
+            // One vote per measured TCP socket, independent of byte counts.
+            route.median_rtt_us = median(
+                route
+                    .members
+                    .iter()
+                    .filter_map(|&i| table.rows[i].tcp_rtt_us())
+                    .collect(),
+            );
             route.members.sort_unstable_by(|&a, &b| {
                 let a = &table.rows[a];
                 let b = &table.rows[b];
@@ -106,6 +124,7 @@ impl Summary {
                         at,
                         members: Vec::new(),
                         measured: 0,
+                        median_rtt_us: None,
                         rx: 0,
                         tx: 0,
                     });
@@ -144,6 +163,15 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn median_handles_unmeasured_even_and_extreme_samples() {
+        assert_eq!(median(vec![]), None);
+        assert_eq!(median(vec![28_000]), Some(28_000));
+        assert_eq!(median(vec![283_000, 28_000, 126_000]), Some(126_000));
+        assert_eq!(median(vec![120_000, 30_000]), Some(75_000));
+        assert_eq!(median(vec![u32::MAX - 3, u32::MAX - 1]), Some(u32::MAX - 2));
+    }
 
     fn endpoint(raw: &str, rate: Option<(u64, u64)>) -> Endpoint {
         Endpoint {

@@ -20,8 +20,9 @@ mod imp {
             false
         }
         pub fn alert(&self) {}
-        #[allow(dead_code)]
-        pub fn hide(&self) {}
+        pub fn try_hide(&self) -> bool {
+            false
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -184,6 +184,11 @@ mod imp {
                     window,
                     cx,
                 );
+            } else if self.current.is_some() && !self.is_native() {
+                self.attach_history(
+                    Batch::recorded(&self.library.root, bounds, TrafficKind::External),
+                    cx,
+                );
             } else if self.is_native() {
                 if joining
                     && previous.is_some_and(|(_, end)| end == self.filter.end)
@@ -234,10 +239,12 @@ mod imp {
                     record.latest.problem = Some(Problem::ReadHistory);
                 }
             }
-            if archive.is_some() && (explicit || self.prefs.archive) {
-                return archive;
-            }
-            let kind = match self.current.as_ref().map(|batch| &batch.origin) {
+            let kind = match self
+                .current
+                .as_ref()
+                .map(|batch| &batch.origin)
+                .filter(|_| !explicit)
+            {
                 Some(Origin::Observed(_, kind)) => *kind,
                 _ => TrafficKind::External,
             };
@@ -353,6 +360,16 @@ mod imp {
                     && self.pinned.is_none()
                 {
                     self.show_recorded(TrafficKind::External, window, cx);
+                } else if let Some(bounds) = record.latest.bounds
+                    && self
+                        .current
+                        .as_ref()
+                        .is_some_and(|b| matches!(b.origin, Origin::Archive(_)))
+                {
+                    self.attach_history(
+                        Batch::recorded(&self.library.root, bounds, TrafficKind::External),
+                        cx,
+                    );
                 }
             }
         }
@@ -430,7 +447,7 @@ mod imp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(common::OBSERVATION),
                 )
-                .child(sq(color))
+                .child(dot(color))
                 .child(label(monitor.state(), palette.muted))
                 .child(fill_space())
                 .child(

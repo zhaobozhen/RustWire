@@ -253,7 +253,11 @@ impl Desktop {
                 self.view
                     .rows
                     .iter()
-                    .filter(|r| r.app.is_some() && !r.detail.is_empty())
+                    .filter(|r| {
+                        r.app.is_some()
+                            && crate::history::imported(r).is_none()
+                            && !r.detail.is_empty()
+                    })
                     .map(|r| r.detail.replace('/', "\\").to_lowercase()),
             );
         }
@@ -303,12 +307,12 @@ impl Desktop {
     }
     pub fn row_icon(&self, row: &Entry) -> Option<&Arc<RenderImage>> {
         let id = row.app?;
-        if self.is_native() {
+        if let Some(key) = crate::history::imported(row) {
+            self.icons.get(&(key.to_owned(), id))
+        } else {
             self.live_icons
                 .pictures
                 .get(&row.detail.replace('/', "\\").to_lowercase())
-        } else {
-            self.icons.get(&id)
         }
     }
     pub fn process_icon(

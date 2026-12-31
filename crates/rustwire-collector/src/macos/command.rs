@@ -8,32 +8,39 @@ use std::{
 };
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+const BASIC: &str = "state,bytes_in,bytes_out";
 
 pub(super) fn capture(stop: &AtomicBool) -> io::Result<String> {
-    run(
-        Path::new("/usr/bin/nettop"),
-        Duration::from_secs(4),
-        MAX_BYTES,
-        stop,
-    )
+    let capture = |columns| {
+        run(
+            Path::new("/usr/bin/nettop"),
+            Duration::from_secs(4),
+            MAX_BYTES,
+            stop,
+            columns,
+        )
+    };
+    match capture("state,bytes_in,bytes_out,rtt_avg") {
+        // An older nettop may reject a column. Keep the original snapshot
+        // usable; the observer still enforces its elapsed-time limit.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => capture(BASIC),
+        result => result,
+    }
 }
 
-fn run(program: &Path, timeout: Duration, cap: usize, stop: &AtomicBool) -> io::Result<String> {
+fn run(
+    program: &Path,
+    timeout: Duration,
+    cap: usize,
+    stop: &AtomicBool,
+    columns: &str,
+) -> io::Result<String> {
     if stop.load(Ordering::Acquire) {
         return Err(io::ErrorKind::Interrupted.into());
     }
     let started = Instant::now();
     let mut child = Command::new(program)
-        .args([
-            "-n",
-            "-L",
-            "1",
-            "-s",
-            "1",
-            "-x",
-            "-J",
-            "state,bytes_in,bytes_out",
-        ])
+        .args(["-n", "-L", "1", "-s", "1", "-x", "-J", columns])
         .env("LC_ALL", "C")
         .process_group(0)
         .stdin(Stdio::null())
@@ -96,7 +103,10 @@ fn run(program: &Path, timeout: Duration, cap: usize, stop: &AtomicBool) -> io::
         let _ = child.wait();
     })?;
     if !status.success() {
-        return Err(io::Error::other("nettop 采样中断"));
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "nettop 采样中断",
+        ));
     }
     String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
@@ -118,6 +128,7 @@ mod tests {
                 Duration::from_millis(350),
                 1024,
                 &AtomicBool::new(false),
+                BASIC,
             )
         };
         assert_eq!(execute("printf hello").unwrap(), "hello");
@@ -140,7 +151,8 @@ mod tests {
                 &script,
                 Duration::from_secs(5),
                 2048,
-                &AtomicBool::new(true)
+                &AtomicBool::new(true),
+                BASIC,
             )
             .unwrap_err()
             .kind(),

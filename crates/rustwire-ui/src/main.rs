@@ -1,11 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod alerts;
+mod autostart;
 mod calendar;
 mod chart;
 mod connection_history;
 mod connections;
 mod diagnostics;
 mod format;
+mod history;
 mod hover;
 mod legacy;
 mod library;
@@ -25,9 +27,11 @@ mod qa_service;
 use qa_service::call;
 #[cfg(any(not(feature = "ui-qa"), not(windows)))]
 use rustwire_ipc::call;
+mod endpoints;
 mod readout;
 mod regions;
 mod service;
+mod services;
 mod settings;
 mod shell;
 mod skin;
@@ -159,6 +163,8 @@ fn install_macos_menus(cx: &mut App) {
 #[derive(Clone, Default)]
 struct Launch {
     library: Option<PathBuf>,
+    #[cfg(windows)]
+    tray: bool,
     #[cfg(target_os = "macos")]
     start_page: Option<state::Page>,
     #[cfg(target_os = "macos")]
@@ -172,6 +178,10 @@ impl Launch {
         let mut args = std::env::args_os().skip(1);
         let mut launch = Self::default();
         while let Some(arg) = args.next() {
+            #[cfg(windows)]
+            if arg == "--tray" {
+                launch.tray = true;
+            }
             if arg == "--library" {
                 let path = args
                     .next()
@@ -201,30 +211,41 @@ impl Launch {
     }
 }
 
+const MIN_WINDOW_WIDTH: Pixels = px(800.);
+
 fn open_main_window(cx: &mut App, launch: Launch) {
     let viewport = cx
         .primary_display()
         .map(|d| d.bounds().size)
         .unwrap_or(size(px(1360.), px(890.)));
     let initial = size(
-        (viewport.width - px(64.)).clamp(px(700.), px(1280.)),
+        (viewport.width - px(64.)).clamp(MIN_WINDOW_WIDTH, px(1280.)),
         (viewport.height - px(96.)).clamp(px(500.), px(828.)),
     );
     #[cfg(feature = "ui-qa")]
     let initial = qa::window_size(initial);
     let bounds = Bounds::centered(None, initial, cx);
     let testing = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
+    #[cfg(windows)]
+    let start_hidden = launch.tray && !testing;
+    #[cfg(not(windows))]
+    let start_hidden = false;
     let options = WindowOptions {
-        focus: !testing,
-        show: !testing || std::env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("present"),
+        focus: !testing && !start_hidden,
+        show: !start_hidden
+            && (!testing || std::env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("present")),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(640.), px(480.))),
+        window_min_size: Some(size(MIN_WINDOW_WIDTH, px(480.))),
         ..TitleBar::window_options()
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title("RustWire");
         skin::Skin::apply(ThemeMode::from(window.appearance()), window, cx);
         let desktop = cx.new(|cx| Desktop::new(launch.library, window, cx));
+        #[cfg(windows)]
+        if start_hidden && desktop.read(cx).monitor.tray.is_none() {
+            tray::show_without_icon(window);
+        }
         #[cfg(target_os = "macos")]
         mac_background::attach(cx, &desktop);
         #[cfg(target_os = "macos")]

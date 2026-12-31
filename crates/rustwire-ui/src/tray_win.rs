@@ -12,6 +12,7 @@ use windows_sys::{
 };
 
 const CALLBACK: u32 = WM_APP + 245;
+const EXIT_DESKTOP: u32 = WM_APP + 246;
 const SUBCLASS: usize = 0x5257;
 fn data(hwnd: HWND, tip: &str) -> NOTIFYICONDATAW {
     let mut info = NOTIFYICONDATAW {
@@ -30,7 +31,15 @@ fn data(hwnd: HWND, tip: &str) -> NOTIFYICONDATAW {
 }
 fn reveal(hwnd: HWND) {
     unsafe {
-        ShowWindowAsync(hwnd, SW_RESTORE);
+        // SW_RESTORE would also un-maximize a hidden maximized window.
+        ShowWindow(
+            hwnd,
+            if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
         SetForegroundWindow(hwnd);
     }
 }
@@ -46,8 +55,20 @@ unsafe extern "system" fn procedure(
         if msg == WM_NCDESTROY {
             Shell_NotifyIconW(NIM_DELETE, &data(hwnd, ""));
             RemoveWindowSubclass(hwnd, Some(procedure), SUBCLASS);
+        } else if msg == EXIT_DESKTOP {
+            // Only an explicit tray exit goes straight to GPUI's normal
+            // close handler. Keep WM_NCDESTROY responsible for icon cleanup.
+            return DefSubclassProc(hwnd, WM_CLOSE, 0, 0);
+        } else if msg == WM_CLOSE && Tray(hwnd).try_hide() {
+            return 0;
         } else if taskbar != 0 && msg == taskbar as u32 {
-            Shell_NotifyIconW(NIM_ADD, &data(hwnd, "RustWire"));
+            if Shell_NotifyIconW(NIM_ADD, &data(hwnd, "RustWire")) == 0
+                && !Tray(hwnd).update(text::RESTORE_WINDOW)
+                && IsWindowVisible(hwnd) == 0
+            {
+                // Explorer restarted but the icon could not be restored.
+                ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+            }
         } else if msg == CALLBACK && wp == 1 {
             match lp as u32 {
                 WM_LBUTTONUP => reveal(hwnd),
@@ -73,7 +94,7 @@ unsafe extern "system" fn procedure(
                         match choice {
                             1 => reveal(hwnd),
                             2 => {
-                                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                                PostMessageW(hwnd, EXIT_DESKTOP, 0, 0);
                             }
                             _ => (),
                         }
@@ -91,6 +112,16 @@ fn window_handle(wnd: &Window) -> Option<HWND> {
         return None;
     };
     Some(raw.hwnd.get() as HWND)
+}
+
+/// Explorer may not be ready yet at sign-in. Leave a taskbar window instead
+/// of starting a desktop process the user cannot reopen or quit.
+pub fn show_without_icon(wnd: &Window) {
+    if let Some(hwnd) = window_handle(wnd) {
+        unsafe {
+            ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
 }
 
 /// Only the caller's own GPUI window changes Z order. Do not activate or
@@ -126,6 +157,100 @@ pub fn is_topmost(wnd: &Window) -> bool {
 }
 
 pub struct Tray(HWND);
+
+/// Exercise a real GPUI window and notification icon without touching the
+/// user's desktop window, service, or history. The harness checks process exit.
+#[cfg(feature = "ui-qa")]
+pub(crate) async fn check_close(
+    cx: &mut gpui::AsyncWindowContext,
+    entity: &gpui::Entity<crate::state::Desktop>,
+    folder: &std::path::Path,
+) {
+    use std::{io::Write, time::Duration};
+    let mut log = std::fs::File::create(folder.join("tests.log")).unwrap();
+    let hwnd = cx
+        .update(|w, cx| {
+            entity.update(cx, |s, _| {
+                let tray = Tray::attach(w)?;
+                let hwnd = tray.0;
+                s.monitor.tray = Some(tray);
+                Some(hwnd)
+            })
+        })
+        .unwrap()
+        .expect("test notification icon");
+    // Start off-screen without activating the test window.
+    unsafe {
+        assert_ne!(
+            SetWindowPos(
+                hwnd,
+                HWND_BOTTOM,
+                -28000,
+                -28000,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW
+            ),
+            0
+        );
+        assert_ne!(IsWindowVisible(hwnd), 0);
+    }
+    for (msg, wp, lp, visible, name) in [
+        (WM_CLOSE, 0, 0, false, "title bar close hides window"),
+        (
+            CALLBACK,
+            1,
+            WM_LBUTTONUP as isize,
+            true,
+            "tray click restores window",
+        ),
+        (
+            WM_SYSCOMMAND,
+            SC_CLOSE as usize,
+            0,
+            false,
+            "system close hides window",
+        ),
+    ] {
+        writeln!(log, "posting {name}").unwrap();
+        unsafe {
+            assert_ne!(PostMessageW(hwnd, msg, wp, lp), 0);
+        }
+        let mut ok = false;
+        for _ in 0..60 {
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+            if cx
+                .update(|w, app| {
+                    window_handle(w) == Some(hwnd)
+                        && (unsafe { IsWindowVisible(hwnd) } != 0) == visible
+                        && entity
+                            .read(app)
+                            .monitor
+                            .tray
+                            .as_ref()
+                            .is_some_and(|t| t.update("RustWire QA"))
+                })
+                .unwrap_or(false)
+            {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            writeln!(log, "FAIL {name}").unwrap();
+            let _ = cx.update(|w, _| w.remove_window());
+            return;
+        }
+        writeln!(log, "PASS {name}").unwrap();
+    }
+    writeln!(log, "posting explicit tray exit").unwrap();
+    unsafe {
+        assert_ne!(PostMessageW(hwnd, EXIT_DESKTOP, 0, 0), 0);
+    }
+}
+
 impl Tray {
     pub fn attach(wnd: &Window) -> Option<Self> {
         let hwnd = window_handle(wnd)?;
@@ -160,11 +285,8 @@ impl Tray {
             Shell_NotifyIconW(NIM_MODIFY, &info);
         }
     }
-    pub fn hide(&self) {
-        if self.update(text::RESTORE_WINDOW) {
-            unsafe {
-                ShowWindowAsync(self.0, SW_HIDE);
-            }
-        }
+    pub fn try_hide(&self) -> bool {
+        // Never leave an invisible desktop with no way to reopen it.
+        self.update(text::RESTORE_WINDOW) && unsafe { ShowWindowAsync(self.0, SW_HIDE) != 0 }
     }
 }

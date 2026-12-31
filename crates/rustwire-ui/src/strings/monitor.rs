@@ -14,12 +14,10 @@ pub const TUNNEL: &str = "隧道";
 pub const ADAPTER: &str = "网络接口";
 pub const VIRTUAL_ADAPTER: &str = "虚拟接口";
 pub const OTHER_ADAPTER: &str = "其他接口";
-pub const NO_HISTORY: &str = "本机监控暂无可用历史";
 pub const TITLE: &str = "本机监控";
 pub const VIEW: &str = "查看监控";
 pub const LEGACY_WARNING: &str = "旧版服务不提供可靠的 TCP 接收端点。未归因的下载只计入总量，不归给具体远端。升级后可记录新连接的远端。";
-pub const OFFLINE: &str =
-    "离线查看模式：无需系统扩展或采集权限。可导入 GlassWire 静态备份并管理本地批次。";
+pub const OFFLINE: &str = "无需系统扩展或采集权限即可查看已有历史。";
 pub const INSTALL_HINT: &str =
     "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。";
 pub const UNKNOWN_DOWNLOAD: &str = "下载未知";

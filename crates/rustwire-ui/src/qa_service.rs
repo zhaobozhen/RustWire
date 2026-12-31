@@ -19,7 +19,12 @@ pub fn start() -> Result<Option<Arc<Simulation>>> {
     if env::var_os("RUSTWIRE_QA_DIR").is_some()
         && matches!(
             env::var("RUSTWIRE_QA_VIEW").as_deref(),
-            Ok("service-fixture" | "service-soak" | "service-late" | "service-cycle")
+            Ok("service-fixture"
+                | "service-navigator"
+                | "service-history"
+                | "service-soak"
+                | "service-late"
+                | "service-cycle")
         )
     {
         let sim = Arc::new(Simulation::start()?);
@@ -132,7 +137,7 @@ pub async fn late(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> Stri
         s.monitor.ok()
             && !s.busy
             && if archive {
-                !s.is_native() && s.page == Page::Hosts && s.view.covered > 0
+                s.is_native() && s.page == Page::Hosts && s.view.covered > 0
             } else {
                 s.is_native() && s.monitor.follow && s.view.covered == 300
             }
@@ -143,7 +148,7 @@ pub async fn late(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> Stri
         "{} {}",
         if ok { "PASS" } else { "FAIL" },
         if archive {
-            "leave active archive alone"
+            "attach live records without leaving the active history page"
         } else {
             "open live view when first data becomes available"
         }
@@ -157,6 +162,7 @@ pub fn fixture_connections() -> rustwire_collector::connections::Snapshot {
     let mut table = Snapshot::default();
     for birth in [133900000000000001, 133900000000000002] {
         table.rows.push(Connection {
+            rtt_us: None,
             key: SocketKey {
                 source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                 pid: 2400,
@@ -189,10 +195,6 @@ fn rates() -> bool {
 /// Exercise twelve representative states per minute while the private
 /// writer advances. Use only the sample library selected at startup.
 pub fn cycle_step(phase: usize, s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
-    let archive = matches!(phase, 7..=9);
-    if archive == s.is_native() {
-        s.switch_source(w, cx);
-    }
     match phase {
         0 => {
             s.change_page(Page::History, w, cx);
@@ -204,14 +206,27 @@ pub fn cycle_step(phase: usize, s: &mut Desktop, w: &mut Window, cx: &mut Contex
         4 => s.change_page(Page::Adapters, w, cx),
         5 => s.change_page(Page::Events, w, cx),
         6 => s.show_health(w, cx),
-        7 | 10 => s.change_page(Page::History, w, cx),
+        7 => {
+            s.change_page(Page::History, w, cx);
+            if let Some(batch) = s.library.batches.iter().find(|b| !b.withdrawn) {
+                s.span(
+                    ((batch.bounds.1 - 300).max(batch.bounds.0), batch.bounds.1),
+                    true,
+                    cx,
+                );
+            }
+        }
+        10 => {
+            s.change_page(Page::History, w, cx);
+            s.preset(300, cx);
+        }
         8 => s.preset(0, cx),
         11 => s.move_point(0, cx),
         _ => unreachable!(),
     }
 }
 pub fn cycle_matches(phase: usize, s: &Desktop) -> bool {
-    if s.is_native() == matches!(phase, 7..=9) || !s.monitor.ok() {
+    if !s.is_native() || !s.monitor.ok() {
         return false;
     }
     match phase {
@@ -223,7 +238,7 @@ pub fn cycle_matches(phase: usize, s: &Desktop) -> bool {
         5 => s.page == Page::Events && !s.alerts.feed.items.is_empty(),
         6 => s.page == Page::Settings && s.monitor.diagnostics,
         7 => s.page == Page::History && !s.monitor.follow && s.view.matches == 16,
-        8 => s.page == Page::History && s.view.matches == 190 && s.view.range == s.view.bounds,
+        8 => s.page == Page::History && s.view.matches >= 190 && s.view.range == s.view.bounds,
         9 => s.page == Page::Hosts && s.view.range == s.view.bounds && s.view.matches > 0,
         11 => s.pinned.is_some() && !s.monitor.follow && s.view.covered == 1,
         _ => false,
@@ -268,6 +283,106 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
                     && j.success
                     && j.percent == 100));
         }};
+    }
+    if env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("service-history") {
+        expect!("local history ready", |s| s.is_native()
+            && !s.busy
+            && !s.loading
+            && s.view.covered == 300
+            && s.view.matches == 2);
+        let fresh = cx
+            .update(|_, app| entity.read(app).library.batches.is_empty())
+            .unwrap();
+        if fresh {
+            test!(
+                "dedicated disposable history fixture",
+                cx.update(|_, app| entity
+                    .read(app)
+                    .library
+                    .root
+                    .ends_with("historycycle/Library"))
+                    .unwrap()
+            );
+            change(cx, entity, |s, w, cx| {
+                s.change_page(Page::Settings, w, cx);
+                s.preflight(s.library.root.parent().unwrap().join("backup"), cx);
+            });
+            expect!("synthetic import ready", |s| matches!(
+                s.transfer,
+                crate::state::Transfer::Ready(_)
+            ));
+            change(cx, entity, |s, w, cx| s.publish(w, cx));
+            expect!("import opens unified history", |s| s.page == Page::History
+                && s.is_native()
+                && !s.loading
+                && !s.busy
+                && s.preset == 0
+                && s.library.batches.len() == 1);
+        } else {
+            change(cx, entity, |s, _, cx| s.preset(0, cx));
+        }
+        expect!("shared time axis and exact sums", |s| !s.busy
+            && s.error.is_empty()
+            && s.view.matches == 192
+            && s.view.range.0 == s.library.batches[0].bounds.0
+            && s.view.points.iter().map(|p| p.bytes_in).sum::<i64>()
+                == s.view.rx
+            && s.view.points.iter().map(|p| p.bytes_out).sum::<i64>()
+                == s.view.tx
+            && s.view
+                .rows
+                .iter()
+                .any(|r| crate::history::imported(r).is_some()));
+        let totals = cx
+            .update(|_, app| {
+                let v = &entity.read(app).view;
+                (v.rx, v.tx, v.range)
+            })
+            .unwrap();
+        change(cx, entity, |s, w, cx| s.dimension(true, w, cx));
+        expect!("same totals after changing to remote ranking", |s| !s.busy
+            && s.filter.hosts
+            && (s.view.rx, s.view.tx, s.view.range) == totals);
+        change(cx, entity, |s, w, cx| s.dimension(false, w, cx));
+        expect!("application totals unchanged", |s| !s.busy
+            && !s.filter.hosts
+            && (s.view.rx, s.view.tx, s.view.range) == totals);
+        change(cx, entity, |s, _, cx| s.select_row(Some(0), cx));
+        expect!(
+            "imported details use the original batch",
+            |s| matches!(&s.detail,Some(Ok(parts)) if !parts.is_empty())
+        );
+        change(cx, entity, |s, w, cx| {
+            s.drill(s.view.rows.first().cloned(), w, cx)
+        });
+        expect!("reverse lookup stays within its contribution", |s| !s.busy
+            && s.filter.hosts
+            && s.scope
+                .as_ref()
+                .is_some_and(|e| (e.rx, e.tx) == (s.view.rx, s.view.tx)));
+        change(cx, entity, |s, w, cx| s.drill(None, w, cx));
+        expect!("clear drill restores complete timeline", |s| !s.busy
+            && (s.view.rx, s.view.tx, s.view.range) == totals);
+        if fresh {
+            change(cx, entity, |s, w, cx| {
+                s.toggle_batch(s.library.batches[0].clone(), w, cx)
+            });
+            expect!("withdraw keeps live recording", |s| !s.loading
+                && !s.busy
+                && s.is_native()
+                && s.library.batches[0].withdrawn
+                && s.view.matches == 2
+                && s.monitor.follow);
+            change(cx, entity, |s, w, cx| {
+                s.toggle_batch(s.library.batches[0].clone(), w, cx)
+            });
+            expect!("restore once without duplicate rows", |s| !s.loading
+                && !s.busy
+                && !s.library.batches[0].withdrawn
+                && s.view.matches == 192
+                && s.view.range.0 == totals.2.0);
+        }
+        return report;
     }
     let a = bus.anchor - 180;
     let z = a + 20;
@@ -444,11 +559,19 @@ pub async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> 
     expect!("retry replaces stale view and clears warning", |s| !s.busy
         && !s.monitor.delayed
         && s.view.range == (a + 1, z + 1));
-    change(cx, entity, |s, w, cx| s.switch_source(w, cx));
-    expect!("offline source independent", |s| !s.busy
-        && !s.is_native()
-        && s.view.matches == 16);
-    change(cx, entity, |s, w, cx| s.switch_source(w, cx));
+    change(cx, entity, |s, _, cx| s.preset(0, cx));
+    expect!("both sources in one chronological ranking", |s| !s.busy
+        && s.error.is_empty()
+        && s.is_native()
+        && s.view.matches >= 190
+        && s.view.range == s.view.bounds
+        && s.view
+            .rows
+            .iter()
+            .any(|row| crate::history::imported(row).is_some())
+        && s.view.points.iter().map(|p| p.bytes_in).sum::<i64>()
+            == s.view.rx);
+    change(cx, entity, |s, _, cx| s.preset(300, cx));
     expect!("live source restored", |s| !s.busy
         && s.is_native()
         && s.monitor.follow

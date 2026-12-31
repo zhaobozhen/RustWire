@@ -120,6 +120,34 @@ pub fn overview_with_cancel(path: &Path, width: usize, stop: &Cancel) -> Result<
     };
     Ok(load(path, &selected, stop, Projection::Timeline)?.points)
 }
+
+/// A query normally expands both edges to whole buckets. At a handoff to
+/// another recorder, exclude the entire straddling bucket instead.
+pub fn cutoff(path: &Path, boundary: i64) -> Result<i64> {
+    let db = open(path)?;
+    edge(&db, boundary, false)
+}
+
+pub fn timeline(path: &Path, f: &Filter, stop: &Cancel) -> Result<View> {
+    load(path, f, stop, Projection::Timeline)
+}
+
+/// The desktop merges complete rankings before applying its global page.
+/// Keep image blobs out of the unpaged result.
+pub fn ranking(path: &Path, f: &Filter, stop: &Cancel) -> Result<View> {
+    ranking_with_aliases(path, f, stop, |_, _| false)
+}
+
+/// Retain a matching display alias even when it follows the usual four.
+/// The desktop owns optional service names, not the imported history.
+pub fn ranking_with_aliases(
+    path: &Path,
+    f: &Filter,
+    stop: &Cancel,
+    matches_alias: fn(&str, &str) -> bool,
+) -> Result<View> {
+    load(path, f, stop, Projection::Ranking(matches_alias))
+}
 pub fn query(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
     load(path, f, cancel, Projection::Full)
 }
@@ -129,9 +157,9 @@ pub fn leaders(path: &Path, f: &Filter, cancel: &Cancel) -> Result<View> {
     load(path, f, cancel, Projection::Leaders)
 }
 
-#[derive(PartialEq)]
 enum Projection {
     Timeline,
+    Ranking(fn(&str, &str) -> bool),
     Full,
     Leaders,
 }
@@ -198,7 +226,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
         view.rx = view.rx.checked_add(rx).context("接收溢出")?;
         view.tx = view.tx.checked_add(tx).context("发送溢出")?;
     }
-    if projection == Projection::Timeline {
+    if matches!(projection, Projection::Timeline) {
         return Ok(view);
     }
     let key = if f.hosts { "remote_host" } else { "app_id" };
@@ -238,7 +266,12 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
     let mut apps = db.prepare("SELECT name,path FROM apps WHERE id=?1")?;
     let mut dns = db.prepare("SELECT hostname FROM dns WHERE address=?1 ORDER BY hostname")?;
     let q = f.search.trim().to_lowercase();
-    let mut skipped = f.page.saturating_mul(PAGE);
+    let limit = if matches!(projection, Projection::Ranking(_)) {
+        usize::MAX
+    } else {
+        PAGE
+    };
+    let mut skipped = f.page.saturating_mul(limit);
     while let Some(r) = rows.next()? {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             anyhow::bail!("已取消")
@@ -249,7 +282,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
                 skipped -= 1;
                 continue;
             }
-            if view.rows.len() == PAGE {
+            if view.rows.len() == limit {
                 view.more = true;
                 continue;
             }
@@ -268,6 +301,12 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
                 for result in dns.query_map([v], |r| r.get::<_, String>(0))? {
                     let name = result?;
                     if !q.is_empty() && name.to_lowercase().contains(&q) {
+                        matching = Some(name.clone())
+                    } else if !q.is_empty()
+                        && matching.is_none()
+                        && let Projection::Ranking(matches_alias) = projection
+                        && matches_alias(&name, &q)
+                    {
                         matching = Some(name.clone())
                     }
                     if aliases.len() < 4 {
@@ -295,7 +334,8 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
                 entry.detail = app.get(1)?;
             }
         }
-        if !q.is_empty()
+        if !matches!(projection, Projection::Ranking(_))
+            && !q.is_empty()
             && !entry.name.to_lowercase().contains(&q)
             && !entry.detail.to_lowercase().contains(&q)
         {
@@ -308,24 +348,40 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
             skipped -= 1;
             continue;
         }
-        if view.rows.len() == PAGE {
+        if view.rows.len() == limit {
             view.more = true;
             continue;
         }
         view.rows.push(entry);
-        if projection == Projection::Leaders && view.rows.len() == 5 {
+        if matches!(projection, Projection::Leaders) && view.rows.len() == 5 {
             break;
         }
     }
-    if projection == Projection::Full && !f.hosts && db.table_exists(None, "icons")? {
-        let mut icons=db.prepare("SELECT side,bgra FROM icons WHERE id=? AND side BETWEEN 12 AND 64 AND length(bgra)=side*side*4")?;
-        for id in view.rows.iter().filter_map(|e| e.app) {
-            if let Some(r) = icons.query([id])?.next()? {
-                view.icons.push((id, r.get(0)?, r.get(1)?));
-            }
-        }
+    if matches!(projection, Projection::Full) && !f.hosts {
+        view.icons = read_icons(&db, view.rows.iter().filter_map(|e| e.app))?;
     }
     Ok(view)
+}
+
+type Icon = (i64, u32, Vec<u8>);
+pub fn icons(path: &Path, ids: &[i64], stop: &Cancel) -> Result<Vec<Icon>> {
+    let db = open(path)?;
+    watch(&db, stop);
+    read_icons(&db, ids.iter().copied())
+}
+
+fn read_icons(db: &Connection, ids: impl Iterator<Item = i64>) -> Result<Vec<Icon>> {
+    if !db.table_exists(None, "icons")? {
+        return Ok(Vec::new());
+    }
+    let mut icons = db.prepare("SELECT side,bgra FROM icons WHERE id=? AND side BETWEEN 12 AND 64 AND length(bgra)=side*side*4")?;
+    let mut result = Vec::new();
+    for id in ids {
+        if let Some(r) = icons.query([id])?.next()? {
+            result.push((id, r.get(0)?, r.get(1)?));
+        }
+    }
+    Ok(result)
 }
 
 /// A compact coverage index. The client owns calendar/time-zone decisions.

@@ -6,6 +6,7 @@ use crate::{
     state::{Desktop, Page, Transfer},
 };
 use gpui::{prelude::*, *};
+use gpui_component::{Disableable, switch::Switch};
 use gpui_kit_assets::IconName as I;
 use rustwire_glasswire::{Cancel, Preview, prepare};
 use std::{
@@ -320,7 +321,7 @@ impl Desktop {
     fn jobs(&self, p: Skin, cx: &mut Context<Self>) -> Div {
         let mut body = col().gap(px(10.));
         match &self.transfer {
-            Transfer::Idle => {}
+            Transfer::Idle | Transfer::Import => {}
             Transfer::Ready(v) => body = body.child(self.preview(v, p, cx)),
             Transfer::Working {
                 label: title,
@@ -418,8 +419,7 @@ impl Desktop {
         }
         body
     }
-    pub fn settings(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.current.is_none();
+    fn import_page(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let busy = self.transfer.working() || self.loading;
         let title = row()
             .gap(px(9.))
@@ -429,6 +429,14 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15.))
                     .child(text::GLASSWIRE),
+            )
+            .child(fill_space())
+            .child(
+                p.glyph("close-import", I::X, common::CLOSE_DETAIL, false)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.clear_job(cx);
+                        cx.notify();
+                    })),
             );
         let actions = row()
             .gap(px(10.))
@@ -454,14 +462,14 @@ impl Desktop {
             .flex_shrink_0();
         if matches!(
             self.transfer,
-            Transfer::Idle | Transfer::Problem(_) | Transfer::Complete(_)
+            Transfer::Import | Transfer::Problem(_) | Transfer::Complete(_)
         ) {
             source = source
                 .child(title)
                 .child(div().text_color(p.muted).child(text::SOURCE_HINT))
                 .child(actions);
         }
-        if !matches!(self.transfer, Transfer::Idle) {
+        if !matches!(self.transfer, Transfer::Import) {
             let id = match self.transfer {
                 Transfer::Confirm(_) => "confirm",
                 Transfer::Ready(_) => "preview",
@@ -473,6 +481,13 @@ impl Desktop {
                 crate::motion::appear(),
                 |body, t| body.opacity(t).top(px((1. - t) * 6.)),
             ));
+        }
+        let show_list = matches!(
+            self.transfer,
+            Transfer::Import | Transfer::Complete(_) | Transfer::Problem(_)
+        );
+        if !show_list || (self.library.batches.is_empty() && self.library.skipped == 0) {
+            return col().child(source);
         }
         let mut list = p
             .panel()
@@ -511,13 +526,11 @@ impl Desktop {
             list = list.child(label(text::EMPTY_LIBRARY, p.muted))
         }
         for (i, b) in self.library.batches.iter().enumerate() {
-            let selected = self.current.as_ref().is_some_and(|a| a.key == b.key);
-            let open = b.clone();
             let toggle = b.clone();
             list = list.child(p.line()).child(
                 row()
                     .gap(px(8.))
-                    .child(sq(if selected { p.teal } else { p.muted }))
+                    .child(dot(if b.withdrawn { p.muted } else { p.teal }))
                     .child(common::range(date(b.bounds.0), date(b.bounds.1)))
                     .child(label(amount(b.size as f64), p.muted))
                     .when(width > 850., |s| {
@@ -525,7 +538,7 @@ impl Desktop {
                     })
                     .child(fill_space())
                     .when(!b.withdrawn, |s| {
-                        let s = if let crate::monitor::Origin::Archive(file) = b.origin.clone() {
+                        if let crate::monitor::Origin::Archive(file) = b.origin.clone() {
                             s.child(
                                 p.glyph(("copy-archive", i), I::Download, text::SAVE_COPY, false)
                                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -534,18 +547,7 @@ impl Desktop {
                             )
                         } else {
                             s
-                        };
-                        s.child(
-                            p.button(("use", i), selected)
-                                .child(if selected { text::VIEW } else { text::OPEN })
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    if !busy {
-                                        s.activate(open.clone(), w, cx);
-                                        s.change_page(Page::History, w, cx);
-                                        s.save(cx)
-                                    }
-                                })),
-                        )
+                        }
                     })
                     .child(
                         p.button(("toggle", i), false)
@@ -586,6 +588,10 @@ impl Desktop {
                         })),
                 ),
         );
+        col().gap(px(14.)).child(source).child(list)
+    }
+    pub fn settings(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = self.current.is_none();
         let mut appearance = row()
             .gap(px(4.))
             .child(icon(I::Monitor, 18.).text_color(p.accent))
@@ -607,6 +613,53 @@ impl Desktop {
                     .on_click(cx.listener(move |s, _, w, cx| s.update_theme(i, w, cx))),
             );
         }
+        let login = &self.autostart;
+        let hint = if login.busy {
+            text::LOGIN_WORKING
+        } else {
+            login.notice.unwrap_or(text::LOGIN_HINT)
+        };
+        let autostart = row()
+            .h(px(30.))
+            .gap(px(4.))
+            .child(icon(I::Power, 18.).text_color(p.accent))
+            .child(
+                div()
+                    .pl(px(6.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(text::AUTOSTART),
+            )
+            .child(
+                label(
+                    hint,
+                    if login.notice.is_some() {
+                        p.warning
+                    } else {
+                        p.muted
+                    },
+                )
+                .ml(px(8.))
+                .flex_1()
+                .min_w_0()
+                .truncate(),
+            )
+            .when_some(login.enabled, |line, enabled| {
+                line.child(
+                    Switch::new("login-start")
+                        .accessibility_label(text::AUTOSTART)
+                        .checked(enabled)
+                        .disabled(login.busy)
+                        .on_change(cx.listener(|s, enabled: &bool, _, cx| {
+                            s.sync_autostart(Some(*enabled), cx);
+                        })),
+                )
+            })
+            .when(login.enabled.is_none() && !login.busy, |line| {
+                line.child(
+                    p.glyph("login-retry", I::RefreshCw, common::REFRESH, false)
+                        .on_click(cx.listener(|s, _, _, cx| s.sync_autostart(None, cx))),
+                )
+            });
         let display =
             p.panel()
                 .flex()
@@ -614,6 +667,8 @@ impl Desktop {
                 .p(px(18.))
                 .gap(px(10.))
                 .flex_shrink_0()
+                .child(autostart)
+                .child(p.line())
                 .child(appearance)
                 .child(p.line())
                 .child({
@@ -707,6 +762,18 @@ impl Desktop {
                     }),
             )
             .child(fill_space())
+            .when(matches!(self.transfer, Transfer::Idle), |s| {
+                s.child(
+                    p.secondary("import-history")
+                        .child(icon(I::FolderOpen, 15.))
+                        .child(text::IMPORT)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.settings_scroll.set_offset(Point::default());
+                            s.transfer = Transfer::Import;
+                            cx.notify();
+                        })),
+                )
+            })
             .when(!empty, |s| {
                 s.child(
                     p.button("return-history", false)
@@ -715,8 +782,7 @@ impl Desktop {
                         .on_click(cx.listener(|s, _, w, cx| s.change_page(Page::History, w, cx))),
                 )
             });
-        let monitor = self.service_line(p, width, cx);
-        let monitor_first = matches!(self.transfer, Transfer::Idle);
+
         let content = col()
             .w_full()
             .max_w(px(920.))
@@ -724,23 +790,23 @@ impl Desktop {
             .py(px(15.))
             .gap(px(14.))
             .flex_shrink_0()
-            .child(heading)
-            .children(if monitor_first {
-                [monitor, source]
-            } else {
-                [source, monitor]
-            })
-            .child(list)
-            .when(cfg!(windows) || self.monitor.available, |panel| {
-                panel.child(self.data_panel(p, width, cx))
-            })
-            .child(display)
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.muted)
-                    .child(crate::SHORTCUT_HELP),
-            );
+            .child(heading);
+        let content = if !matches!(self.transfer, Transfer::Idle) {
+            content.child(self.import_page(p, width, cx))
+        } else {
+            content
+                .child(self.service_line(p, width, cx))
+                .when(cfg!(windows) || self.monitor.available, |panel| {
+                    panel.child(self.data_panel(p, width, cx))
+                })
+                .child(display)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child(crate::SHORTCUT_HELP),
+                )
+        };
         div()
             .relative()
             .flex_1()

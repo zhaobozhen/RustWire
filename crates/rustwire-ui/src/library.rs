@@ -15,8 +15,6 @@ pub struct Settings {
     pub side: bool,
     pub connections: crate::connections::Options,
     pub layout: crate::navigation::Layout,
-    pub library_key: String,
-    pub archive: bool,
     pub notifications: bool,
     pub policy: rustwire_core::Policy,
 }
@@ -110,8 +108,6 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                             settings.layout.share = n.clamp(220, 760);
                         }
                     }
-                    Some(("archive", "1")) => settings.archive = true,
-                    Some(("source", v)) if valid_key(v) => settings.library_key = v.into(),
                     _ => (),
                 }
             }
@@ -146,7 +142,14 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                 _ => skipped += 1,
             }
         }
-        batches.sort_by_key(|b| (b.withdrawn, std::cmp::Reverse(b.bounds.1)));
+        batches.sort_by_key(|b| {
+            (
+                b.withdrawn,
+                std::cmp::Reverse(b.bounds.1),
+                b.bounds.0,
+                b.key.clone(),
+            )
+        });
     }
     #[cfg(target_os = "macos")]
     let observed = rustwire_service::recording::History::in_library(&root).bounds();
@@ -169,7 +172,7 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     let path = root.join("rustwire.ini");
     ensure!(!path.is_symlink(), text::SETTINGS_LINK);
     let text = format!(
-        "appearance={}\nraw_curve={}\nreduce_motion={}\nobservation_off={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
+        "appearance={}\nraw_curve={}\nreduce_motion={}\nobservation_off={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\nnotify={}\npolicy={}\n",
         prefs.theme,
         usize::from(prefs.raw_curve),
         usize::from(prefs.reduce_motion),
@@ -182,8 +185,6 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
         usize::from(prefs.layout.expanded),
         prefs.layout.width,
         prefs.layout.share,
-        usize::from(prefs.archive),
-        prefs.library_key,
         usize::from(prefs.notifications),
         serde_json::to_string(&prefs.policy)?
     );
@@ -231,8 +232,6 @@ mod tests {
             raw_curve: true,
             reduce_motion: true,
             side: true,
-            library_key: "b".repeat(64),
-            archive: true,
             ..Default::default()
         };
         s.connections.grouped = true;
@@ -260,7 +259,6 @@ mod tests {
         let (_, new) = read(Some(root.clone())).unwrap();
         assert_eq!(new.theme, 2);
         assert!(!new.side);
-        assert_eq!(new.library_key, s.library_key);
         assert_eq!(fs::read(path).unwrap(), b"keep");
         fs::write(
             root.join("rustwire.ini"),

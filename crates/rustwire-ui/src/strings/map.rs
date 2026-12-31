@@ -6,6 +6,15 @@ pub fn socket_tip(name: &str, pid: u32, endpoint: &str, status: &str) -> String 
     format!("{name} · PID {pid}\n{endpoint} · {status}")
 }
 pub const MAP: &str = "地图";
+pub const LATENCY: &str = "延迟";
+pub const RTT_HINT: &str = "显示 TCP 往返延迟（RTT）。每条弧线取该地区已测连接的中位数，悬停地区查看各连接。\n绿：低于 80 ms · 黄：80–199 ms · 红：200 ms 起。无读数时留空，不主动探测。";
+pub fn latency(us: u32) -> String {
+    if us < 1000 {
+        "<1 ms".into()
+    } else {
+        format!("{} ms", (u64::from(us) + 500) / 1000)
+    }
+}
 pub const SHOW: &str = "在世界地图上查看当前筛选的连接";
 pub const ORIGIN: &str = "设置起点";
 pub const RESET: &str = "恢复时区参考点";

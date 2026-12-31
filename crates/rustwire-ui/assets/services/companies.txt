@@ -1,0 +1,27 @@
+# Adapted from AdGuard CompaniesDB, CC BY-SA 4.0; see docs/IP_GEOLOCATION.txt
+apple.com|Apple Inc.|
+baidu.com|Baidu|
+bing.com|Microsoft Corporation|
+chatgpt.com|OpenAI|
+cloudflare.com|Cloudflare, Inc.|
+facebook.com|Meta Platforms, Inc.|
+github.com|Microsoft Corporation|
+gmail.com|Google|电子邮件
+google.com|Google|
+google-analytics.com|Google|网站分析
+icloud.com|Apple Inc.|
+instagram.com|Meta Platforms, Inc.|
+jetbrains.com|JetBrains|
+microsoft.com|Microsoft Corporation|
+mozilla.org|Mozilla Foundation|
+netflix.com|Netflix, Inc.|影音
+notion.so|Notion Labs Inc.|
+openai.com|OpenAI|
+qq.com|Tencent|
+sentry.io|Sentry|网站分析
+spotify.com|Spotify|影音
+twitch.tv|Amazon|影音
+ubuntu.com|Canonical|
+windowsupdate.com|Microsoft Corporation|
+xiaomi.com|Xiaomi Inc.|
+youtube.com|Google|影音

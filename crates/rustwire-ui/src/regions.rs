@@ -2,25 +2,57 @@
 //! infer its location from a DNS name, or persist a derived location.
 use crate::{
     monitor::Origin,
+    services::{self, Service},
     strings::{common, hosts as text},
 };
-use gpui::SharedString;
+use gpui::{Image, ImageFormat, SharedString};
 use rustwire_core::Entry;
-use std::{net::IpAddr, sync::OnceLock};
+use std::{
+    net::IpAddr,
+    sync::{Arc, OnceLock},
+};
 
 /// Prepared with the ranking page. Never resolve an address while drawing.
 pub struct HostLabel {
     pub region: Region,
     pub domain: Option<SharedString>,
+    pub service: Option<&'static Service>,
+    pub endpoint: Option<crate::endpoints::Endpoint>,
 }
 
 impl HostLabel {
+    pub fn subtitle(&self) -> SharedString {
+        self.domain
+            .clone()
+            .unwrap_or_else(|| text::NO_DOMAIN.into())
+    }
+
     pub fn for_entry(source: &Origin, entry: &Entry, needle: &str) -> Self {
+        let name = domain(source, entry, needle);
+        let ip = entry_ip(source, entry);
         Self {
-            region: Region::for_entry(source, entry),
-            domain: domain(source, entry, needle).map(|name| name.to_owned().into()),
+            region: ip.map_or(Region::Unknown, Region::locate),
+            endpoint: ip.and_then(crate::endpoints::lookup),
+            service: name.and_then(services::lookup),
+            domain: name.map(|name| name.to_owned().into()),
         }
     }
+}
+
+fn candidates<'a>(detail: &'a str, separator: &'static str) -> impl Iterator<Item = &'a str> {
+    detail
+        .split(separator)
+        .map(|item| item.split_once(" · ").map_or(item, |(name, _)| name).trim())
+}
+
+pub fn matches_service(entry: &Entry, term: &str) -> bool {
+    let separator = if crate::history::imported(entry).is_some() {
+        " · "
+    } else {
+        " / "
+    };
+    entry.host.is_some()
+        && candidates(&entry.detail, separator).any(|name| services::matches(name, term))
 }
 
 fn domain<'a>(source: &Origin, entry: &'a Entry, needle: &str) -> Option<&'a str> {
@@ -34,11 +66,13 @@ fn domain<'a>(source: &Origin, entry: &'a Entry, needle: &str) -> Option<&'a str
         Origin::Archive(_) => " · ",
         Origin::Native { .. } => " / ",
         #[cfg(target_os = "macos")]
+        Origin::Observed(_, _) if entry.contributions.iter().any(|p| p.batch.is_some()) => " / ",
+        #[cfg(target_os = "macos")]
         Origin::Observed(_, _) => return None,
     };
     let mut first = None;
-    for item in entry.detail.split(separator) {
-        let name = item.split_once(" · ").map_or(item, |(name, _)| name).trim();
+    let mut service_hit = None;
+    for name in candidates(&entry.detail, separator) {
         let host = name.strip_suffix('.').unwrap_or(name);
         if host.len() > 253
             || !host.contains('.')
@@ -58,9 +92,12 @@ fn domain<'a>(source: &Origin, entry: &'a Entry, needle: &str) -> Option<&'a str
         if needle.is_empty() || name.to_lowercase().contains(needle) {
             return Some(name);
         }
+        if service_hit.is_none() && services::matches(name, needle) {
+            service_hit = Some(name);
+        }
         first.get_or_insert(name);
     }
-    first
+    service_hit.or(first)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +114,20 @@ pub enum Region {
 pub struct Country {
     pub code: &'static str,
     pub name: SharedString,
-    pub flag: SharedString,
+    pub flag: Option<Arc<Image>>,
+}
+
+fn flag_svg(code: &str) -> Option<&'static str> {
+    include!(concat!(env!("OUT_DIR"), "/flags.rs"))
+}
+
+fn entry_ip(source: &Origin, entry: &Entry) -> Option<IpAddr> {
+    let raw = entry.host.as_deref().filter(|_| entry.app.is_none())?;
+    // GlassWire encodes an address union; native histories store IP octets.
+    match source {
+        Origin::Archive(_) => rustwire_glasswire::decode::address(raw)?.parse().ok(),
+        _ => rustwire_core::blob_ip(raw),
+    }
 }
 
 impl Region {
@@ -90,20 +140,6 @@ impl Region {
             Self::Reserved => text::RESERVED.into(),
             Self::Unknown => common::UNKNOWN.into(),
         }
-    }
-
-    pub fn for_entry(source: &Origin, entry: &Entry) -> Self {
-        let Some(raw) = entry.host.as_deref().filter(|_| entry.app.is_none()) else {
-            return Self::Unknown;
-        };
-        // GlassWire encodes an address union; native histories store IP octets.
-        let ip = match source {
-            Origin::Archive(_) => {
-                rustwire_glasswire::decode::address(raw).and_then(|name| name.parse().ok())
-            }
-            _ => rustwire_core::blob_ip(raw),
-        };
-        ip.map_or(Self::Unknown, Self::locate)
     }
 
     pub(crate) fn locate(ip: IpAddr) -> Self {
@@ -167,13 +203,14 @@ fn country(code: &'static str) -> Option<&'static Country> {
     }
     let index = usize::from(a - b'A') * 26 + usize::from(b - b'A');
     Some(LABELS[index].get_or_init(|| {
-        let flag = [a, b]
-            .into_iter()
-            .filter_map(|letter| char::from_u32(0x1f1e6 + u32::from(letter - b'A')))
-            .collect::<String>();
+        let flag = flag_svg(code).map(|svg| {
+            // Retain the viewBox, but let GPUI decode at icon size, not 640×480.
+            let svg = svg.replacen("<svg ", r#"<svg width="20" height="15" "#, 1);
+            Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+        });
         Country {
             code,
-            flag: flag.into(),
+            flag,
             name: localized(code)
                 .filter(|name| !name.is_empty())
                 .map_or_else(|| code.into(), Into::into),
@@ -265,12 +302,40 @@ mod tests {
             panic!()
         };
         assert_eq!(us.code, "US");
-        assert_eq!(us.flag.as_ref(), "🇺🇸");
+        assert_eq!(us.flag.as_ref().unwrap().format, ImageFormat::Svg);
+        assert!(flag_svg("US").unwrap().contains("flag-icons-us"));
         #[cfg(target_os = "macos")]
         assert_eq!(us.name.as_ref(), "美国");
         assert!(matches!(lookup("2001:4860:4860::8888"), Region::Country(_)));
         assert!(country("AAx").is_none() && country("uS").is_none());
         assert!(std::ptr::eq(us, country("US").unwrap()));
+    }
+
+    #[test]
+    fn all_mapped_flags_render_in_color_from_bundled_svg() {
+        let renderer = gpui::SvgRenderer::new(Arc::new(()));
+        let mut count = 0;
+        for line in include_str!("connections/map/places.tsv").lines() {
+            let code = line.split('\t').next().unwrap();
+            let Some(region) = country(code) else {
+                continue;
+            };
+            let flag = region.flag.as_ref().unwrap();
+            let image = renderer.render_single_frame(&flag.bytes, 1.).unwrap();
+            let pixels = image.as_bytes(0).unwrap();
+            assert_eq!(pixels.len(), 40 * 30 * 4, "{code}");
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[3] > 0 && (p[0] != p[1] || p[1] != p[2])),
+                "{code}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 250);
+        assert!(flag_svg("ZZ").is_none());
     }
 
     #[test]
@@ -311,6 +376,25 @@ mod tests {
     }
 
     #[test]
+    fn service_follows_visible_alias_only() {
+        let source = Origin::Native { legacy: false };
+        let mut e = Entry {
+            host: Some(vec![10, 0, 0, 8]),
+            detail: "unknown.test · 系统 DNS 12-31 10:20 / I0.HDSLB.com. · 系统 DNS 12-30 10:00"
+                .into(),
+            ..Default::default()
+        };
+        assert!(HostLabel::for_entry(&source, &e, "").service.is_none());
+        let matched = HostLabel::for_entry(&source, &e, "哔哩");
+        assert_eq!(matched.subtitle().as_ref(), "I0.HDSLB.com.");
+        assert_eq!(matched.service.unwrap().name, "哔哩哔哩");
+        e.detail.clear();
+        let blank = HostLabel::for_entry(&source, &e, "");
+        assert!(blank.service.is_none());
+        assert_eq!(blank.subtitle().as_ref(), "无域名");
+    }
+
+    #[test]
     fn a_host_is_decoded_only_in_its_own_source_format() {
         let mut e = Entry {
             host: Some(vec![8, 8, 8, 8]),
@@ -319,11 +403,23 @@ mod tests {
         };
         let archive = Origin::Archive(Default::default());
         let native = Origin::Native { legacy: false };
-        assert!(matches!(Region::for_entry(&native, &e), Region::Country(_)));
-        assert_eq!(Region::for_entry(&archive, &e), Region::Unknown);
+        let label = HostLabel::for_entry(&native, &e, "");
+        assert!(matches!(label.region, Region::Country(_)));
+        assert_eq!(
+            label.endpoint.unwrap().kind,
+            crate::endpoints::Kind::PublicDns
+        );
+        assert_eq!(label.subtitle().as_ref(), "无域名");
+        assert!(label.service.is_none());
+        let invalid = HostLabel::for_entry(&archive, &e, "");
+        assert_eq!(invalid.region, Region::Unknown);
+        assert!(invalid.endpoint.is_none());
         e.host = Some(vec![8, 1, 16, 10]);
-        assert_eq!(Region::for_entry(&archive, &e), Region::Lan);
+        assert_eq!(HostLabel::for_entry(&archive, &e, "").region, Region::Lan);
         e.host = None;
-        assert_eq!(Region::for_entry(&native, &e), Region::Unknown);
+        assert_eq!(
+            HostLabel::for_entry(&native, &e, "").region,
+            Region::Unknown
+        );
     }
 }

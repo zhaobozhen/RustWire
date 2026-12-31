@@ -24,6 +24,7 @@ windows-sys = { workspace=true,features=[
 [target.'cfg(target_os = "macos")'.dependencies]
 rustwire-service = {path="../rustwire-service"}
 objc2 = "0.6"
+objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
@@ -39,6 +40,10 @@ utopia-geo = { version = "=0.1.1", default-features = false }
 image = { version = "0.25.10", default-features = false }
 gpui-component = "=1.1.0"
 gpui-kit-assets = "=1.1.0"
+# Use individual SVG constants, not the optional whole-library search indexes.
+pictogram-core = "=0.5.0"
+pictogram-icons-simple = "=0.5.1"
+pictogram-icons-lobe = "=0.5.1"
 chrono.workspace = true
 iana-time-zone = "0.1.65"
 anyhow.workspace = true
@@ -51,6 +56,10 @@ rustwire-core.workspace = true
 rustwire-collector.workspace = true
 raw-window-handle = "0.6.2"
 libc.workspace = true
+
+[build-dependencies]
+flate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }
+serde_json.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"

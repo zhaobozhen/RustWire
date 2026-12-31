@@ -1,7 +1,6 @@
 use std::fmt::Display;
 
-pub const REMOTE_HOST: &str = "IP 地址";
-pub const ADDRESS_AND_DOMAIN: &str = "IP 地址 / 域名";
+pub const ADDRESS_AND_DOMAIN: &str = "服务 / IP 地址 / 域名";
 pub const APP_NAME: &str = "应用名称";
 pub const SHARE: &str = "占比";
 pub const SELECTED_RANGE: &str = "所选区间";

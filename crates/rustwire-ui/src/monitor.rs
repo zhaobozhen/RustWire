@@ -27,15 +27,14 @@ pub enum Origin {
         legacy: bool,
     },
 }
-type Overview = (Vec<Sample>, Option<Vec<rustwire_core::CoverageRun>>);
+pub(crate) type Overview = (Vec<Sample>, Option<Vec<rustwire_core::CoverageRun>>);
 impl Origin {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Archive(_) => "GlassWire",
-            Self::Native { .. } => common::LOCAL,
-            #[cfg(target_os = "macos")]
-            Self::Observed(_, kind) => crate::strings::macos::source(*kind),
+    pub fn accepts_imports(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Self::Observed(_, kind) = self {
+            return *kind == rustwire_core::observation::TrafficKind::External;
         }
+        true
     }
     pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
         match self {
@@ -301,7 +300,12 @@ impl Desktop {
                 v.starts_with("live")
                     || matches!(
                         v.as_str(),
-                        "service-fixture" | "service-soak" | "service-late" | "service-cycle"
+                        "service-fixture"
+                            | "service-navigator"
+                            | "service-history"
+                            | "service-soak"
+                            | "service-late"
+                            | "service-cycle"
                     )
             })
         {
@@ -365,7 +369,11 @@ impl Desktop {
         let connected = cfg!(windows) && err.is_empty();
         let previous = self.monitor.available;
         let session_changed = previous != connected
-            || (connected && self.monitor.status.service_started != status.service_started);
+            || (connected
+                && (self.monitor.status.service_started != status.service_started
+                    || self.monitor.status.version != status.version
+                    || self.monitor.status.recent_event.is_some()
+                        != status.recent_event.is_some()));
         let changed = self.monitor.fault != err
             || previous != connected
             || status.state != self.monitor.status.state
@@ -437,15 +445,12 @@ impl Desktop {
             && !self.service.pending
         {
             self.monitor.offered = true;
-            // The first reply may precede the service's first disk commit,
-            // or the user may install the service from the empty window.
-            // A late connection must not steal an active archive or dialog.
+            // A late service extends the same history; keep the active page and filters.
             let empty = self.current.is_none() && self.page == Page::Settings;
             let initial = first_status
                 && self.page == Page::History
                 && self.preset == 300
                 && !self.is_native()
-                && !self.prefs.archive
                 && self.pinned.is_none()
                 && self.scope.is_none()
                 && self.selected.is_none()
@@ -461,13 +466,22 @@ impl Desktop {
                 self.live(w, cx);
                 return;
             }
+            if self
+                .current
+                .as_ref()
+                .is_some_and(|b| matches!(b.origin, Origin::Archive(_)))
+                && let Some(batch) = self.local_batch()
+            {
+                self.attach_history(batch, cx);
+                return;
+            }
         }
         if !w.is_visible() && !cfg!(feature = "ui-qa") {
             return;
         }
         if self.page == Page::Connections {
-            // A paused map freezes its sockets, not the position of the Sun.
-            if self.connections.daylight_due() {
+            // Expire measurements on static maps even if the next read stalls.
+            if self.connections.map_refresh_due() {
                 cx.notify();
             }
             self.refresh_connections(false, cx);
@@ -503,9 +517,11 @@ impl Desktop {
                 && self.filter.page == 0
                 && matches!(self.page, Page::History | Page::Hosts | Page::Apps)
             {
-                let Some((start, end)) =
-                    following(b.bounds, (self.filter.start, self.filter.end), self.preset)
-                else {
+                let Some((start, end)) = following(
+                    self.library.extent(b),
+                    (self.filter.start, self.filter.end),
+                    self.preset,
+                ) else {
                     cx.notify();
                     return;
                 };
@@ -517,61 +533,26 @@ impl Desktop {
             cx.notify()
         }
     }
+    pub fn local_batch(&self) -> Option<Batch> {
+        self.monitor.status.bounds.map(|bounds| Batch {
+            key: "native".into(),
+            origin: Origin::Native {
+                legacy: self.monitor.legacy(),
+            },
+            bounds,
+            withdrawn: false,
+            size: 0,
+        })
+    }
     pub fn live(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(bounds) = self.monitor.status.bounds {
-            self.activate(
-                Batch {
-                    key: "native".into(),
-                    origin: Origin::Native {
-                        legacy: self.monitor.legacy(),
-                    },
-                    bounds,
-                    withdrawn: false,
-                    size: 0,
-                },
-                w,
-                cx,
-            );
+        if let Some(batch) = self.local_batch() {
+            self.activate(batch, w, cx);
             self.page = Page::History;
             self.focus.focus(w, cx);
         } else {
             self.page = Page::Adapters
         }
         cx.notify();
-    }
-    pub fn switch_source(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if cfg!(target_os = "macos") && !self.monitor.available {
-            self.change_page(Page::Settings, w, cx);
-            self.settings_scroll.set_offset(Point::default());
-            return;
-        }
-        if self.is_native() {
-            let b = self
-                .library
-                .batches
-                .iter()
-                .filter(|b| !b.withdrawn)
-                .min_by_key(|b| b.key != self.prefs.library_key)
-                .cloned();
-            if let Some(batch) = b {
-                self.activate(batch, w, cx);
-                self.page = Page::History;
-            } else {
-                self.change_page(Page::Settings, w, cx);
-                return;
-            }
-        } else if self.monitor.status.bounds.is_some() {
-            self.live(w, cx)
-        } else if cfg!(target_os = "macos") {
-            self.change_page(Page::Settings, w, cx);
-            return;
-        } else {
-            self.change_page(Page::Settings, w, cx);
-            self.toast(text::NO_HISTORY, cx);
-            return;
-        }
-        self.save(cx);
-        cx.notify()
     }
     pub fn service_line(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> ContinuousBox {
         let monitor = &self.monitor;
@@ -591,7 +572,7 @@ impl Desktop {
             .gap(px(8.))
             .child(icon(I::Activity, 17.).text_color(p.accent))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(text::TITLE))
-            .child(sq(if monitor.ok() { p.teal } else { p.warning }))
+            .child(dot(if monitor.ok() { p.teal } else { p.warning }))
             .child(div().min_w_0().truncate().child(monitor.state()))
             .child(
                 p.button("health-toggle", monitor.diagnostics)
@@ -765,10 +746,22 @@ impl Desktop {
             let id = nic.luid;
             let active = selected.is_some_and(|s| s.luid == id);
             list = list.child(
-                p.button(("interface", i), active)
+                row()
+                    .id(("interface", i))
                     .w_full()
                     .h(px(33.))
-                    .justify_start()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .when(active, |s| s.bg(p.soft).text_color(p.accent))
+                    .hover(move |s| s.bg(if active { p.selection } else { p.hover }))
+                    .active(move |s| s.bg(p.accent.opacity(0.15)))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .tab_index(0)
+                    .focus_visible(move |s| s.border_color(p.accent))
                     .child(icon(if nic.physical { I::Network } else { I::Boxes }, 15.))
                     .child(div().truncate().min_w_0().flex_1().child(nic.name.clone()))
                     .child(

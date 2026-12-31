@@ -53,23 +53,33 @@ pub struct WorldInk {
     pub origin: Hsla,
     pub down: Hsla,
     pub up: Hsla,
+    latency: [Hsla; 3],
 }
 
 impl WorldInk {
+    pub fn rtt(self, us: u32) -> Hsla {
+        self.latency[match (u64::from(us) + 500) / 1000 {
+            0..80 => 0,
+            80..200 => 1,
+            _ => 2,
+        }]
+    }
+
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                night: [9, 15, 30],
-                twilight: [28, 38, 57],
-                day: [52, 44, 34],
-                coast: "#a6bde7",
-                edge: "#bcd1f3",
-                halo: color(0x090f1e),
-                label: color(0xeff5ff),
-                quiet: color(0xb3c3dc),
+                night: [9, 9, 9],
+                twilight: [29, 29, 29],
+                day: [49, 43, 35],
+                coast: "#bdbdbd",
+                edge: "#d1d1d1",
+                halo: color(0x090909),
+                label: color(0xf5f5f5),
+                quiet: color(0xc3c3c3),
                 origin: color(0xffbf61),
                 down: color(0x74baff),
                 up: color(0x54ead0),
+                latency: [color(0x69e3a1), color(0xffd25e), color(0xff8585)],
             }
         } else {
             Self {
@@ -84,6 +94,7 @@ impl WorldInk {
                 origin: color(0xb45309),
                 down: color(0x125cce),
                 up: color(0x008273),
+                latency: [color(0x08743d), color(0x865900), color(0xb62a38)],
             }
         }
     }
@@ -118,23 +129,23 @@ impl Skin {
     pub fn new(dark: bool) -> Self {
         let c = |light, night| color(if dark { night } else { light });
         let accent = c(0x145fc5, 0x86baff);
-        let line = c(0x193353, 0xd4e2ff);
+        let line = c(0x193353, 0xe5e5e5);
         let grid = line.opacity(if dark { 0.085 } else { 0.078 });
         let warning = c(0x9a4b09, 0xffbc69);
-        let muted = c(0x58677c, 0xaebacd);
+        let muted = c(0x58677c, 0xb8b8b8);
         Self {
             dark,
-            bg: c(0xf2f5f9, 0x171a20),
-            panel: c(0xffffff, 0x20242c),
-            raised: c(0xffffff, 0x2d333e),
-            header: c(0xf6f8fb, 0x262b34),
-            track: c(0xe6ebf2, 0x394351),
-            fg: c(0x172439, 0xeff3fa),
+            bg: c(0xf2f5f9, 0x0c0c0c),
+            panel: c(0xffffff, 0x171717),
+            raised: c(0xffffff, 0x262626),
+            header: c(0xf6f8fb, 0x1f1f1f),
+            track: c(0xe6ebf2, 0x393939),
+            fg: c(0x172439, 0xf2f2f2),
             muted,
             disabled_text: muted.opacity(DISABLED_OPACITY),
             grip: muted.opacity(0.30),
             accent,
-            on_accent: c(0xffffff, 0x111c28),
+            on_accent: c(0xffffff, 0x101010),
             soft: accent.opacity(if dark { 0.155 } else { 0.095 }),
             hover: line.opacity(if dark { 0.065 } else { 0.05 }),
             stroke: line.opacity(if dark { 0.125 } else { 0.115 }),
@@ -272,6 +283,17 @@ impl Skin {
 pub fn icon(name: IconName, s: f32) -> Icon {
     Icon::new(name).with_size(px(s))
 }
+pub fn flag(country: &crate::regions::Country) -> AnyElement {
+    match &country.flag {
+        Some(image) => img(image.clone())
+            .w(px(20.))
+            .h(px(15.))
+            .rounded(px(2.))
+            .flex_shrink_0()
+            .into_any_element(),
+        None => icon(IconName::Globe, 15.).into_any_element(),
+    }
+}
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }
@@ -292,8 +314,8 @@ pub fn label(txt: impl Into<SharedString>, ink: Hsla) -> Div {
         .whitespace_nowrap()
         .child(txt.into())
 }
-pub fn sq(ink: Hsla) -> ContinuousBox {
-    div().continuous(2.).flex_shrink_0().size(px(8.)).bg(ink)
+pub fn dot(ink: Hsla) -> Div {
+    div().flex_shrink_0().size(px(8.)).rounded_full().bg(ink)
 }
 pub fn fill_space() -> Div {
     div().flex_1().min_w_0()
@@ -356,6 +378,37 @@ mod tests {
     fn contrast(a: Hsla, b: Hsla) -> f32 {
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn delay_colors_match_displayed_milliseconds_and_remain_legible() {
+        for p in [Skin::new(false), Skin::new(true)] {
+            let ink = super::WorldInk::new(p.dark);
+            assert_eq!(ink.rtt(79_499), ink.latency[0]);
+            assert_eq!(ink.rtt(79_500), ink.latency[1]);
+            assert_eq!(ink.rtt(199_500), ink.latency[2]);
+            for color in ink.latency {
+                assert!(contrast(color, ink.halo) >= 4.5);
+                assert!(contrast(color, p.raised) >= 4.5);
+            }
+        }
+        assert_eq!(crate::strings::map::latency(999), "<1 ms");
+        assert_eq!(crate::strings::map::latency(79_500), "80 ms");
+    }
+    #[test]
+    fn dark_surfaces_are_neutral_and_distinct() {
+        let p = Skin::new(true);
+        let surfaces = [p.bg, p.panel, p.header, p.raised, p.track];
+        for color in surfaces {
+            let rgb = color.to_rgb();
+            assert_eq!(rgb.r, rgb.g);
+            assert_eq!(rgb.g, rgb.b);
+        }
+        assert!(
+            surfaces
+                .windows(2)
+                .all(|pair| luminance(pair[0]) < luminance(pair[1]))
+        );
     }
 
     #[test]

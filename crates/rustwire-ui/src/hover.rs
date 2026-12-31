@@ -1,12 +1,9 @@
 //! A point inspection is independent of the visible table and never pauses
 //! a live plot. Don't let an old mouse position win a race with a fresh query.
-use crate::{
-    monitor::Origin,
-    state::{Desktop, Page},
-};
+use crate::state::{Desktop, Page};
 use gpui::{AppContext, Context};
 use rustwire_core::{Entry, Filter, Sample};
-use rustwire_glasswire::{Cancel, query};
+use rustwire_glasswire::Cancel;
 use std::{sync::atomic::Ordering, time::Duration};
 
 #[derive(PartialEq, Eq)]
@@ -88,7 +85,7 @@ impl Desktop {
             return;
         }
         let Some(batch) = &self.current else { return };
-        let source = batch.origin.clone();
+        let source = self.history(batch);
         let f = target.filter();
         let expected = target.bytes;
         self.probe.target = Some(target);
@@ -101,11 +98,7 @@ impl Desktop {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            let v = match &source {
-                Origin::Archive(path) => query::leaders(path, &f, &stop),
-                _ => source.data(&f, &stop),
-            }
-            .ok()?;
+            let v = source.data(&f, &stop, true).ok()?;
             // A concurrent late write or compaction may have changed the bucket.
             if v.range != (f.start, f.end) || (v.rx, v.tx) != expected {
                 return None;

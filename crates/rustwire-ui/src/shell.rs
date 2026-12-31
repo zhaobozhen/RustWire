@@ -18,12 +18,13 @@ impl Desktop {
             &self.search
         };
         let edge = px(34.);
+        // Center against the viewport, not the space left by window controls.
         let group = row()
-            .flex_1()
-            .min_w_0()
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(px(width))
             .h_full()
-            // Balance the native traffic lights (80 pt) with the pin and trailing inset.
-            .when(cfg!(target_os = "macos"), |group| group.pr(px(40.)))
             .justify_center()
             .gap(px(14.))
             .child(
@@ -59,10 +60,12 @@ impl Desktop {
                 )
             });
         TitleBar::new()
+            .pl_0()
             .bg(p.bg)
             .border_color(p.bg)
             .h(px(48.))
             .child(group)
+            .child(fill_space())
             .child(
                 p.glyph(
                     "topmost",
@@ -141,7 +144,7 @@ impl Desktop {
                     && !self.monitor.delayed;
                 bar.child(
                     p.button("follow", live)
-                        .child(sq(if live { p.teal } else { p.warning }))
+                        .child(dot(if live { p.teal } else { p.warning }))
                         .child(if live {
                             text::LIVE
                         } else if cfg!(target_os = "macos") && !self.monitor.ok() {
@@ -168,29 +171,22 @@ impl Desktop {
                         })),
                 )
             })
-            .when(reading, |bar| {
-                let hint = match self.current.as_ref().map(|batch| &batch.origin) {
-                    #[cfg(target_os = "macos")]
-                    Some(crate::monitor::Origin::Observed(_, kind)) => {
-                        crate::strings::macos::source_hint(*kind)
-                    }
-                    _ if cfg!(target_os = "macos") => text::MAC_SOURCE_HINT,
-                    _ => text::WIN_SOURCE_HINT,
-                };
-                bar.child(
-                    p.button("source", false)
-                        .child(icon(I::Database, 15.))
-                        .when(compact, |b| b.w(px(32.)).px_0())
-                        .when(!compact, |b| {
-                            b.child(
-                                self.current
-                                    .as_ref()
-                                    .map_or(text::SOURCE, |batch| batch.origin.label()),
-                            )
-                        })
-                        .tooltip(move |w, cx| LabelTip::new(hint).build(w, cx))
-                        .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
-                )
+            .when(reading && cfg!(target_os = "macos"), |bar| {
+                #[cfg(target_os = "macos")]
+                if let Some(crate::monitor::Origin::Observed(_, kind)) =
+                    self.current.as_ref().map(|b| &b.origin)
+                {
+                    let hint = crate::strings::macos::source_hint(*kind);
+                    return bar.child(
+                        p.button("traffic-kind", false)
+                            .child(crate::strings::macos::source(*kind))
+                            .tooltip(move |w, cx| LabelTip::new(hint).build(w, cx))
+                            .on_click(
+                                cx.listener(|s, _, w, cx| s.change_page(Page::Settings, w, cx)),
+                            ),
+                    );
+                }
+                bar
             })
             .when(reading && (width > 800. || self.scope.is_none()), |bar| {
                 bar.child(
@@ -211,7 +207,7 @@ impl Desktop {
                         p.glyph("tray", I::ArrowDownToLine, text::MINIMIZE_TRAY, false)
                             .on_click(cx.listener(|s, _, _, _| {
                                 if let Some(tray) = &s.monitor.tray {
-                                    tray.hide()
+                                    tray.try_hide();
                                 }
                             })),
                     )
@@ -266,7 +262,7 @@ impl Desktop {
                 self.monitor.ok()
             }
         };
-        let missing = self.is_native() && v.covered == 0;
+        let missing = self.preview.is_some() || (self.is_native() && v.covered == 0);
         for (idx, (title, ink, amount, active)) in [
             (common::DOWNLOAD, p.blue, v.rx, self.show_down),
             (common::UPLOAD, p.teal, v.tx, self.show_up),
@@ -345,7 +341,7 @@ impl Desktop {
                     ),
             )
             .child(fill_space())
-            .when(width > 990., |s| {
+            .when(width > 990. && self.preview.is_none(), |s| {
                 s.child(label(common::recorded(duration(v.covered)), p.muted).mr(px(12.)))
             })
             .when(width > 850., |s| s.child(p.sep()))
@@ -434,7 +430,7 @@ impl Desktop {
                     .gap(px(7.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))
-                    .child(sq(ink))
+                    .child(dot(ink))
                     .child(health)
                     .tooltip(|w, cx| LabelTip::new(text::HEALTH).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.show_health(w, cx))),
@@ -477,9 +473,10 @@ impl Desktop {
         } else if self.busy {
             line = line.child(text::QUERYING)
         } else if let Some(b) = &self.current {
-            line = line
-                .child("GlassWire")
-                .child(common::range(date(b.bounds.0), date(b.bounds.1)));
+            line = line.child(common::HISTORY).child(common::range(
+                date(self.library.extent(b).0),
+                date(b.bounds.1),
+            ));
             if width > 920. && self.page != Page::Settings {
                 line = line.child(p.sep()).child(if self.view.max_step == 0 {
                     common::NO_SELECTION_DATA.into()
@@ -546,6 +543,9 @@ impl Desktop {
     }
 
     fn keyboard(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.nav_drag.is_some() || self.preview.is_some() {
+            return;
+        }
         if self.page == Page::Connections && self.focus.is_focused(w) {
             self.connection_key(&e.keystroke.key, w, cx);
             return;
@@ -702,7 +702,11 @@ impl Render for Desktop {
             .line_height(px(19.))
             .id("workspace")
             .key_context("RustWire")
-            .on_action(cx.listener(|_, _: &crate::CloseWindow, w, _| w.remove_window()))
+            .on_action(cx.listener(|s, _: &crate::CloseWindow, w, _| {
+                if !s.monitor.tray.as_ref().is_some_and(|tray| tray.try_hide()) {
+                    w.remove_window()
+                }
+            }))
             .on_action(cx.listener(|_, _: &crate::MinimizeWindow, w, _| w.minimize_window()))
             .on_action(cx.listener(|_, _: &crate::ZoomWindow, w, _| w.zoom_window()))
             .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
@@ -759,6 +763,15 @@ impl Render for Desktop {
             .on_action(cx.listener(|s, _: &LoadBackup, w, cx| s.choose(true, w, cx)))
             .on_key_down(cx.listener(|s, e, w, cx| s.keyboard(e, w, cx)))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
+                // Keep tracking horizontally outside the 24 px overview strip.
+                if s.nav_drag.is_some() {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        s.navigate_overview(e.position.x, cx);
+                    } else {
+                        s.finish_navigation(cx);
+                    }
+                    return;
+                }
                 s.resize_sidebar(e.position.x.into(), cx);
                 if let Some((origin, start)) = s.split_origin {
                     let room = f32::from(w.viewport_size().height) - 176.;
@@ -772,11 +785,17 @@ impl Render for Desktop {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.finish_resize(w, cx)),
+                cx.listener(|s, e: &MouseUpEvent, w, cx| {
+                    s.navigate_overview(e.position.x, cx);
+                    s.finish_resize(w, cx)
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, _, w, cx| s.finish_resize(w, cx)),
+                cx.listener(|s, e: &MouseUpEvent, w, cx| {
+                    s.navigate_overview(e.position.x, cx);
+                    s.finish_resize(w, cx)
+                }),
             )
             .child(self.title(p, width, cx))
             .child(

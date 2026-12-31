@@ -324,6 +324,7 @@ mod tests {
     use rustwire_collector::connections::{Connection, Snapshot, SocketKey};
     fn row(pid: u32, path: &str) -> Connection {
         Connection {
+            rtt_us: None,
             key: SocketKey {
                 source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                 pid,

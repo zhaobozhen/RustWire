@@ -46,6 +46,16 @@ pub(crate) fn fixtures(s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop
             path: if udp { "Orbit".into() } else { "Studio".into() },
         };
         table.rows.push(Connection {
+            rtt_us: match i {
+                0 => Some(124_000),
+                1 => Some(28_000),
+                3 => Some(53_000),
+                4 => Some(126_000),
+                6 => Some(93_000),
+                9 => Some(283_000),
+                10 => Some(178_000),
+                _ => None,
+            },
             key: SocketKey {
                 source: SnapshotSource::MacNettop,
                 pid,
@@ -215,6 +225,16 @@ pub(crate) async fn exercise(
                 );
                 check(
                     &mut report,
+                    "RTT uses measured TCP sockets, not rates or UDP",
+                    !m.hide_rtt
+                        && m.data.route("US").and_then(|r| r.median_rtt_us) == Some(151_000)
+                        && m.data.route("JP").and_then(|r| r.median_rtt_us) == Some(28_000)
+                        && m.data
+                            .route("GB")
+                            .is_some_and(|r| r.median_rtt_us.is_none()),
+                );
+                check(
+                    &mut report,
                     "paused and reduced-motion scenes are static",
                     !m.animate(true, false) && !m.animate(false, true),
                 );
@@ -222,6 +242,51 @@ pub(crate) async fn exercise(
         }
     })
     .unwrap();
+    if scene == "world-stale" {
+        cx.update(|_, app| {
+            entity.update(app, |s, cx| {
+                let m = &mut s.connections.map;
+                m.preview = Some((UTC + 3, 0.20));
+                check(
+                    &mut report,
+                    "expire live RTT but preserve a paused snapshot",
+                    !m.current(false) && m.current(true) && m.data.route("US").is_some(),
+                );
+                cx.notify();
+            })
+        })
+        .unwrap();
+    }
+    if matches!(scene, "world-keys" | "world-rtt-off") {
+        let toggle = cx
+            .update(|_, app| {
+                let rect = entity.read(app).connections.map.viewport.get();
+                let offset = if rect.size.width > px(903.) {
+                    173.
+                } else {
+                    121.
+                };
+                point(rect.right() - px(offset), rect.top() - px(23.))
+            })
+            .unwrap();
+        for hidden in [true, false] {
+            cx.update(|w, app| left(w, app, toggle, toggle, 1)).unwrap();
+            settle(cx, entity).await;
+            check(
+                &mut report,
+                "RTT toggle preserves the same measured snapshot",
+                cx.update(|_, app| {
+                    let m = &entity.read(app).connections.map;
+                    m.hide_rtt == hidden
+                        && m.data.route("US").and_then(|r| r.median_rtt_us) == Some(151_000)
+                })
+                .unwrap(),
+            );
+            if scene == "world-rtt-off" {
+                break;
+            }
+        }
+    }
     if matches!(
         scene,
         "world-hover" | "world-popup" | "world-many" | "world-theme"
@@ -351,7 +416,15 @@ pub(crate) async fn exercise(
             "search filters sockets and map together",
             cx.update(|_, app| {
                 let s = entity.read(app);
-                reconciles(s) && s.connections.query == "udp" && s.connections.map.data.total() == 5
+                reconciles(s)
+                    && s.connections.query == "udp"
+                    && s.connections.map.data.total() == 5
+                    && s.connections
+                        .map
+                        .data
+                        .routes
+                        .iter()
+                        .all(|r| r.median_rtt_us.is_none())
             })
             .unwrap(),
         );

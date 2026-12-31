@@ -48,6 +48,21 @@ pub struct Connections {
     scroll: UniformListScrollHandle,
 }
 
+// Match ordinary connection terms first. For a tagged address the label
+// also participates in combined searches such as "dns tcp :853".
+fn matches_query(c: &Connection, lower: &str) -> bool {
+    if c.matches(lower) {
+        return true;
+    }
+    let Some(tag) = crate::endpoints::remote(c.key.remote) else {
+        return false;
+    };
+    let query = lower.replace("公共 dns", "公共dns");
+    query
+        .split_whitespace()
+        .all(|term| crate::endpoints::Kind::search(term) == Some(tag.kind) || c.matches(term))
+}
+
 fn matches_mode(c: &Connection, kind: usize) -> bool {
     match kind {
         1 => c.key.protocol == 6 && c.state != SocketState::Listen,
@@ -116,6 +131,7 @@ impl Connections {
     }
 
     fn filter(&mut self) {
+        let lower = self.query.to_lowercase();
         let mut matches = self
             .table
             .rows
@@ -125,7 +141,7 @@ impl Connections {
                 ((!self.options.hide_unowned || c.key.pid != 0)
                     && self.includes(c)
                     && matches_mode(c, self.mode)
-                    && c.matches(&self.query))
+                    && matches_query(c, &lower))
                 .then_some(i)
             })
             .collect::<Vec<_>>();
@@ -191,6 +207,7 @@ impl Connections {
                 self.stale = true;
                 if let Some(selected) = &mut self.picked {
                     selected.bytes = None;
+                    selected.rtt_us = None;
                 }
             }
         }
@@ -236,16 +253,17 @@ impl Desktop {
         conns.loading = true;
         conns.seq += 1;
         let seq = conns.seq;
+        let with_rtt = conns.in_map() && !conns.map.hide_rtt;
         let can_query = self.monitor.ok() && !self.monitor.status.version.starts_with("0.2.");
         let task = cx.background_spawn(async move {
             #[cfg(feature = "ui-qa")]
             let mut table = if simulated {
                 crate::qa_service::fixture_connections()
             } else {
-                connections::snapshot()
+                connections::snapshot_with_rtt(with_rtt)
             };
             #[cfg(not(feature = "ui-qa"))]
-            let mut table = connections::snapshot();
+            let mut table = connections::snapshot_with_rtt(with_rtt);
             let rates = can_query && wire_rates(&mut table);
             (table, rates)
         });
@@ -389,6 +407,31 @@ impl Desktop {
             );
         for (column, w) in connection_columns(width) {
             let value = column.value(c);
+            if column == Column::Remote
+                && let Some(tag) = crate::endpoints::remote(c.key.remote)
+            {
+                let tip = tag.tip(&value);
+                let compact = w < 180. || value.len() > 19;
+                line = line.child(
+                    row()
+                        .id(("field", column as usize))
+                        .w(px(w))
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .gap(px(5.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(if selected { p.accent } else { p.fg })
+                                .child(value),
+                        )
+                        .child(tag.badge(p, compact))
+                        .tooltip(move |window, cx| LabelTip::new(tip.clone()).build(window, cx)),
+                );
+                continue;
+            }
             let tip = value.clone();
             line = line.child(
                 div()
@@ -490,6 +533,9 @@ impl Desktop {
                     .on_click(cx.listener(|s, _, w, cx| s.open_connection_history(w, cx))),
             );
         }
+        if let Some(tag) = crate::endpoints::remote(c.key.remote) {
+            panel = panel.child(tag.details(p));
+        }
         for (name, value) in [
             (
                 common::STATUS,
@@ -536,7 +582,22 @@ impl Desktop {
         let m = &self.connections;
         toolbar
             .child(fill_space())
-            .when(width > 830., |s| {
+            .when(m.in_map(), |s| {
+                let text = crate::strings::map::LATENCY;
+                s.child(
+                    p.button("map-rtt", !m.map.hide_rtt)
+                        .aria_label(text)
+                        .child(text)
+                        .tooltip(|w, cx| LabelTip::new(crate::strings::map::RTT_HINT).build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let map = &mut s.connections.map;
+                            map.hide_rtt = !map.hide_rtt;
+                            s.focus.focus(w, cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(width > if m.in_map() { 905. } else { 830. }, |s| {
                 s.child(label(
                     if m.fault.is_some() {
                         text::NOT_UPDATED.to_owned()
@@ -959,7 +1020,7 @@ fn connection_columns(width: f32) -> impl Iterator<Item = (Column, f32)> {
         ),
         (
             Column::Remote,
-            if width >= 982. { 210. } else { 155. },
+            if width >= 840. { 210. } else { 155. },
             true,
         ),
         (Column::Status, 98., true),
@@ -1011,6 +1072,7 @@ mod tests {
         let mut snapshot = Snapshot::default();
         for (i, value) in [Some(0), None, Some(105)].into_iter().enumerate() {
             snapshot.rows.push(Connection {
+                rtt_us: None,
                 key: SocketKey {
                     source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                     pid: i as u32 + 1,
@@ -1047,6 +1109,29 @@ mod tests {
         }
     }
     #[test]
+    fn label_search_combines_with_protocol_and_port_without_using_local_ip() {
+        let mut c = Connection {
+            key: SocketKey {
+                source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
+                protocol: 6,
+                pid: 1,
+                birth: 1,
+                local: "8.8.8.8:53".parse().unwrap(),
+                remote: Some("1.0.0.1:853".parse().unwrap()),
+            },
+            state: rustwire_collector::connections::SocketState::Established,
+            app: Default::default(),
+            bytes: None,
+            rtt_us: None,
+        };
+        assert!(super::matches_query(&c, "公共 dns tcp :853"));
+        assert!(!super::matches_query(&c, "dns udp"));
+        assert!(!super::matches_query(&c, "ntp"));
+        c.key.remote = None;
+        assert!(!super::matches_query(&c, "dns"));
+    }
+
+    #[test]
     fn stale_selection_is_not_rebound_to_a_reused_pid() {
         let key = SocketKey {
             source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
@@ -1057,6 +1142,7 @@ mod tests {
             remote: Some("203.0.113.1:443".parse().unwrap()),
         };
         let row = Connection {
+            rtt_us: None,
             key,
             app: Default::default(),
             bytes: None,

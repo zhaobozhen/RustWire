@@ -42,9 +42,9 @@ pub fn source(kind: rustwire_core::observation::TrafficKind) -> &'static str {
 pub fn source_hint(kind: rustwire_core::observation::TrafficKind) -> &'static str {
     use rustwire_core::observation::TrafficKind;
     match kind {
-        TrafficKind::External => "有明确远端的非回环连接，包含局域网和互联网。点此切换数据来源。",
-        TrafficKind::Loopback => "本机内部的回环通信，单独统计。点此切换数据来源。",
-        TrafficKind::Unknown => "系统未提供可确认的远端地址。点此切换数据来源。",
+        TrafficKind::External => "有明确远端的非回环连接，包含局域网和互联网。点此切换流量类别。",
+        TrafficKind::Loopback => "本机内部的回环通信，单独统计。点此切换流量类别。",
+        TrafficKind::Unknown => "系统未提供可确认的远端地址。点此切换流量类别。",
     }
 }
 pub const DENIED: &str = "网卡统计权限受限";

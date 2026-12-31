@@ -11,13 +11,14 @@ fn varint(mut v: u32, buf: &mut Vec<u8>) {
     }
     buf.push(v as u8);
 }
-fn address(last: u8, regions: bool) -> Vec<u8> {
+fn address(last: u8, regions: bool, endpoints: bool) -> Vec<u8> {
     // Optional host-view fixture. No packets are sent to these addresses.
     let ip = match (regions, last) {
         (true, 1) => [8, 8, 8, 8],
         (true, 2) => [192, 168, 2, 11],
         (true, 3) => [1, 0, 0, 1],
         (true, 4) => [114, 114, 114, 114],
+        (true, 7) if endpoints => [129, 6, 15, 28],
         (true, 5..=7) => {
             let mut encoded = vec![8, 2, 26, 16];
             let peer = match last {
@@ -58,8 +59,11 @@ const APPS: [(&str, &str); 16] = [
     ("Delta Player.exe", "video.delta.test"),
 ];
 fn main() -> Result<()> {
-    let regions = std::env::args_os().nth(2).is_some_and(|v| v == "--regions");
-    let address = |last| address(last, regions);
+    let mode = std::env::args_os().nth(2);
+    let brands = mode.as_ref().is_some_and(|v| v == "--brands");
+    let endpoints = mode.as_ref().is_some_and(|v| v == "--endpoints");
+    let regions = brands || endpoints || mode.is_some_and(|v| v == "--regions");
+    let address = |last| address(last, regions, endpoints);
     let root = PathBuf::from(
         std::env::args_os()
             .nth(1)
@@ -99,7 +103,30 @@ fn main() -> Result<()> {
         if regions && matches!(i, 1 | 5 | 7 | 8) {
             continue;
         }
-        if regions && i == 0 {
+        let alias = if endpoints {
+            match i {
+                0 => "dns.google".into(),
+                2 => "cloudflare-dns.com".into(),
+                3 | 4 | 9 | 10 => continue,
+                6 => "time-a-g.nist.gov".into(),
+                _ => alias,
+            }
+        } else if brands {
+            match i {
+                0 => "download-cdn.jetbrains.com".into(),
+                2 => "chatgpt.com".into(),
+                3 => "dl.google.com".into(),
+                4 => "i0.hdslb.com".into(),
+                6 => "raw.githubusercontent.com".into(),
+                9 => "video.googlevideo.com".into(),
+                10 => "img.qpic.cn".into(),
+                11 => "chatgpt.com.example.test".into(),
+                _ => alias,
+            }
+        } else {
+            alias
+        };
+        if regions && !brands && !endpoints && i == 0 {
             main.execute(
                 "INSERT INTO hostnames VALUES(?,?)",
                 params![address(1), b"cdn.orbit.test".as_slice()],

@@ -72,7 +72,7 @@ impl Session {
         let matches = table
             .rows
             .iter()
-            .filter(|row| !needle.is_empty() && row.matches(query))
+            .filter(|row| !needle.is_empty() && super::matches_query(row, &needle))
             .map(|row| row.key.pid)
             .collect::<HashSet<_>>();
         for (index, sample) in self.processes.iter().enumerate() {
@@ -550,6 +550,7 @@ mod tests {
 
     fn sample(creation: u64, path: &str) -> Connection {
         Connection {
+            rtt_us: None,
             app: Process {
                 path: path.into(),
                 pid: 4,

@@ -19,26 +19,41 @@ pub const FILES: &str = "文件检查";
 pub const NO_MANIFEST: &str = "无校验清单";
 pub const SPACE: &str = "空间估算";
 pub const SINGLE_PART: &str = "单个统计分片不含应用名称或域名映射。";
-pub const VERIFY_OPEN: &str = "校验并打开";
+pub const VERIFY_OPEN: &str = "校验已有导入";
 pub const CONFIRM_IMPORT: &str = "确认导入";
 pub const STOPPING: &str = "正在停止…";
 pub const DISMISS: &str = "关闭提示";
 pub const CONFIRM_WITHDRAW: &str = "确认撤销";
 pub const KEEP: &str = "保留";
-pub const GLASSWIRE: &str = "GlassWire 历史数据";
+pub const IMPORT: &str = "导入 GlassWire 历史";
+pub const GLASSWIRE: &str = "导入历史数据";
 pub const CHOOSE_FOLDER: &str = "选择备份目录";
 pub const CHOOSE_FILE: &str = "选择数据库文件";
 pub const DROP_HINT: &str = "也可拖入单个统计分片或 RustWire .sqlite 副本";
 pub const SOURCE_HINT: &str =
-    "选择或拖入包含 glasswire.db 和 stats 文件夹的静态备份。导入时只读原件。";
+    "选择或拖入含 glasswire.db 和 stats 的静态备份。导入后自动补充历史，重叠时段以本机记录为准。";
 pub const LOCAL_LIBRARY: &str = "导入记录";
 pub const RELOAD_BATCHES: &str = "刷新批次";
 pub const EMPTY_LIBRARY: &str = "暂无已导入的记录";
 pub const SAVE_COPY: &str = "保存独立历史副本";
-pub const VIEW: &str = "查看";
-pub const OPEN: &str = "打开";
 pub const COPY_DIRECTORY: &str = "复制数据目录";
 pub const APPEARANCE: &str = "外观";
+pub const AUTOSTART: &str = "开机自启";
+#[cfg(windows)]
+pub const LOGIN_HINT: &str = "当前用户登录时启动 RustWire 并收起到托盘";
+#[cfg(windows)]
+pub const LOGIN_CONFLICT: &str = "已有其他 RustWire 启动项，请先在原程序中关闭";
+#[cfg(windows)]
+pub const LOGIN_PATH: &str = "程序路径不适合自动启动，请移至较短的固定路径";
+#[cfg(target_os = "macos")]
+pub const LOGIN_HINT: &str = "当前用户登录时启动 RustWire，不自动开始记录";
+#[cfg(target_os = "macos")]
+pub const LOGIN_UNSUPPORTED: &str = "需使用 macOS 13 或更高版本及 RustWire.app";
+#[cfg(target_os = "macos")]
+pub const LOGIN_APPROVAL: &str = "请在系统设置 → 通用 → 登录项中允许 RustWire";
+pub const LOGIN_READ_ERROR: &str = "无法读取登录启动项，请检查系统设置";
+pub const LOGIN_WRITE_ERROR: &str = "未能更改开机自启，请检查系统权限后重试";
+pub const LOGIN_WORKING: &str = "正在更新登录启动项…";
 pub const SYSTEM: &str = "跟随系统";
 pub const LIGHT: &str = "浅色";
 pub const DARK: &str = "深色";

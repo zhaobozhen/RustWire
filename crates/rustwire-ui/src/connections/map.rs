@@ -32,6 +32,7 @@ const MAX_ARCS: usize = 32;
 #[derive(Default)]
 pub(crate) struct Map {
     pub shown: bool,
+    pub(super) hide_rtt: bool,
     input: Option<Vec<usize>>,
     popup_scroll: UniformListScrollHandle,
     aggregate: Option<Task<()>>,
@@ -174,11 +175,12 @@ impl Map {
 }
 
 impl Connections {
-    pub(crate) fn daylight_due(&self) -> bool {
+    pub(crate) fn map_refresh_due(&self) -> bool {
         self.map.shown
-            && self.map.loading.is_none()
-            && !self.map.failure
-            && self.map.minute != Some(self.map.now().div_euclid(60))
+            && ((!self.paused && self.map.sample != 0 && !self.map.current(false))
+                || (self.map.loading.is_none()
+                    && !self.map.failure
+                    && self.map.minute != Some(self.map.now().div_euclid(60))))
     }
 
     pub(crate) fn in_map(&self) -> bool {
@@ -360,6 +362,7 @@ impl Desktop {
             focus: map.focused().map(|route| route.country.code),
             motion: map.progress(model.paused, cx.reduce_motion()),
             current: map.current(model.paused),
+            show_rtt: !map.hide_rtt && !map.picking,
         };
         let viewport = map.viewport.clone();
         let chart = canvas(

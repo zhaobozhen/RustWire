@@ -3623,7 +3623,21 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
+ "bitflags 2.13.3",
+ "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-service-management"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b213642d6959cc6023ceb1217aa595eaaf09b8094ce95127c103cab611fe65e8"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-security",
 ]
 
 [[package]]
@@ -3845,6 +3859,30 @@ name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
+
+[[package]]
+name = "pictogram-core"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb290da473a68b491cbcff9e0813d067dd5ae0d38fe0d5121fd7ebbd170f5de3"
+
+[[package]]
+name = "pictogram-icons-lobe"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5655c0e06cb2a7c170511e46017ced868749fdaab5fe2f4c8c16d656350bc183"
+dependencies = [
+ "pictogram-core",
+]
+
+[[package]]
+name = "pictogram-icons-simple"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07bef08eca24442d55e826beab267dc80346d37887575f27ebaebe2082e5e9a3"
+dependencies = [
+ "pictogram-core",
+]
 
 [[package]]
 name = "pin-project"
@@ -4834,6 +4872,7 @@ dependencies = [
  "chrono",
  "csv",
  "embed-resource",
+ "flate2",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -4846,6 +4885,10 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-service-management",
+ "pictogram-core",
+ "pictogram-icons-lobe",
+ "pictogram-icons-simple",
  "raw-window-handle",
  "rusqlite",
  "rustwire-collector",

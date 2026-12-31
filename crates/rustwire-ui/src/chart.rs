@@ -3,13 +3,13 @@ mod curve;
 use crate::{
     format::*,
     skin::*,
-    state::{Desktop, Drag},
+    state::{Desktop, Drag, Navigation},
 };
 pub(crate) use curve::Curve;
 use gpui::{prelude::*, *};
 
 use gpui_kit_assets::IconName as I;
-use rustwire_glasswire::query::Sample;
+use rustwire_glasswire::query::{Filter, Sample, View};
 use std::sync::Arc;
 
 const RANGES: [(i64, &str); 7] = [
@@ -46,8 +46,67 @@ fn pos(t: i64, (a, z): (i64, i64)) -> f32 {
 fn instant(x: f32, (a, z): (i64, i64)) -> i64 {
     a + ((z - a) as f64 * f64::from(x)).floor() as i64
 }
+// Hit testing and drawing must agree even when five minutes occupy less
+// than a pixel of the full history.
+fn thumb(span: (i64, i64), extent: (i64, i64), width: f32) -> (f32, f32) {
+    let right = pos(span.1, extent) * width;
+    let left = (pos(span.0, extent) * width).min(right - 7.).max(0.);
+    (left, right.max(left + 7.).min(width))
+}
+
 fn sample(points: &[Sample], t: i64) -> Option<Sample> {
     points.iter().find(|s| s.time <= t && t < s.end).copied()
+}
+
+/// Display only. Do not turn partially visible peaks into byte totals.
+/// The whole-library overview cannot stand in for a constrained query.
+fn preview_frame(filter: &Filter, cache: &View, overview: &[Sample]) -> View {
+    let range = (filter.start, filter.end);
+    let visible = |p: &Sample| p.time < p.end && p.time < range.1 && p.end > range.0;
+    let mut frame = View {
+        range,
+        ..Default::default()
+    };
+    let scoped = filter.app.is_some()
+        || filter.host.is_some()
+        || filter.port.is_some()
+        || filter.protocol.is_some();
+    let (a, z) = cache.range;
+    if range.0 >= z || range.1 <= a {
+        if !scoped {
+            frame
+                .points
+                .extend(overview.iter().copied().filter(visible));
+        }
+        return frame;
+    }
+    if !scoped && range.0 < a {
+        frame.points.extend(
+            overview
+                .iter()
+                .copied()
+                .filter(|p| visible(p) && p.end <= a),
+        );
+    }
+    frame
+        .points
+        .extend(cache.points.iter().copied().filter(visible));
+    if !scoped && range.1 > z {
+        frame.points.extend(
+            overview
+                .iter()
+                .copied()
+                .filter(|p| visible(p) && p.time >= z),
+        );
+    }
+    frame.gaps.extend(
+        cache
+            .gaps
+            .iter()
+            .filter(|g| g.start < range.1 && g.end > range.0)
+            .cloned(),
+    );
+    frame
 }
 
 fn point_caption(point: Option<Sample>, t: i64) -> String {
@@ -79,6 +138,9 @@ impl Desktop {
         sample(&plot.points, t)
     }
     pub(crate) fn graph_pointer(&mut self, x: f32, cx: &mut Context<Self>) {
+        if self.nav_drag.is_some() || self.preview.is_some() {
+            return;
+        }
         if self.hover != Some(x) {
             self.hover = Some(x);
             self.refresh_probe(cx);
@@ -403,7 +465,7 @@ impl Desktop {
                         tip = tip.child(
                             row()
                                 .gap(px(5.))
-                                .child(sq(ink))
+                                .child(dot(ink))
                                 .child(label(name, p.fg))
                                 .child(fill_space())
                                 .child(label(value, p.fg)),
@@ -483,35 +545,60 @@ impl Desktop {
         let area = self.overview_rect.get();
         let x = relative_x(e.position.x, area);
         let (a, z) = self.viewport();
-        let t = instant(x, b.bounds);
-        let left = pos(a, b.bounds);
-        let right = pos(z, b.bounds);
+        let extent = self.library.extent(b);
+        let t = instant(x, extent);
         let w = f32::from(area.size.width);
-        self.nav_drag = Some(if (left - x).abs() * w < 5. && (right - left) * w > 14. {
+        let (left, right) = thumb((a, z), extent, w);
+        let x = x * w;
+        let mode = if (left - x).abs() < 5. && right - left > 14. {
             NavigatorDrag::From(z)
-        } else if (right - x).abs() * w < 5. && (right - left) * w > 14. {
+        } else if (right - x).abs() < 5. && right - left > 14. {
             NavigatorDrag::To(a)
         } else {
             NavigatorDrag::Move {
-                offset: if (a..z).contains(&t) {
+                offset: if (left..=right).contains(&x) {
                     t - a
                 } else {
                     (z - a) / 2
                 },
                 span: z - a,
             }
+        };
+        self.nav_drag = Some(Navigation {
+            mode,
+            cache: if self.busy && self.preview.is_none() {
+                Arc::default()
+            } else {
+                self.plot().clone()
+            },
+            moved: false,
+            reading: false,
         });
         self.navigate_overview(e.position.x, cx);
+        cx.notify();
     }
-    fn navigate_overview(&mut self, cursor: Pixels, cx: &mut Context<Self>) {
+    pub(crate) fn navigate_overview(&mut self, cursor: Pixels, cx: &mut Context<Self>) {
         use crate::state::NavigatorDrag;
+        let Some(drag) = self.nav_drag.as_ref() else {
+            return;
+        };
         let Some(batch) = &self.current else { return };
-        let t = instant(relative_x(cursor, self.overview_rect.get()), batch.bounds);
-        let next = match self.nav_drag {
-            Some(NavigatorDrag::From(z)) => (t.min(z - 1), z),
-            Some(NavigatorDrag::To(a)) => (a, t.max(a + 1)),
-            Some(NavigatorDrag::Move { offset, span }) => fit(t - offset, span, batch.bounds),
-            None => return,
+        let extent = self.library.extent(batch);
+        let x = relative_x(cursor, self.overview_rect.get());
+        let t = instant(x, extent);
+        let next = match drag.mode {
+            NavigatorDrag::From(z) => (t.min(z - 1), z),
+            NavigatorDrag::To(a) => (a, t.max(a + 1)),
+            NavigatorDrag::Move { offset, span } => {
+                let start = if x == 0. {
+                    extent.0
+                } else if x == 1. {
+                    extent.1 - span
+                } else {
+                    t - offset
+                };
+                fit(start, span, extent)
+            }
         };
         if next == self.viewport() {
             return;
@@ -522,13 +609,28 @@ impl Desktop {
         self.preset = -1;
         self.monitor.follow = false;
         self.filter.page = 0;
-        self.request(cx, true)
+        self.read_navigation(cx);
+        self.preview_navigation(cx)
+    }
+    pub(crate) fn preview_navigation(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = &self.nav_drag {
+            self.preview = Some(Arc::new(preview_frame(
+                &self.filter,
+                &drag.cache,
+                &self.overview,
+            )));
+            cx.notify();
+        }
     }
     fn navigator(&self, p: Skin, cx: &mut Context<Self>) -> impl IntoElement {
         let rect_cell = self.overview_rect.clone();
         let points: Arc<Vec<Sample>> = self.overview.clone();
         let span = self.viewport();
-        let extent = self.current.as_ref().map(|b| b.bounds).unwrap_or(span);
+        let extent = self
+            .current
+            .as_ref()
+            .map(|b| self.library.extent(b))
+            .unwrap_or(span);
         let smooth = !self.prefs.raw_curve;
         let graph = canvas(
             |_, _, _| (),
@@ -543,9 +645,7 @@ impl Desktop {
                 };
                 curve.paint(w, b, &points, p.blue, true);
                 curve.paint(w, b, &points, p.teal, false);
-                let right = pos(span.1, extent) * width;
-                let left = (pos(span.0, extent) * width).min(right - 7.).max(0.);
-                let right = right.max(left + 7.).min(width);
+                let (left, right) = thumb(span, extent, width);
                 crate::surface::outline_selection(
                     w,
                     bounds(
@@ -568,16 +668,15 @@ impl Desktop {
             .mx(px(4.))
             .overflow_hidden()
             .bg(p.header)
-            .cursor(CursorStyle::OpenHand)
+            .cursor(if self.nav_drag.is_some() {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| s.start_navigation(e, cx)),
             )
-            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
-                if s.nav_drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
-                    s.navigate_overview(e.position.x, cx)
-                }
-            }))
             .child(graph)
     }
     pub fn graph(
@@ -594,7 +693,9 @@ impl Desktop {
             .flex_shrink_0()
             .child(icon(I::Activity, 16.).text_color(p.accent))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(text::RATE));
-        if self.pinned.is_some() {
+        if self.preview.is_some() {
+            tools = tools.child(label(text::PREVIEW, p.muted));
+        } else if self.pinned.is_some() {
             let (a, b) = self.range();
             tools = tools
                 .child(label(
@@ -687,7 +788,74 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sample, instant, sample, scale};
+    use super::{Filter, Sample, View, instant, preview_frame, sample, scale, thumb};
+
+    #[test]
+    fn drag_uses_detail_inside_cache_and_never_leaks_unfiltered_traffic() {
+        let bucket = |time, rx| Sample {
+            time,
+            end: time + 10,
+            rx,
+            observed: 10,
+            intervals: 10,
+            ..Default::default()
+        };
+        let overview = [
+            bucket(0, 1.),
+            bucket(10, 5.),
+            bucket(20, 99.),
+            bucket(30, 8.),
+            bucket(40, 6.),
+        ];
+        let detail = View {
+            range: (10, 30),
+            points: vec![bucket(10, 3.)],
+            ..Default::default()
+        };
+        let mut f = Filter {
+            start: 5,
+            end: 40,
+            ..Default::default()
+        };
+        let frame = preview_frame(&f, &detail, &overview);
+        assert_eq!(frame.range, (5, 40));
+        assert_eq!(
+            frame.points.iter().map(|p| p.rx).collect::<Vec<_>>(),
+            [1., 3., 8.]
+        );
+        assert!(sample(&frame.points, 25).is_none());
+        assert_eq!((frame.rx, frame.tx, frame.covered), (0, 0, 0));
+        let narrow = Filter {
+            start: 3,
+            end: 7,
+            ..f.clone()
+        };
+        let beside = View {
+            range: (8, 20),
+            ..Default::default()
+        };
+        assert_eq!(preview_frame(&narrow, &beside, &overview).points.len(), 1);
+        f.app = Some(-4);
+        let scoped = preview_frame(&f, &detail, &overview);
+        assert_eq!(scoped.points.len(), 1);
+        assert_eq!(scoped.points[0].rx, 3.);
+        f.app = None;
+        f.port = Some(443);
+        assert!(
+            preview_frame(&f, &View::default(), &overview)
+                .points
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn small_ranges_have_the_same_hit_area_as_the_visible_thumb() {
+        assert_eq!(
+            thumb((999_700, 1_000_000), (0, 1_000_000), 800.),
+            (793., 800.)
+        );
+        assert_eq!(thumb((0, 300), (0, 1_000_000), 800.), (0., 7.));
+    }
     #[test]
     fn hover_never_fills_gaps() {
         let a = Sample {

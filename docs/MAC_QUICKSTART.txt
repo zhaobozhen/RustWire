@@ -8,10 +8,13 @@ RustWire @VERSION@ · macOS（Apple Silicon）本地开发包
    把 RustWire.app 拖入「应用程序」（或保留在任意用户可写目录），双击运行。
    离线查看 GlassWire 历史不需要管理员权限、网络权限或系统扩展。
    程序不会修改防火墙、代理、DNS 或网络配置。
+   macOS 13 及以上可在 RustWire.app 的「设置 → 开机自启」申请登录时启动。
+   默认关闭，不会自动开始记录。登录项可能需要用户批准或有效的应用签名。
 
 2  离线历史
-   点击「设置 → GlassWire 历史数据」选择已停止写入的完整备份目录（含 glasswire.db 与 stats/），
+   点击「设置 → 导入 GlassWire 历史」选择已停止写入的完整备份目录（含 glasswire.db 与 stats/），
    或将目录 / 已导入的 .sqlite 批次直接拖进窗口。按 Cmd+O 也可打开导入选择器。
+   选「全部」查看统一时间轴。仅接入本机记录开始前的完整导入桶，回环和远端未知另计。
    默认历史目录：~/Library/Application Support/RustWire/Library
    在终端可用 RustWire.app/Contents/MacOS/rustwire-desktop --library <目录>
    指定独立目录，同时隔离离线批次、偏好和本机记录。
@@ -26,8 +29,9 @@ RustWire @VERSION@ · macOS（Apple Silicon）本地开发包
    地图跟随浅色或深色外观。方向键切换地区，空格暂停，Esc 返回。
    默认起点为时区参考点，点「设置起点」可在图中调整，仅当前窗口有效。
    晨昏线按 UTC 更新。地区为离线估算，弧线不代表实际网络路径。启动参数 --map 可直达。
-   「远端」(Cmd+3) 显示国旗和国家或地区，私网地址显示「局域网」。地区使用 DB-IP 离线估算。
-   备份有域名时，IP 下方显示一个候选，搜索时优先显示匹配项。nettop 快照只显示 IP，不联网反查。
+   「远端」(Cmd+3) 显示旗帜和地区，私网地址显示「局域网」。地区使用 DB-IP 离线估算。
+   备份域名可离线匹配服务名和图标，保留 IP 和原始候选，可搜 host:YouTube。服务标记仅供参考。
+   nettop 快照在 IP 下方显示「无域名」，不联网反查。
    IP Geolocation by DB-IP (https://db-ip.com)，数据及许可见 THIRD-PARTY-NOTICES.txt。
    辅助进程沿用主应用图标，流量按实际路径区分。无法读取图标时显示通用符号。
    只有进程实例与套接字一致、计数单调且相邻间隔正常时才显示差值速率。

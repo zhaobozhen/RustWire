@@ -39,6 +39,7 @@ pub enum Page {
 pub enum Transfer {
     #[default]
     Idle,
+    Import,
     Working {
         label: &'static str,
         progress: Arc<AtomicUsize>,
@@ -74,6 +75,13 @@ pub enum NavigatorDrag {
     To(i64),
 }
 
+pub struct Navigation {
+    pub mode: NavigatorDrag,
+    pub cache: Arc<View>,
+    pub moved: bool,
+    pub reading: bool,
+}
+
 pub struct Desktop {
     #[cfg(target_os = "macos")]
     pub start_page: Option<Page>,
@@ -97,6 +105,7 @@ pub struct Desktop {
     pub date_error: String,
     pub library: Library,
     pub prefs: Settings,
+    pub autostart: crate::autostart::LoginItem,
     pub current: Option<Batch>,
     pub loading: bool,
     pub transfer: Transfer,
@@ -104,13 +113,13 @@ pub struct Desktop {
     pub view: Arc<View>,
     pub host_labels: Vec<crate::regions::HostLabel>,
     pub brand: Arc<RenderImage>,
-    pub icons: std::collections::HashMap<i64, Arc<RenderImage>>,
+    pub icons: std::collections::HashMap<(String, i64), Arc<RenderImage>>,
     pub live_icons: crate::live_icons::LiveIcons,
     pub busy: bool,
     pub error: String,
     pub panel: bool,
     pub selected: Option<usize>,
-    pub detail: Option<Result<query::Detail, String>>,
+    pub detail: Option<Result<Vec<(String, query::Detail)>, String>>,
     pub detail_stop: Cancel,
     pub scope: Option<Entry>,
     pub connection_scope: Option<crate::connection_history::ConnectionScope>,
@@ -126,7 +135,8 @@ pub struct Desktop {
     overview_stop: Cancel,
     overview_pending: bool,
     overview_at: i64,
-    pub nav_drag: Option<NavigatorDrag>,
+    pub nav_drag: Option<Navigation>,
+    pub preview: Option<Arc<View>>,
     pub pinned: Option<Arc<View>>,
     pub show_down: bool,
     pub show_up: bool,
@@ -174,8 +184,16 @@ impl Desktop {
             })
             .detach();
         }
-        cx.observe_window_activation(window, |s, _, cx| s.sync_motion_preference(cx))
-            .detach();
+        cx.observe_window_activation(window, |s, w, cx| {
+            if !w.is_window_active() {
+                s.finish_navigation(cx);
+            }
+            s.sync_motion_preference(cx);
+            if w.is_window_active() && s.page == Page::Settings {
+                s.sync_autostart(None, cx);
+            }
+        })
+        .detach();
         cx.observe_window_appearance(window, |s, w, cx| {
             if s.prefs.theme == 0 {
                 s.apply_theme(w, cx)
@@ -215,6 +233,7 @@ impl Desktop {
             date_error: String::new(),
             library: Library::default(),
             prefs: Settings::default(),
+            autostart: Default::default(),
             current: None,
             loading: true,
             transfer: Transfer::Idle,
@@ -252,6 +271,7 @@ impl Desktop {
             overview_pending: false,
             overview_at: 0,
             nav_drag: None,
+            preview: None,
             pinned: None,
             show_down: true,
             show_up: true,
@@ -346,13 +366,9 @@ impl Desktop {
                             }
                             s.apply_theme(w, cx);
                         }
-                        let desired = prefer.as_ref().unwrap_or(&s.prefs.library_key);
-                        let batch = lib
-                            .batches
-                            .iter()
-                            .find(|b| !b.withdrawn && &b.key == desired)
-                            .or_else(|| lib.batches.iter().find(|b| !b.withdrawn))
-                            .cloned();
+                        let batch = lib.batches.iter().find(|b| !b.withdrawn).cloned();
+                        #[cfg(windows)]
+                        let batch = s.local_batch().or(batch);
                         s.library = lib;
                         #[cfg(target_os = "macos")]
                         if id == 1 {
@@ -368,10 +384,17 @@ impl Desktop {
                             s.activate(batch, w, cx);
                             if prefer.is_some() {
                                 s.page = Page::History;
+                                if s.is_native()
+                                    || s.library.batches.iter().filter(|b| !b.withdrawn).count() > 1
+                                {
+                                    s.preset(0, cx);
+                                }
                                 s.save(cx)
                             }
                         } else {
                             s.current = None;
+                            s.nav_drag = None;
+                            s.preview = None;
                             if !matches!(s.page, Page::Connections | Page::Adapters) {
                                 s.page = Page::Settings;
                             }
@@ -408,6 +431,9 @@ impl Desktop {
                         }
                     }
                 }
+                if s.page == Page::Settings {
+                    s.sync_autostart(None, cx);
+                }
                 cx.notify()
             });
         })
@@ -417,18 +443,6 @@ impl Desktop {
 
     pub fn activate(&mut self, b: Batch, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_actions();
-        if matches!(b.origin, crate::monitor::Origin::Archive(_)) {
-            #[cfg(target_os = "macos")]
-            {
-                self.monitor.record.pending = false;
-            }
-            self.prefs.library_key = b.key.clone();
-            if self.monitor.started {
-                self.prefs.archive = true
-            }
-        } else {
-            self.prefs.archive = false;
-        }
         self.panel = false;
         self.connection_scope = None;
         self.clear_search(w, cx);
@@ -448,12 +462,29 @@ impl Desktop {
         self.preset(300, cx);
     }
 
+    /// Attach the first local history without stealing the active page.
+    pub fn attach_history(&mut self, batch: Batch, cx: &mut Context<Self>) {
+        let (a, z) = self.library.extent(&batch);
+        self.current = Some(batch);
+        self.overview = Default::default();
+        self.calendar.coverage = None;
+        self.pinned = None;
+        self.refresh_overview(true, cx);
+        if self.filter.start >= z || self.filter.end <= a || self.preset == 0 {
+            self.preset(if self.preset == 0 { 0 } else { 300 }, cx);
+        } else {
+            self.filter.start = self.filter.start.max(a);
+            self.filter.end = self.filter.end.min(z);
+            self.request(cx, false);
+        }
+    }
+
     pub fn refresh_overview(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(batch) = &self.current else {
             return;
         };
         let detailed = self.monitor.status.detailed_overview || cfg!(target_os = "macos");
-        let (a, z) = batch.bounds;
+        let (a, z) = self.library.extent(batch);
         if !force {
             if self.overview_pending || !self.is_native() {
                 return;
@@ -476,7 +507,7 @@ impl Desktop {
         let seq = self.overview_seq;
         self.overview_pending = true;
         self.overview_at = z;
-        let path = batch.origin.clone();
+        let path = self.history(batch);
         let source = batch.key.clone();
         let executor = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
@@ -586,7 +617,7 @@ impl Desktop {
         let Some(e) = index.and_then(|i| self.view.rows.get(i)).cloned() else {
             return;
         };
-        let Some(path) = self.current.as_ref().map(|b| b.origin.clone()) else {
+        let Some(path) = self.current.as_ref().map(|b| self.history(b)) else {
             return;
         };
         let mut f = self.filter.clone();
@@ -607,6 +638,8 @@ impl Desktop {
         .detach();
     }
     pub fn request(&mut self, cx: &mut Context<Self>, debounce: bool) {
+        self.nav_drag = None;
+        self.preview = None;
         self.monitor.delayed = false;
         self.schedule_query(cx, debounce, None);
     }
@@ -619,21 +652,12 @@ impl Desktop {
         (self.filter.start, self.filter.end) = next;
         self.schedule_query(cx, false, Some(prior));
     }
-    fn schedule_query(
-        &mut self,
-        cx: &mut Context<Self>,
-        debounce: bool,
-        prior: Option<(i64, i64)>,
-    ) {
-        let Some(batch) = &self.current else { return };
-        let path = batch.origin.clone();
+    fn begin_query(&mut self) -> Cancel {
         self.query_stop.store(true, Ordering::Relaxed);
-        let stop = Cancel::default();
-        self.query_stop = stop.clone();
+        self.query_stop = Cancel::default();
         self.detail_stop.store(true, Ordering::Relaxed);
         self.detail = None;
         self.sequence += 1;
-        let seq = self.sequence;
         if !self.monitor.follow {
             self.probe.clear();
             self.hover = None
@@ -642,6 +666,89 @@ impl Desktop {
         self.selected = None;
         self.busy = true;
         self.error.clear();
+        self.query_stop.clone()
+    }
+
+    pub(crate) fn read_navigation(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.nav_drag.as_mut() else {
+            return;
+        };
+        if drag.reading {
+            return;
+        }
+        drag.reading = true;
+        let stop = if drag.moved {
+            self.query_stop.clone()
+        } else {
+            drag.moved = true;
+            self.monitor.delayed = false;
+            self.begin_query()
+        };
+        // Coalesce pointer moves without restarting the timer. At most one
+        // preview read is active; a stationary pointer needs no polling.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(24))
+                .await;
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(Some((history, filter))) = this.update(cx, |s, _| {
+                Some((s.history(s.current.as_ref()?), s.filter.clone()))
+            }) else {
+                return;
+            };
+            let requested = (filter.start, filter.end);
+            let cancel = stop.clone();
+            let result = cx
+                .background_spawn(async move { history.preview(filter, &cancel) })
+                .await;
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                let Some(drag) = s.nav_drag.as_mut() else {
+                    return;
+                };
+                drag.reading = false;
+                let target = (s.filter.start, s.filter.end);
+                if let Ok(view) = result
+                    && view.range.0 < target.1
+                    && view.range.1 > target.0
+                {
+                    drag.cache = Arc::new(view);
+                    s.preview_navigation(cx);
+                }
+                if target != requested {
+                    s.read_navigation(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn finish_navigation(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.nav_drag.take() else {
+            return;
+        };
+        if drag.moved {
+            // Leave the last preview on screen until the exact answer arrives.
+            self.schedule_query(cx, false, None);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn schedule_query(
+        &mut self,
+        cx: &mut Context<Self>,
+        debounce: bool,
+        prior: Option<(i64, i64)>,
+    ) {
+        let Some(batch) = &self.current else { return };
+        let path = self.history(batch);
+        let stop = self.begin_query();
+        let seq = self.sequence;
         let f = self.filter.clone();
         let executor = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
@@ -651,17 +758,24 @@ impl Desktop {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            Some(path.data(&f, &stop).map(|view| {
+            Some(path.data(&f, &stop, false).and_then(|mut view| {
                 let host_labels = if f.hosts {
                     let needle = f.search.trim().to_lowercase();
                     view.rows
                         .iter()
-                        .map(|entry| crate::regions::HostLabel::for_entry(&path, entry, &needle))
+                        .map(|entry| {
+                            crate::regions::HostLabel::for_entry(
+                                path.origin_for(entry),
+                                entry,
+                                &needle,
+                            )
+                        })
                         .collect()
                 } else {
                     Vec::new()
                 };
-                (view, host_labels)
+                let icons = path.icons(&mut view, &stop)?;
+                Ok((view, host_labels, icons))
             }))
         });
         cx.spawn(async move |this, cx| {
@@ -670,14 +784,15 @@ impl Desktop {
                 if s.sequence != seq {
                     return;
                 }
+                s.preview = None;
                 s.busy = false;
                 match result {
-                    Ok((mut view, host_labels)) => {
+                    Ok((view, host_labels, icons)) => {
                         s.monitor.delayed = false;
                         for (_, old) in s.icons.drain() {
                             cx.drop_image(old, None)
                         }
-                        for (id, side, bgra) in std::mem::take(&mut view.icons) {
+                        for (id, side, bgra) in icons {
                             if let Some(icon) = image::RgbaImage::from_raw(side, side, bgra) {
                                 s.icons.insert(
                                     id,
@@ -742,6 +857,12 @@ impl Desktop {
         {
             return;
         }
+        if page == Page::Settings
+            && self.page != Page::Settings
+            && matches!(self.transfer, Transfer::Complete(_))
+        {
+            self.clear_job(cx);
+        }
         if self.page == Page::Settings && page != Page::Settings && !self.transfer.working() {
             self.clear_job(cx)
         }
@@ -752,11 +873,13 @@ impl Desktop {
             self.dismiss_actions();
         }
         if page != self.page {
+            self.finish_navigation(cx);
             self.probe.clear();
             self.hover = None;
         }
         self.page = page;
         if page == Page::Settings {
+            self.sync_autostart(None, cx);
             self.load_vault(cx)
         }
         if page == Page::Events {
@@ -801,7 +924,7 @@ impl Desktop {
                 self.monitor.follow = false;
             }
             self.preset = seconds;
-            let (a, z) = b.bounds;
+            let (a, z) = self.library.extent(b);
             self.span(
                 (
                     if seconds == 0 {
@@ -817,7 +940,10 @@ impl Desktop {
         }
     }
     pub fn plot(&self) -> &Arc<View> {
-        self.pinned.as_ref().unwrap_or(&self.view)
+        self.preview
+            .as_ref()
+            .or(self.pinned.as_ref())
+            .unwrap_or(&self.view)
     }
     pub fn viewport(&self) -> (i64, i64) {
         self.pinned
@@ -893,7 +1019,11 @@ impl Desktop {
         if let Some(b) = &self.current {
             let (a, z) = self.viewport();
             let span = z - a;
-            let r = fit(a + (fraction * span as f64) as i64, span, b.bounds);
+            let r = fit(
+                a + (fraction * span as f64) as i64,
+                span,
+                self.library.extent(b),
+            );
             if r != (a, z) {
                 self.span(r, true, cx)
             }
@@ -921,7 +1051,7 @@ impl Desktop {
             let r = fit(
                 a + ((len - next) as f64 * center).round() as i64,
                 next,
-                b.bounds,
+                self.library.extent(b),
             );
             self.span(r, true, cx)
         }
@@ -957,7 +1087,7 @@ impl Desktop {
             } else {
                 self.to.read(cx).value().to_string()
             };
-            match parse_span(&self.from.read(cx).value(), &until, b.bounds) {
+            match parse_span(&self.from.read(cx).value(), &until, self.library.extent(b)) {
                 Ok(r) => {
                     self.focus.focus(w, cx);
                     self.span(r, true, cx);
@@ -1012,7 +1142,10 @@ impl Desktop {
         if self.custom {
             self.custom = false
         } else if self.page == Page::Settings {
-            if self.dismiss_actions() {
+            if self.dismiss_actions() || matches!(self.transfer, Transfer::Import) {
+                if matches!(self.transfer, Transfer::Import) {
+                    self.clear_job(cx);
+                }
                 self.focus.focus(w, cx);
                 cx.notify();
                 return;

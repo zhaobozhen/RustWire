@@ -1,0 +1,113 @@
+# Service | Pictogram set:icon:variant or tint | V2Fly lists | suffixes (= exact host)
+JetBrains|simple:jetbrains:000000|jetbrains jetbrains-ai|jetbrains.com jetbrains.net jetbrains.org jetbrains.com.cn jetbrains.cloud jetbrains.dev intellij.com jb.gg jetbrains.ai grazie.ai
+ChatGPT|lobe:openai:mono|openai|chatgpt.com oaistatic.com =chat.openai.com
+OpenAI|lobe:openai:mono|openai|openai.com openai.org oaiusercontent.com
+Google|lobe:google:color|google|google.com google.cn google.com.hk googleapis.com gstatic.com googleusercontent.com =dl.google.com =dns.google
+YouTube|simple:youtube:FF0000|youtube|youtube.com youtube-nocookie.com googlevideo.com ytimg.com youtu.be
+Gmail|simple:gmail:EA4335|google|gmail.com =mail.google.com
+Google Analytics|simple:googleanalytics:E37400|google|google-analytics.com
+GitHub|simple:github:181717|github|github.com githubusercontent.com githubassets.com githubapp.com ghcr.io github.dev
+GitLab|simple:gitlab:FC6D26|gitlab|gitlab.com gitlab-static.net
+哔哩哔哩|lobe:bilibili:color|bilibili bilibili-cdn|bilibili.com hdslb.com bilivideo.com biliimg.com bilivideo.cn bilivideo.net biliapi.net biliapi.com b23.tv
+腾讯|lobe:tencent:color|tencent|tencent.com qpic.cn gtimg.com gtimg.cn qlogo.cn qq.com
+微信|simple:wechat:07C160|tencent|weixin.qq.com wechat.com weixin.com servicewechat.com
+QQ|simple:qq:1EBAFC|tencent|imqq.com idqqimg.com =qq.com
+百度|lobe:baidu:color|baidu|baidu.com baidu.cn bdstatic.com
+知乎|simple:zhihu:0084FF|zhihu|zhihu.com zhimg.com
+淘宝|simple:taobao:E94F20|alibaba|taobao.com
+小米|simple:xiaomi:FF6900|xiaomi|xiaomi.com mi.com miui.com
+华为|lobe:huawei:color|huawei|huawei.com hicloud.com
+米哈游|simple:mihoyo:4EA4DD|mihoyo-cn hoyoverse|mihoyo.com hoyoverse.com hoyolab.com miyoushe.com
+Steam|simple:steam:000000|steam|steampowered.com steamcommunity.com steamcontent.com steamstatic.com steamserver.net steamusercontent.com steam-chat.com
+Epic Games|simple:epicgames:313131|epicgames|epicgames.com
+NVIDIA|lobe:nvidia:color|nvidia|nvidia.com geforce.com
+Microsoft|lobe:microsoft:color|microsoft microsoft-dev|microsoft.com microsoft.net microsoftonline.com live.com office.com office.net office365.com msftconnecttest.com msftncsi.com windows.com visualstudio.com
+Windows Update|lobe:microsoft:color|microsoft|windowsupdate.com windowsupdate.microsoft.com update.microsoft.com
+OneDrive|lobe:microsoft:color|onedrive|onedrive.com 1drv.com onedrive.live.com
+Bing|lobe:bing:color|bing|bing.com bing.net
+Apple|simple:apple:000000|apple apple-update itunes|apple.com apple.com.cn mzstatic.com aaplimg.com itunes.com
+iCloud|simple:icloud:3693F3|icloud|icloud.com icloud.com.cn icloud-content.com
+Cloudflare|lobe:cloudflare:color|cloudflare|cloudflare.com cloudflare-dns.com
+Mozilla|simple:mozilla:161616|mozilla|mozilla.org mozilla.com mozilla.net
+Firefox|simple:firefox:FF7139|firefox|firefox.com firefoxusercontent.com
+Telegram|simple:telegram:26A5E4|telegram|telegram.org telegram.me t.me telegram-cdn.org
+Discord|simple:discord:5865F2|discord|discord.com discord.gg discordapp.com discordapp.net
+Spotify|simple:spotify:1ED760|spotify|spotify.com scdn.co spotifycdn.com
+Netflix|simple:netflix:E50914|netflix|netflix.com nflxvideo.net nflximg.net nflxso.net
+Facebook|simple:facebook:0866FF|facebook|facebook.com fbcdn.net facebook.net
+Instagram|simple:instagram:FF0069|instagram|instagram.com cdninstagram.com
+TikTok|simple:tiktok:000000|tiktok|tiktok.com tiktokcdn.com tiktokv.com
+X|simple:x:000000|x twitter|x.com twitter.com twimg.com t.co
+Reddit|simple:reddit:FF4500|reddit|reddit.com redd.it redditstatic.com redditmedia.com
+Zoom|simple:zoom:0B5CFF|zoom|zoom.us zoom.com
+Dropbox|simple:dropbox:0061FF|dropbox|dropbox.com dropboxapi.com dropboxusercontent.com
+Docker|simple:docker:6172FF|docker|docker.com docker.io
+npm|simple:npm:CB3837|npmjs|npmjs.org npmjs.com
+Python|simple:python:3776AB|python|python.org
+Wikipedia|simple:wikipedia:000000|wikimedia|wikipedia.org
+Twitch|simple:twitch:9146FF|twitch|twitch.tv ttvnw.net jtvnw.net
+Sentry|simple:sentry:362D59|sentry|sentry.io
+Anthropic|simple:anthropic:191919|anthropic|anthropic.com
+Claude|lobe:claude:color|anthropic|claude.ai claude.com claudeusercontent.com
+DeepSeek|lobe:deepseek:color|deepseek|deepseek.com
+Perplexity|lobe:perplexity:color|perplexity|perplexity.ai
+Hugging Face|lobe:huggingface:color|huggingface|huggingface.co hf.co
+Ubuntu|simple:ubuntu:E95420|ubuntu|ubuntu.com
+Notion|simple:notion:000000|notion|notion.so notion.com
+Figma|lobe:figma:color|figma|figma.com
+PayPal|simple:paypal:002991|paypal|paypal.com paypalobjects.com
+PlayStation|simple:playstation:0070D1|playstation|playstation.com playstation.net
+Google Play|simple:googleplay:414141|google-play|googleplay.com play.google.com play.googleapis.com play-lh.googleusercontent.com
+Google Drive|simple:googledrive:4285F4|google|drive.google.com
+Google Cloud|lobe:googlecloud:color|google|cloud.google.com
+Google Maps|simple:googlemaps:4285F4|google|maps.google.com
+Google Photos|simple:googlephotos:4285F4|google|photos.google.com
+Google Fonts|simple:googlefonts:4285F4|google|fonts.googleapis.com fonts.gstatic.com
+YouTube Music|simple:youtubemusic:FF0000|youtube|music.youtube.com
+Gemini|lobe:gemini:color|google-deepmind|gemini.google.com
+GitHub Copilot|simple:githubcopilot:000000|github-copilot|githubcopilot.com =copilot-proxy.githubusercontent.com
+Microsoft Copilot|lobe:copilot:color|bing|copilot.microsoft.com
+Azure|lobe:azure:color|azure|azure.com azure.cn
+App Store|simple:appstore:0D96F6|apple|apps.apple.com
+PyPI|simple:pypi:3775A9|python|pypi.org pythonhosted.org
+Unreal Engine|simple:unrealengine:0E1128|epicgames|unrealengine.com
+Grok|lobe:grok:mono|xai|grok.com grok.x.com
+xAI|lobe:xai:mono|xai|x.ai
+Cursor|simple:cursor:000000|cursor|cursor.com cursor.sh cursorapi.com cursor-cdn.com
+OpenRouter|lobe:openrouter:color|category-ai-!cn|openrouter.ai
+Ollama|simple:ollama:000000|category-ai-!cn|ollama.com
+Midjourney|lobe:midjourney:mono|category-ai-!cn|midjourney.com
+豆包|lobe:doubao:color|doubao|doubao.com
+Kimi|lobe:kimi:color|category-ai-cn category-ai-!cn|kimi.com kimi.ai
+通义千问|lobe:qwen:color|category-ai-!cn|qwen.ai qwen.com
+腾讯云|lobe:tencentcloud:color|tencent tencent-dev|cloud.tencent.com tencentcloud.com
+阿里云|lobe:alibabacloud:color|aliyun alibabacloud|aliyun.com alibabacloud.com alicloud.com
+微博|simple:sinaweibo:E6162D|sina|weibo.com weibo.cn sinaimg.cn
+网易云音乐|simple:neteasecloudmusic:D43C33|netease|music.163.com music.126.net
+快手|simple:kuaishou:FF4906|kuaishou|kuaishou.cn kuaishou.com kwaicdn.com
+小红书|simple:xiaohongshu:FF2442|xiaohongshu|xiaohongshu.com xhslink.com xhscdn.com xhscdn.net rednote.com
+Tailscale|simple:tailscale:242424|tailscale|tailscale.com tailscale.io
+RustDesk|simple:rustdesk:024EFF|category-remote-control|rustdesk.com
+Speedtest|simple:speedtest:141526|ookla-speedtest|speedtest.net ookla.com
+Adobe|lobe:adobe:color|adobe|adobe.com adobe.io adobelogin.com
+AMD|simple:amd:ED1C24|amd|amd.com
+Intel|simple:intel:0071C5|intel|intel.com intel.cn
+ASUS|simple:asus:000000|asus|asus.com asus.com.cn
+Unity|simple:unity:000000|unity|unity.com unity3d.com
+Ubisoft|simple:ubisoft:000000|ubisoft|ubisoft.com ubi.com
+EA|simple:ea:000000|ea|ea.com
+Pinterest|simple:pinterest:BD081C|pinterest|pinterest.com pinimg.com
+WhatsApp|simple:whatsapp:25D366|whatsapp|whatsapp.com whatsapp.net wa.me
+LINE|simple:line:00C300|line|line.me line-apps.com line-scdn.net
+Signal|simple:signal:3B45FD|signal|signal.org
+Vercel|simple:vercel:000000|vercel|vercel.com vercel-status.com
+Go|simple:go:00ADD8|golang|go.dev golang.org
+Bitbucket|simple:bitbucket:0052CC|atlassian|bitbucket.org
+Arch Linux|simple:archlinux:1793D1|archlinux|archlinux.org
+Homebrew|simple:homebrew:FBB040|homebrew|brew.sh
+Brave|lobe:brave:color|category-browser-!cn|brave.com
+Proton Mail|simple:protonmail:6D4AFF|protonmail|protonmail.com protonmail.ch
+Atlassian|simple:atlassian:0052CC|atlassian|atlassian.com
+Trello|simple:trello:0052CC|trello|trello.com
+MongoDB|simple:mongodb:47A248|mongodb|mongodb.com
+Redis|simple:redis:FF4438|redis|redis.io

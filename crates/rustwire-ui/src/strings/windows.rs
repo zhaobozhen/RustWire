@@ -4,7 +4,6 @@ pub const WINDOWS_NO_RATES: &str = "IP Helper 快照 · 暂无逐连接速率，
 pub const WINDOWS_RATES: &str = "仅对能匹配进程实例和套接字的流量显示速率，未知不记为零";
 pub const INSTALL_WARNING: &str =
     "将安装或更新 RustWire 系统服务，启用开机采集。升级前会备份服务数据，重启服务时有短暂停录。";
-pub const ROLLBACK_WARNING: &str = "将恢复上版程序与它最后使用的历史。当前记录另存快照，不会合并；旧版可能无法查看新快照。缺少匹配的回退点时不会切换。";
 pub const UNINSTALL_WARNING: &str =
     "将停止并移除系统服务，停止新的应用采集。已采集的历史、备份和桌面端均保留。";
 pub const USE_BUNDLE: &str = "请使用包含匹配服务程序的完整发行包";
@@ -20,7 +19,6 @@ pub const WAITING: &str = "等待 Windows 确认或服务完成操作…";
 pub const CONTINUE_CONFIRM: &str = "继续，打开系统确认";
 pub const UPDATE: &str = "更新后台服务";
 pub const REPAIR: &str = "安装 / 修复服务";
-pub const ROLLBACK: &str = "回退版本";
 pub const UNINSTALL: &str = "卸载服务";
 pub const ADMIN_REQUIRED: &str = "需管理员确认";
 pub const DEV_INSTRUCTIONS: &str = "开发构建 · 服务安装和升级请使用命令行。";
