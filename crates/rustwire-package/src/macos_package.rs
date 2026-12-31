@@ -109,6 +109,7 @@ fn write_icns(out_path: &Path) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let iconset = tmp.path().join("AppIcon.iconset");
     fs::create_dir(&iconset)?;
+    let mut sources = std::collections::BTreeMap::new();
     for (name, size) in [
         ("icon_16x16.png", 16),
         ("icon_16x16@2x.png", 32),
@@ -121,12 +122,18 @@ fn write_icns(out_path: &Path) -> Result<()> {
         ("icon_512x512.png", 512),
         ("icon_512x512@2x.png", 1024),
     ] {
-        let mut raw = brand::bgra(size);
+        let destination = iconset.join(name);
+        if let Some(previous) = sources.insert(size, destination.clone()) {
+            // 1x and 2x names can refer to the same physical pixel size.
+            fs::copy(previous, destination)?;
+            continue;
+        }
+        let mut raw = brand::bgra(size, true);
         for pixel in raw.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2); // PNG is RGBA.
         }
         image::save_buffer_with_format(
-            iconset.join(name),
+            destination,
             &raw,
             size as u32,
             size as u32,

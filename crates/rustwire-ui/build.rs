@@ -1,4 +1,4 @@
-//! Draw the same two-trace symbol in the title bar and the Windows icon resource.
+//! Draw the same magnifying glass over a dot matrix in the title bar and the Windows icon resource.
 use std::{env, fs, path::PathBuf};
 
 mod brand;
@@ -12,11 +12,17 @@ fn main() {
         println!("cargo:rustc-env=RUSTWIRE_VERIFIED_SERVICE={digest}");
     }
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // The macOS packager renders the inset ICNS separately. A normal
+    // non-Windows build only needs the 2x title-bar asset.
+    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        fs::write(dir.join("brand.bgra"), brand::bgra(48, false)).unwrap();
+        return;
+    }
     let sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
     let mut headers = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut frames = Vec::new();
     for size in sizes {
-        let pixels = brand::bgra(size);
+        let pixels = brand::bgra(size, false);
         if size == 48 {
             fs::write(dir.join("brand.bgra"), &pixels).unwrap();
         }
@@ -46,9 +52,6 @@ fn main() {
         frames.extend(dib);
     }
     headers.extend(frames);
-    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
-        return;
-    }
     let ico = dir.join("rustwire.ico");
     fs::write(&ico, headers).unwrap();
     let rc = dir.join("app.rc");

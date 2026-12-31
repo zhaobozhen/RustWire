@@ -117,7 +117,8 @@ Windows ETW / Mac 流报告 ──> 后台队列 ──> 本机库 ──> 受�
 - 新增 `crates/rustwire-package/src/macos_package.rs` 与随包说明 `docs/MAC_QUICKSTART.txt`，支持 `--macos-app` 与 `--macos-dmg` 两个命令。工作区版本直接写入 `CFBundleShortVersionString`（`0.3.0`），`CFBundleVersion` 为数值递增形式（`0.3.0` → `3000`），Bundle ID 为 `com.rustwire.desktop`。
 - 强制文件白名单：仅 `Contents/MacOS/rustwire-desktop`、`Contents/Info.plist`、`Contents/Resources/AppIcon.icns`（由同一套图形像素生成）、`快速开始.txt`（替换 `@VERSION@`）和 `THIRD-PARTY-NOTICES.txt`；包内禁止符号链接与目录级私有数据，且在 `.app` 同级通过临时暂存目录原子发布，拒绝覆盖已有 `.app` / `.dmg`，同时拒绝把快速开始错传为第三方许可文件。
 - 默认不签名、不公证；`--adhoc-sign` 仅在显式指定时对暂存包做 ad-hoc 签名。
-- `0.3.0` 本地 arm64 Release 主程序 SHA256 为 `1e5889ba35f5d5c1813ba2e84465cc86cd4bc57f193e957c6b645272c8558add`。GPUI 标题栏、Windows ICO 与 Mac ICNS 使用同一份图案源。原有标题栏和 Windows ICO 的字节哈希不变。
+- 首次打包验证的 `0.3.0` 本地 arm64 Release 主程序 SHA256 为 `1e5889ba35f5d5c1813ba2e84465cc86cd4bc57f193e957c6b645272c8558add`。GPUI 标题栏、Windows ICO 与 Mac ICNS 使用同一份图案源。首次打包时原有标题栏和 Windows ICO 的字节哈希不变。
+- 后续将三处资源统一更新为点阵与群青色放大镜。macOS 应用图标按系统轮廓留白，标题栏沿用 24 pt，ICO 提供 16 至 256 像素的十档图像。按新构建重新校验图标文件和程序哈希。
 - 打包器在发布前验证 arm64、`Info.plist`、应用包文件树和镜像校验和。只读挂载时核对根目录、`/Applications` 链接与五个文件的 SHA256。卸载后用排他重命名发布，禁止覆盖已有目录、文件或失效链接。验证时不执行输入二进制。
 - 本机独立启动验收已确认只读镜像内的五个文件与独立应用包逐字节一致，使用临时空目录启动 3 秒后正常退出并卸载，未创建观测库。安装包内的第三方声明用于本地验证，分发前还需完整核对运行依赖与许可。
 - 未完成：Developer ID 签名、Hardened Runtime、公证与外发验收；macOS 生命周期跨版本升级/降级 UI 实测（需实际安装到 `/Applications` 或指定目录验证多版本切换，本轮未写入系统目录）；Windows 生命周期本轮复测。
