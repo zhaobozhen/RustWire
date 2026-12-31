@@ -241,6 +241,11 @@ impl Skin {
     pub fn button(self, id: impl Into<ElementId>, active: bool) -> Stateful<ContinuousBox> {
         row()
             .continuous(6.)
+            .hover_fill(if active {
+                self.accent.opacity(0.19)
+            } else {
+                self.hover
+            })
             .id(id)
             .flex_shrink_0()
             .justify_center()
@@ -258,13 +263,6 @@ impl Skin {
             })
             .border_1()
             .border_color(transparent_black())
-            .hover(move |s| {
-                s.bg(if active {
-                    self.accent.opacity(0.19)
-                } else {
-                    self.hover
-                })
-            })
             .active(move |s| s.bg(self.accent.opacity(0.15)))
             .tab_index(0)
             .focus_visible(move |s| s.border_color(self.accent))
@@ -286,6 +284,7 @@ impl Skin {
     pub fn primary(self, id: impl Into<ElementId>) -> Stateful<ContinuousBox> {
         row()
             .continuous(6.)
+            .hover_fill(self.accent.opacity(0.9))
             .id(id)
             .tab_index(0)
             .flex_shrink_0()
@@ -297,7 +296,6 @@ impl Skin {
             .whitespace_nowrap()
             .bg(self.accent)
             .text_color(self.on_accent)
-            .hover(move |s| s.bg(self.accent.opacity(0.9)))
             .active(move |s| s.bg(self.accent.opacity(0.8)))
             .border_1()
             .border_color(transparent_black())

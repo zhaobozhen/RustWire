@@ -159,6 +159,7 @@ impl Desktop {
             };
             let button = row()
                 .continuous(6.)
+                .when(!disabled, |s| s.hover_fill(p.hover))
                 .id(("nav", id))
                 .aria_label(name)
                 .relative()
@@ -208,7 +209,6 @@ impl Desktop {
                 .when(!disabled, |s| {
                     s.cursor_pointer()
                         .tab_index(0)
-                        .hover(move |s| s.bg(p.hover))
                         .focus_visible(move |s| s.bg(p.soft))
                         .on_click(cx.listener(move |s, _, w, cx| s.change_page(page, w, cx)))
                 });
@@ -257,6 +257,7 @@ impl Desktop {
     pub fn sidebar(&self, p: Skin, side: f32, cx: &mut Context<Self>) -> Div {
         let resize = div()
             .continuous(3.)
+            .hover_fill(p.hover)
             .id("side-resize")
             .h_full()
             .w(px(8.))
@@ -264,7 +265,6 @@ impl Desktop {
             .track_focus(&self.side_focus)
             .cursor(CursorStyle::ResizeLeftRight)
             .when(self.side_drag.is_some(), |d| d.bg(p.soft))
-            .hover(move |d| d.bg(p.hover))
             .focus_visible(move |d| d.bg(p.soft))
             .tooltip(|w, cx| LabelTip::new(text::RESIZE_HINT).build(w, cx))
             .on_mouse_down(

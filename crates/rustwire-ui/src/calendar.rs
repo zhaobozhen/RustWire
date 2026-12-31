@@ -206,6 +206,9 @@ impl Desktop {
                 }
                 let mut cell = col()
                     .continuous(5.)
+                    .when(enabled, |s| {
+                        s.hover_fill(if edge { p.accent } else { p.hover })
+                    })
                     .id(("day", day_id))
                     .flex_1()
                     .min_w_0()
@@ -236,7 +239,6 @@ impl Desktop {
                     cell = cell
                         .aria_label(tip.clone())
                         .cursor_pointer()
-                        .hover(move |s| s.bg(if edge { p.accent } else { p.hover }))
                         .tooltip(move |w, cx| LabelTip::new(tip.clone()).build(w, cx))
                         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                             s.choose_day(day, e.click_count() > 1, w, cx)

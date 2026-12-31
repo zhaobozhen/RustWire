@@ -109,6 +109,7 @@ struct Fixture {
     refresh: usize,
     grants: usize,
     probes: usize,
+    exact_lookups: usize,
 }
 type Database = Arc<Mutex<Fixture>>;
 fn handle(r: &mut BufReader<TcpStream>, db: &Database) -> Result<bool> {
@@ -172,6 +173,9 @@ fn handle(r: &mut BufReader<TcpStream>, db: &Database) -> Result<bool> {
         ("GET", "/drive/v3/files") => {
             assert_eq!(query["spaces"], "appDataFolder");
             let q = &query["q"];
+            if q.starts_with("name =") {
+                state.exact_lookups += 1;
+            }
             let name = q.split('\'').nth(1).unwrap();
             let start: usize = query.get("pageToken").map_or(0, |n| n.parse().unwrap());
             let files = state
@@ -279,7 +283,22 @@ fn drive_refresh_paginate_probe_and_encrypted_history() -> Result<()> {
         let mut target: Target = serde_json::from_str(&serialized)?;
         target.google.as_mut().unwrap().fixture = Some(addr);
         let tmp = tempfile::tempdir()?;
-        crate::tests::roundtrip(tmp.path(), target)
+        crate::tests::roundtrip(tmp.path(), target.clone())?;
+        let drive = Drive::new(
+            crate::transport::http_client()?,
+            target.google.take().unwrap(),
+        );
+        let key = rt
+            .block_on(drive.list())?
+            .into_iter()
+            .find(|k| k.starts_with("c-"))
+            .unwrap();
+        let before = db.lock().unwrap().exact_lookups;
+        assert!(!rt.block_on(drive.get(&key))?.is_empty());
+        assert_eq!(db.lock().unwrap().exact_lookups, before);
+        assert!(rt.block_on(drive.create(&key, b"duplicate")).is_err());
+        assert!(db.lock().unwrap().exact_lookups > before);
+        Ok(())
     })();
     done.store(true, Ordering::Release);
     drop(TcpStream::connect(addr)?);

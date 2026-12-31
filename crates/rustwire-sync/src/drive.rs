@@ -323,6 +323,7 @@ impl GoogleLogin {
 }
 
 pub(crate) struct Drive {
+    listed: Mutex<BTreeMap<String, String>>,
     client: Client,
     creds: Credentials,
     api: String,
@@ -365,6 +366,7 @@ impl Drive {
         if let Some(addr) = creds.fixture {
             assert!(addr.ip().is_loopback());
             return Self {
+                listed: Default::default(),
                 client,
                 creds,
                 api: format!("http://{addr}"),
@@ -372,6 +374,7 @@ impl Drive {
             };
         }
         Self {
+            listed: Default::default(),
             client,
             creds,
             api: API.into(),
@@ -453,10 +456,12 @@ impl Drive {
         let files = self
             .files("name contains 'rwm-' and trashed = false")
             .await?;
-        Ok(files
-            .into_keys()
+        let names = files
+            .keys()
             .filter_map(|n| n.strip_prefix("rwm-").map(str::to_owned))
-            .collect())
+            .collect();
+        *self.listed.lock().unwrap_or_else(|p| p.into_inner()) = files;
+        Ok(names)
     }
     async fn find(&self, name: &str) -> Result<Option<String>> {
         ensure!(
@@ -511,6 +516,19 @@ impl Drive {
         .await
     }
     pub async fn get(&self, key: &str) -> Result<Vec<u8>> {
+        // Only immutable, digest-addressed heads may reuse list results.
+        // No lock across await and no cached absence for conditional creates.
+        if key.starts_with("c-") {
+            let id = self
+                .listed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&file_name(key))
+                .cloned();
+            if let Some(id) = id {
+                return self.download(&id).await;
+            }
+        }
         let id = self
             .find(&file_name(key))
             .await?

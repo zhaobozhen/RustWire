@@ -88,6 +88,7 @@ pub struct ContinuousBox {
     inner: Div,
     radius: f32,
     backing: Option<Hsla>,
+    hover_fill: Option<Hsla>,
     focus_ring: Option<(FocusHandle, Hsla)>,
 }
 
@@ -101,12 +102,20 @@ impl SurfaceExt for Div {
             inner: self,
             radius,
             backing: None,
+            hover_fill: None,
             focus_ring: None,
         }
     }
 }
 
 impl ContinuousBox {
+    // Subscribe once. GPUI rejects registering a second hover refinement
+    // during paint; an empty refinement leaves the contour to this surface.
+    pub fn hover_fill(mut self, fill: Hsla) -> Self {
+        self.hover_fill = Some(fill);
+        self.inner = self.inner.hover(|s| s);
+        self
+    }
     /// Edge-to-edge tables may paint into a corner. Restore only the four
     /// exterior wedges on flat panels, never on floating/transparent surfaces.
     pub fn backed_by(mut self, backing: Hsla) -> Self {
@@ -180,7 +189,7 @@ impl InteractiveElement for ContinuousBox {
     }
 }
 
-// Our controls use hover/press/focus refinements for their fills and outlines.
+// Our controls use press/focus refinements for their fills and outlines.
 // Keep the event subscriptions but suppress GPUI's circular paint pass.
 struct PaintStyles<'a>(&'a mut Interactivity);
 impl InteractiveElement for PaintStyles<'_> {
@@ -235,6 +244,12 @@ impl Element for ContinuousBox {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(color) = self.hover_fill
+            && !window.last_input_was_touch()
+            && hitbox.as_ref().is_some_and(|h| h.is_hovered(window))
+        {
+            self.inner.style().background = Some(color.into());
+        }
         let style = self
             .inner
             .interactivity()
@@ -274,7 +289,6 @@ impl Element for ContinuousBox {
         self.inner.style().border_color = None;
         if id.is_some() && hitbox.is_some() {
             PaintStyles(self.inner.interactivity())
-                .hover(|s| s)
                 .active(|s| s)
                 .focus_visible(|s| s)
                 .focus(|s| s)

@@ -1,5 +1,5 @@
 use crate::{model::*, transport::Store, *};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,6 +20,69 @@ struct Head {
     created: i64,
     complete: bool,
     days: Vec<String>,
+    // Newest first; authenticated together with parent and days. Old heads
+    // without the optional field are still checked one link at a time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ancestors: Vec<String>,
+}
+const STRIDE: usize = 64;
+impl Head {
+    fn next_checkpoint(&self, hash: &str) -> Vec<String> {
+        std::iter::once(hash.to_owned())
+            .chain(self.ancestors.iter().take(STRIDE - 1).cloned())
+            .collect()
+    }
+}
+
+// Walk backwards to the accepted hash or genesis. Check every directory
+// entry in a jump against the authenticated window, not only its ends.
+fn verify_chain(
+    device: &str,
+    chain: &BTreeMap<u64, String>,
+    anchor: u64,
+    trusted: &str,
+    mut read: impl FnMut(u64, &str) -> Result<Head>,
+) -> Result<Option<(String, Head)>> {
+    if let Some(hash) = chain.get(&anchor) {
+        ensure!(hash == trusted, "历史分叉，保留缓存");
+    }
+    let Some((&tip, id)) = chain.last_key_value().filter(|(n, _)| **n > anchor) else {
+        return Ok(None);
+    };
+    let mut at = tip;
+    let mut latest = None;
+    while at > anchor {
+        let hash = chain.get(&at).context("发布尚未同步完整，等待重试")?;
+        let head = read(at, hash)?;
+        ensure!(
+            head.device == device
+                && head.seq == at
+                && head.ancestors.len() <= STRIDE
+                && (head.ancestors.len() as u64) < at,
+            "版本链不连续"
+        );
+        let links = if head.ancestors.is_empty() {
+            std::slice::from_ref(&head.parent)
+        } else {
+            ensure!(head.ancestors[0] == head.parent, "检查点与父版本不符");
+            &head.ancestors
+        };
+        for link in links {
+            at -= 1;
+            if at == anchor {
+                ensure!(link == trusted, "历史分叉，保留缓存");
+                break;
+            }
+            ensure!(
+                chain.get(&at).context("发布尚未同步完整，等待重试")? == link,
+                "版本链不连续"
+            );
+        }
+        if latest.is_none() {
+            latest = Some(head);
+        }
+    }
+    Ok(latest.map(|head| (id.clone(), head)))
 }
 #[derive(Clone)]
 struct Version {
@@ -166,6 +229,7 @@ pub(crate) struct Session<'a> {
     pub p: &'a Profile,
     pub(crate) cache: Cache,
     store: Option<Store>,
+    checkpoint: Vec<String>,
     pub stop: &'a AtomicBool,
 }
 impl<'a> Session<'a> {
@@ -175,6 +239,7 @@ impl<'a> Session<'a> {
             p,
             cache: Cache::open(p)?,
             store: None,
+            checkpoint: Vec::new(),
             stop,
         })
     }
@@ -284,28 +349,19 @@ impl<'a> Session<'a> {
         }
         ensure!(chains.len() <= 256, "设备过多");
         for (device, chain) in chains {
-            let old = known.get(&device);
-            let (mut seq, mut parent) =
-                old.map_or((0, String::new()), |v| (v.manifest.seq, v.hash.clone()));
-            if let Some(hash) = chain.get(&seq) {
-                ensure!(hash == &parent, "历史分叉，保留缓存");
-            }
-            let mut newest = None;
-            for (&next, id) in chain.range((seq + 1)..) {
-                check(self.stop)?;
-                ensure!(next == seq + 1, "发布尚未同步完整，等待重试");
+            let (anchor, trusted) = known
+                .get(&device)
+                .map_or((0, ""), |v| (v.manifest.seq, v.hash.as_str()));
+            let newest = verify_chain(&device, &chain, anchor, trusted, |next, id| {
                 let bytes = self.remote()?.get(&format!("c-{device}-{next}-{id}"))?;
-                ensure!(digest(&bytes) == *id, "清单摘要不符");
-                let head: Head = self.p.unseal("head", &bytes)?;
-                ensure!(
-                    head.parent == parent && head.device == device && head.seq == next,
-                    "版本链不连续"
-                );
-                seq = next;
-                parent = id.clone();
-                newest = Some(head);
-            }
-            if let Some(head) = newest {
+                ensure!(digest(&bytes) == id, "清单摘要不符");
+                self.p.unseal("head", &bytes)
+            })?;
+            if let Some((hash, head)) = newest {
+                if device == self.p.device {
+                    self.checkpoint = head.next_checkpoint(&hash);
+                }
+                let seq = head.seq;
                 let mut segments = Vec::new();
                 for day in head.days {
                     let bytes = self.fetch(&day)?;
@@ -328,7 +384,7 @@ impl<'a> Session<'a> {
                 };
                 manifest.validate()?;
                 let version = Version {
-                    hash: parent,
+                    hash,
                     manifest: Arc::new(manifest),
                 };
                 self.cache.accept(self.p, &version)?;
@@ -338,13 +394,14 @@ impl<'a> Session<'a> {
         // A stale directory listing must never cause a writer to reuse a
         // sequence number or to publish over a missing head.
         if self.p.publish
+            && self.checkpoint.is_empty()
             && let Some(v) = known.get(&self.p.device)
         {
             let name = format!("c-{}-{}-{}", self.p.device, v.manifest.seq, v.hash);
-            ensure!(
-                digest(&self.remote()?.get(&name)?) == v.hash,
-                "本机上次提交尚未就绪"
-            );
+            let bytes = self.remote()?.get(&name)?;
+            ensure!(digest(&bytes) == v.hash, "本机上次提交尚未就绪");
+            let head: Head = self.p.unseal("head", &bytes)?;
+            self.checkpoint = head.next_checkpoint(&v.hash);
         }
         Ok(known)
     }
@@ -497,6 +554,7 @@ impl Publisher<'_, '_> {
             created: manifest.created,
             complete,
             days,
+            ancestors: self.session.checkpoint.clone(),
         };
         let bytes = p.seal("head", &head)?;
         let v = Version {
@@ -505,6 +563,7 @@ impl Publisher<'_, '_> {
         };
         self.session.remote()?.put(&v.manifest.id(&bytes), &bytes)?;
         self.session.cache.accept(p, &v)?;
+        self.session.checkpoint = head.next_checkpoint(&v.hash);
         self.published = Some(v);
         Ok(())
     }
@@ -586,6 +645,81 @@ impl Profile {
             self.open()?.probe()?;
         }
         self.publish = enabled;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+
+    fn head(seq: u64, modern: bool) -> Head {
+        let mut head = Head {
+            device: "device".into(),
+            name: "a".into(),
+            seq,
+            parent: if seq == 1 {
+                String::new()
+            } else {
+                (seq - 1).to_string()
+            },
+            created: 1,
+            complete: true,
+            days: vec![],
+            ancestors: vec![],
+        };
+        if modern {
+            head.ancestors = (1..seq).rev().take(STRIDE).map(|n| n.to_string()).collect();
+        }
+        head
+    }
+    #[test]
+    fn verified_windows_check_every_listed_id_and_keep_the_anchor() -> Result<()> {
+        let mut names = (1..=35_040u64)
+            .map(|n| (n, n.to_string()))
+            .collect::<BTreeMap<_, _>>();
+        let mut reads = 0;
+        let (_, top) = verify_chain("device", &names, 0, "", |n, _| {
+            reads += 1;
+            Ok(head(n, true))
+        })?
+        .unwrap();
+        assert_eq!(top.seq, 35040);
+        assert_eq!(reads, 549);
+        assert_eq!(top.next_checkpoint("35040"), head(35041, true).ancestors);
+        names.remove(&35000);
+        assert!(verify_chain("device", &names, 0, "", |n, _| Ok(head(n, true))).is_err());
+        names.insert(35000, "fork".into());
+        assert!(verify_chain("device", &names, 0, "", |n, _| Ok(head(n, true))).is_err());
+        names.remove(&35000);
+        assert!(verify_chain("device", &names, 35000, "fork", |n, _| Ok(head(n, true))).is_err());
+        assert!(
+            verify_chain("device", &names, 35000, "35000", |n, _| Ok(head(n, true)))?.is_some()
+        );
+        Ok(())
+    }
+    #[test]
+    fn v1_heads_and_mixed_writers_keep_full_parent_checks() -> Result<()> {
+        let names = (1..=9u64)
+            .map(|n| (n, n.to_string()))
+            .collect::<BTreeMap<_, _>>();
+        let mut reads = 0;
+        verify_chain("device", &names, 0, "", |n, _| {
+            reads += 1;
+            let bytes = serde_json::to_vec(&head(n, false))?;
+            assert!(!String::from_utf8_lossy(&bytes).contains("ancestors"));
+            Ok(serde_json::from_slice(&bytes)?)
+        })?;
+        assert_eq!(reads, 9);
+        let corrupt = |n, _: &str| {
+            let mut h = head(n, n == 9);
+            h.ancestors.truncate(2);
+            if n == 6 {
+                h.parent = "wrong".into();
+            }
+            Ok(h)
+        };
+        assert!(verify_chain("device", &names, 0, "", corrupt).is_err());
         Ok(())
     }
 }

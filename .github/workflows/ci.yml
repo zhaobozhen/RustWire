@@ -7,6 +7,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      google_drive:
+        description: Bundle the desktop OAuth client (main only, requires both secrets)
+        type: boolean
+        required: true
+        default: true
       platform:
         description: Release packages to build
         type: choice
@@ -84,7 +89,10 @@ jobs:
 
       - name: Build and verify distribution packages
         if: github.event_name == 'workflow_dispatch'
-        run: ./.github/scripts/package.ps1 -Version '${{ steps.project.outputs.version }}'
+        env:
+          RUSTWIRE_GOOGLE_CLIENT_ID: ${{ inputs.google_drive && github.ref == 'refs/heads/main' && secrets.RUSTWIRE_GOOGLE_CLIENT_ID || '' }}
+          RUSTWIRE_GOOGLE_CLIENT_SECRET: ${{ inputs.google_drive && github.ref == 'refs/heads/main' && secrets.RUSTWIRE_GOOGLE_CLIENT_SECRET || '' }}
+        run: ./.github/scripts/package.ps1 -Version '${{ steps.project.outputs.version }}' -RequireGoogleDrive:([bool]::Parse('${{ inputs.google_drive }}'))
 
       - name: Upload verified packages and checksums
         if: github.event_name == 'workflow_dispatch'

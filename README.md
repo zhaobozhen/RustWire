@@ -216,6 +216,8 @@ MSI 只安装当前用户的桌面端及配套文件。后台服务独立安装�
 
 [Build, test and package](https://github.com/zhaobozhen/RustWire/actions/workflows/ci.yml) 在推送到 `main` 和提交 PR 时运行 Windows x64 MSVC 与 macOS Apple Silicon 的格式、Clippy、测试和 Release 编译。两端分别检查默认与全部特性，Release 使用默认特性。
 
+正式打包默认启用 `google_drive`。先在仓库 Actions Secrets 里配置同一 Google **桌面应用**的 `RUSTWIRE_GOOGLE_CLIENT_ID` 和 `RUSTWIRE_GOOGLE_CLIENT_SECRET`，从 `main` 手动运行。仅打包步骤接收这两个值；脚本检查暂存的桌面程序，缺项或没有打入时停止。桌面凭据可从安装包提取，不能使用服务端凭据。仅需手动导入客户端的开发包可取消该选项或指定 `-f google_drive=false`。`BUILD-INFO.txt` 的 `google-drive=bundled` 或 `manual` 标明结果。
+
 手动打包时，打开该工作流，点 **Run workflow**，选择分支，`platform` 选 `both`、`windows` 或 `macos`。也可执行 `gh workflow run ci.yml --ref main -f platform=both`。测试通过后，在该次运行的 **Artifacts** 下载对应平台的产物，保留 14 天。不会创建标签或发布 GitHub Release。
 
 | 平台 | Release 产物 |

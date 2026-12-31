@@ -1,10 +1,12 @@
 #Requires -Version 7.4
 [CmdletBinding()]
-param([Parameter(Mandatory)][ValidatePattern('^0\.[0-9]+\.[0-9]+$')][string]$Version)
+param([Parameter(Mandatory)][ValidatePattern('^0\.[0-9]+\.[0-9]+$')][string]$Version, [switch]$RequireGoogleDrive)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 . "$PSScriptRoot/notices.ps1"
+. "$PSScriptRoot/google-drive.ps1"
+$googleMode = Get-DesktopOAuthMode -Required:$RequireGoogleDrive
 
 function Get-Digest([string]$File) {
     (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -37,6 +39,7 @@ function New-WindowsPackage {
     foreach ($file in $programs.Keys) {
         Copy-Item -LiteralPath "$bin/$($programs[$file])" -Destination "$stage/$file"
     }
+    Assert-DesktopOAuth "$stage/RustWire.exe" $googleMode
     if ((Get-Digest "$stage/RustWire-Service.exe") -ne $digest) { throw 'Wrong service staged' }
     $guide = Get-Content docs/QUICKSTART.txt -Raw -Encoding utf8
     if (!$guide.StartsWith("RustWire $Version ")) { throw 'Update docs/QUICKSTART.txt for this version' }
@@ -80,6 +83,7 @@ function New-MacPackage {
     Write-Notices $target $notices
     $app = "$work/RustWire.app"
     & "$bin/rustwire-package" --macos-app $bin $app docs/MAC_QUICKSTART.txt $notices
+    Assert-DesktopOAuth "$app/Contents/MacOS/rustwire-desktop" $googleMode
     & "$bin/rustwire-package" --macos-dmg $bin "$out/$name.dmg" docs/MAC_QUICKSTART.txt $notices
 
     # Actions' artifact wrapper does not preserve execute bits. Ship a real ZIP.
@@ -108,7 +112,7 @@ $name = "RustWire-$Version-$platform"
 $out = (New-Item -ItemType Directory -Path 'dist/ci').FullName
 $work = [IO.Directory]::CreateTempSubdirectory('rustwire-package-')
 try {
-    @($name, "commit=$commit", "compiler=$(rustc -V)", 'profile=release', 'publisher-signature=none') |
+    @($name, "commit=$commit", "compiler=$(rustc -V)", 'profile=release', 'publisher-signature=none', "google-drive=$googleMode") |
         Set-Content -LiteralPath "$out/BUILD-INFO.txt" -Encoding utf8NoBOM
     if ($IsWindows) { New-WindowsPackage } else { New-MacPackage }
     Get-Content "$out/SHA256SUMS.txt"
