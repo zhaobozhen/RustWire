@@ -23,6 +23,7 @@ mod qa_service;
 use qa_service::call;
 #[cfg(any(not(feature = "ui-qa"), not(windows)))]
 use rustwire_ipc::call;
+mod readout;
 mod service;
 mod settings;
 mod shell;

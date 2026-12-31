@@ -76,6 +76,7 @@ pub enum NavigatorDrag {
 
 pub struct Desktop {
     pub motion: crate::motion::Motion,
+    pub readouts: [crate::readout::Readout; 2],
     pub page: Page,
     pub service: crate::service::Maintenance,
     pub alerts: crate::alerts::Alerts,
@@ -189,6 +190,7 @@ impl Desktop {
         let mut s = Self {
             page: Page::History,
             motion: Default::default(),
+            readouts: Default::default(),
             service: Default::default(),
             alerts: Default::default(),
             management: Default::default(),

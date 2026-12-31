@@ -31,7 +31,7 @@ impl Desktop {
                     .h(edge)
                     .flex_shrink_0()
                     .gap(px(9.))
-                    .child(img(self.brand.clone()).size(edge).flex_shrink_0())
+                    .child(img(self.brand.clone()).size(px(24.)).flex_shrink_0())
                     .child(
                         div()
                             .text_size(px(16.))
@@ -232,7 +232,7 @@ impl Desktop {
             )
     }
 
-    fn metrics(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+    fn metrics(&mut self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.view;
         let mut strip = row().h(px(40.)).gap(px(6.)).flex_shrink_0();
         let cursor = self.hover.is_some() && self.drag.is_none();
@@ -274,34 +274,34 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
+            let current = if cursor {
+                reading
+                    .map(|p| rate(if idx == 0 { p.rx } else { p.tx }))
+                    .unwrap_or_else(|| "—".into())
+            } else if live {
+                rates
+                    .filter(|_| self.monitor.ok())
+                    .map_or_else(|| "—".into(), |pair| rate(pair[idx]))
+            } else if missing {
+                "—".into()
+            } else {
+                size_label(amount)
+            };
+            let animate = !cx.reduce_motion()
+                && self.drag.is_none()
+                && !self.custom
+                && !self.loading
+                && !self.busy;
             let text_ink = if idx == 0 { p.down_text } else { p.up_text };
             strip = strip.child(
                 p.button(("metric", idx), false)
+                    .aria_label(format!("{title} {current}"))
                     .gap(px(5.))
                     .when(active, |s| s.bg(p.metric_tint(ink)).text_color(text_ink))
                     .when(!active, |s| s.text_color(p.muted).border_color(p.stroke))
                     .child(icon(if idx == 0 { I::ArrowDown } else { I::ArrowUp }, 14.))
                     .child(title)
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .text_right()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if cursor {
-                                reading
-                                    .map(|p| rate(if idx == 0 { p.rx } else { p.tx }))
-                                    .unwrap_or_else(|| "—".into())
-                            } else if live {
-                                rates
-                                    .filter(|_| self.monitor.ok())
-                                    .map_or_else(|| "—".into(), |pair| rate(pair[idx]))
-                            } else if missing {
-                                "—".into()
-                            } else {
-                                size_label(amount)
-                            }),
-                    )
+                    .child(self.readouts[idx].element(current, animate))
                     .tooltip(move |w, cx| {
                         let summary = if missing {
                             text::NO_OBSERVATION.into()
@@ -425,15 +425,10 @@ impl Desktop {
             if m.delayed && self.is_native() {
                 line = line.child(label(text::DELAYED, p.warning));
             }
-            if !self.view.gaps.is_empty()
-                && self.is_native()
-                && (m.available
-                    || width >= 820.
-                        && matches!(self.page, Page::History | Page::Apps | Page::Hosts))
-            {
-                line = line.child(label(text::gaps(self.view.gaps.len()), p.warning));
-            }
             if m.available {
+                if !self.view.gaps.is_empty() && self.is_native() {
+                    line = line.child(label(text::gaps(self.view.gaps.len()), p.warning));
+                }
                 if width > 840. {
                     line = line.child(p.sep()).child(text::uptime(duration(
                         (m.status.at - m.status.service_started).max(0),

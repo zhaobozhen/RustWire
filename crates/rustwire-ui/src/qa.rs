@@ -2,6 +2,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 mod motion;
+mod readouts;
 use crate::state::{Desktop, Page};
 use gpui::*;
 use std::{env, path::PathBuf, time::Duration};
@@ -490,6 +491,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             }
             if scene == "motion" {
                 let report = motion::exercise(cx, &entity, &folder).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            if scene == "readouts" {
+                let report = readouts::exercise(cx, &entity, &folder);
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             if scene == "service-fixture" {

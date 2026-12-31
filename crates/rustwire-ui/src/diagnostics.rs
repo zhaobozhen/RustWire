@@ -175,7 +175,18 @@ impl Desktop {
             .px(px(13.))
             .py(px(10.))
             .bg(p.hover);
-        for (key, value) in self.monitor.diagnostic_rows() {
+        let rows = self.monitor.diagnostic_rows();
+        #[cfg(target_os = "macos")]
+        let rows = {
+            use crate::strings::macos;
+            let mut rows = rows;
+            rows.push((macos::SAMPLE_LIMIT, macos::SNAPSHOT_LIMIT.into()));
+            if self.is_native() && !self.view.gaps.is_empty() {
+                rows.push((macos::SELECTION_GAPS, macos::missing(self.view.gaps.len())));
+            }
+            rows
+        };
+        for (key, value) in rows {
             panel = panel.child(
                 row()
                     .gap(px(10.))

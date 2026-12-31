@@ -64,15 +64,7 @@ mod imp {
             if !self.fresh() {
                 return text::WAITING.into();
             }
-            if self
-                .latest
-                .observation
-                .as_ref()
-                .is_some_and(|sample| sample.table.missing > 0)
-            {
-                return text::incomplete(self.latest.writes);
-            }
-            text::recording(self.latest.writes)
+            text::RECORDING_ON.into()
         }
 
         pub fn stop(&mut self) {

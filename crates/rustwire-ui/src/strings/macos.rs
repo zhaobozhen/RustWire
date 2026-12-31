@@ -5,9 +5,9 @@ pub const PROCESS: &str = "进程";
 pub const STALE: &str = "已停止显示旧数据，下一次有效读数将重建基线";
 pub const PAUSED_WHILE_RECORDING: &str = "快照显示已暂停 · 本机仍在记录";
 pub const FROZEN: &str = "当前为暂停时的快照";
-pub const RECORDING: &str = "正在记录可比的 nettop 差值 · 短连接可能遗漏";
+pub const RECORDING: &str = "正在记录连接流量";
 pub const WAITING_INTERVALS: &str = "nettop · 相邻读数不足，未知速率不计为零";
-pub const UNRECORDED: &str = "nettop 差值 · 短连接可能遗漏，不写入历史";
+pub const UNRECORDED: &str = "仅实时查看，未开启记录";
 pub const BACK_TO_PROCESSES: &str = "‹ 进程";
 pub const GONE: &str = "该进程已不在快照中";
 pub const NETTOP_INVALID: &str = "nettop 输出格式异常";
@@ -49,7 +49,11 @@ pub fn source_hint(kind: rustwire_core::observation::TrafficKind) -> &'static st
 }
 pub const DENIED: &str = "网卡统计权限受限";
 pub const RETRY: &str = "网卡读数不可用，正在重试";
-pub const RECORDING_OFF: &str = "本机快照 · 已停止记录";
+pub const RECORDING_OFF: &str = "已停止记录";
+pub const RECORDING_ON: &str = "正在记录";
+pub const SAMPLE_LIMIT: &str = "采样范围";
+pub const SNAPSHOT_LIMIT: &str = "每秒采样，部分短连接可能遗漏";
+pub const SELECTION_GAPS: &str = "当前选区";
 pub const BASELINE: &str = "正在建立本机采样基线…";
 pub const WAITING: &str = "等待新的本机快照…";
 pub const START_MONITOR: &str = "开启观测";
@@ -96,10 +100,6 @@ pub fn observed(kind: impl Display) -> String {
     format!("macOS nettop 快照差值 · {kind}")
 }
 
-pub fn incomplete(count: impl Display) -> String {
-    format!("本机快照 · 已记录 {count} 段 · 当前快照不完整")
-}
-
-pub fn recording(count: impl Display) -> String {
-    format!("本机快照 · 已记录 {count} 段 · 短连接可能遗漏")
+pub fn missing(count: usize) -> String {
+    format!("缺测 {count} 段")
 }
