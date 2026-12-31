@@ -4,7 +4,7 @@ use crate::strings::{calendar as text, common};
 use crate::{format::*, skin::*, state::Desktop};
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use gpui::{prelude::*, *};
-use gpui_component::{Sizable, input::Input, tooltip::Tooltip};
+use gpui_component::{Sizable, input::Input};
 use gpui_kit_assets::IconName as I;
 use rustwire_core::CoverageRun;
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,11 +203,11 @@ impl Desktop {
                     continue;
                 }
                 let mut cell = col()
+                    .continuous(5.)
                     .id(("day", day_id))
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .rounded(px(4.))
                     .items_center()
                     .justify_center()
                     .text_color(if !enabled {
@@ -234,30 +234,27 @@ impl Desktop {
                     cell = cell
                         .cursor_pointer()
                         .hover(move |s| s.bg(if edge { p.accent } else { p.hover }))
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .tooltip(move |w, cx| LabelTip::new(tip.clone()).build(w, cx))
                         .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                             s.choose_day(day, e.click_count() > 1, w, cx)
                         }));
                     if seconds > 0 || uncertain {
                         cell = cell.child(
-                            div()
-                                .h(px(3.))
-                                .w(relative(0.65))
-                                .bg(p.stroke)
-                                .rounded_full()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(fraction.max(0.075)))
-                                        .rounded_full()
-                                        .bg(if edge {
-                                            p.on_accent
-                                        } else if uncertain {
-                                            p.warning
-                                        } else {
-                                            p.teal
-                                        }),
-                                ),
+                            track(
+                                p.stroke,
+                                [(
+                                    fraction.max(0.075),
+                                    if edge {
+                                        p.on_accent
+                                    } else if uncertain {
+                                        p.warning
+                                    } else {
+                                        p.teal
+                                    },
+                                )],
+                            )
+                            .h(px(3.))
+                            .w(relative(0.65)),
                         )
                     } else {
                         cell = cell.child(div().h(px(3.)))
@@ -308,7 +305,7 @@ impl Desktop {
                         } else {
                             text::FIXED_END
                         })
-                        .tooltip(|w, cx| Tooltip::new(text::END_HINT).build(w, cx))
+                        .tooltip(|w, cx| LabelTip::new(text::END_HINT).build(w, cx))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.calendar.through_latest = !on;
                             s.date_error.clear();
@@ -390,7 +387,10 @@ impl Desktop {
             .h(px(37.))
             .flex_shrink_0()
             .child(label(text::FROM, p.muted))
-            .child(div().w(px(176.)).child(Input::new(&self.from).small()))
+            .child(
+                p.field(&self.from, Input::new(&self.from).small(), cx)
+                    .w(px(176.)),
+            )
             .child(label(text::TO, p.muted))
             .child(
                 div()
@@ -399,7 +399,7 @@ impl Desktop {
                         s.child(label(text::LATEST, p.accent).pl(px(9.)))
                     })
                     .when(!self.calendar.through_latest, |s| {
-                        s.child(Input::new(&self.to).small())
+                        s.child(p.field(&self.to, Input::new(&self.to).small(), cx))
                     }),
             )
             .child(
@@ -440,7 +440,7 @@ impl Desktop {
         fields: Div,
         grid: Div,
         caption: &str,
-    ) -> Div {
+    ) -> ContinuousBox {
         p.panel()
             .flex()
             .flex_col()

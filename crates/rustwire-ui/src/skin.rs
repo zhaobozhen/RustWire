@@ -1,5 +1,9 @@
+pub use crate::surface::{ContinuousBox, SurfaceExt, track};
 use gpui::{prelude::*, *};
-use gpui_component::{Icon, Sizable, Theme, ThemeMode, tooltip::Tooltip};
+use gpui_component::{
+    ActiveTheme, Icon, Sizable, Theme, ThemeMode,
+    input::{Input, InputState},
+};
 use gpui_kit_assets::IconName;
 
 pub const DISABLED_OPACITY: f32 = 0.45;
@@ -98,12 +102,28 @@ impl Skin {
     pub fn metric_tint(self, ink: Hsla) -> Hsla {
         ink.opacity(if self.dark { 0.125 } else { 0.083 })
     }
-    pub fn panel(self) -> Div {
+    pub fn field(self, field: &Entity<InputState>, input: Input, cx: &App) -> ContinuousBox {
         div()
+            .continuous(6.)
+            .border_1()
+            .border_color(self.stroke)
+            .bg(self.raised)
+            .focus_ring(field.read(cx).focus_handle(cx), self.accent)
+            .child(
+                input
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false),
+            )
+    }
+
+    pub fn panel(self) -> ContinuousBox {
+        div()
+            .continuous(10.)
+            .backed_by(self.bg)
             .bg(self.panel)
             .border_1()
             .border_color(self.stroke)
-            .rounded(px(9.))
             .overflow_hidden()
     }
     pub fn table_head(self) -> Div {
@@ -116,13 +136,14 @@ impl Skin {
             .font_weight(FontWeight::MEDIUM)
             .text_size(px(12.))
     }
-    pub fn secondary(self, id: impl Into<ElementId>) -> Stateful<Div> {
+    pub fn secondary(self, id: impl Into<ElementId>) -> Stateful<ContinuousBox> {
         self.button(id, false)
             .bg(self.raised)
             .border_color(self.stroke)
     }
-    pub fn button(self, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    pub fn button(self, id: impl Into<ElementId>, active: bool) -> Stateful<ContinuousBox> {
         row()
+            .continuous(6.)
             .id(id)
             .flex_shrink_0()
             .justify_center()
@@ -130,7 +151,6 @@ impl Skin {
             .h(px(30.))
             .px(px(9.))
             .cursor_pointer()
-            .rounded(px(6.))
             .text_size(px(13.))
             .whitespace_nowrap()
             .text_color(if active { self.accent } else { self.fg })
@@ -158,15 +178,16 @@ impl Skin {
         name: IconName,
         tip: &'static str,
         active: bool,
-    ) -> Stateful<Div> {
+    ) -> Stateful<ContinuousBox> {
         self.button(id, active)
             .w(px(32.))
             .px_0()
             .child(icon(name, 16.))
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .tooltip(move |window, cx| LabelTip::new(tip).build(window, cx))
     }
-    pub fn primary(self, id: impl Into<ElementId>) -> Stateful<Div> {
+    pub fn primary(self, id: impl Into<ElementId>) -> Stateful<ContinuousBox> {
         row()
+            .continuous(6.)
             .id(id)
             .tab_index(0)
             .flex_shrink_0()
@@ -174,7 +195,6 @@ impl Skin {
             .gap(px(6.))
             .h(px(30.))
             .px(px(16.))
-            .rounded(px(6.))
             .cursor_pointer()
             .whitespace_nowrap()
             .bg(self.accent)
@@ -221,11 +241,42 @@ pub fn label(txt: impl Into<SharedString>, ink: Hsla) -> Div {
         .whitespace_nowrap()
         .child(txt.into())
 }
-pub fn sq(ink: Hsla) -> Div {
-    div().flex_shrink_0().size(px(8.)).rounded(px(2.)).bg(ink)
+pub fn sq(ink: Hsla) -> ContinuousBox {
+    div().continuous(2.).flex_shrink_0().size(px(8.)).bg(ink)
 }
 pub fn fill_space() -> Div {
     div().flex_1().min_w_0()
+}
+
+/// GPUI positions and dismisses the tooltip. Use the same surface as other popovers.
+pub struct LabelTip(SharedString);
+
+impl LabelTip {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self(title.into())
+    }
+    pub fn build(self, _: &mut Window, cx: &mut App) -> AnyView {
+        cx.new(|_| self).into()
+    }
+}
+
+impl Render for LabelTip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let skin = Skin::new(cx.theme().is_dark());
+        div().p(px(8.)).child(
+            div()
+                .continuous(7.)
+                .max_w(px(380.))
+                .px(px(10.))
+                .py(px(5.))
+                .border_1()
+                .border_color(skin.stroke)
+                .bg(skin.raised)
+                .text_size(px(12.))
+                .text_color(skin.fg)
+                .child(self.0.clone()),
+        )
+    }
 }
 
 #[cfg(test)]

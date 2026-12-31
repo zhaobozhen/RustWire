@@ -321,13 +321,9 @@ impl Desktop {
                             ),
                     )
                     .child(
-                        div().h(px(4.)).rounded_full().bg(p.stroke).child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(p.accent)
-                                .w(relative(pct as f32 / 100.)),
-                        ),
+                        track(p.stroke, [(pct as f32 / 100., p.accent)])
+                            .w_full()
+                            .h(px(4.)),
                     );
             }
             Transfer::Complete(text) | Transfer::Problem(text) => {

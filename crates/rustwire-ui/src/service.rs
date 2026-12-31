@@ -252,7 +252,12 @@ mod imp {
             cx.notify();
         }
 
-        pub fn snapshot_controls(&self, palette: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+        pub fn snapshot_controls(
+            &self,
+            palette: Skin,
+            width: f32,
+            cx: &mut Context<Self>,
+        ) -> ContinuousBox {
             let monitor = &self.monitor;
             let stopped = monitor.stopped;
             let color = if stopped {

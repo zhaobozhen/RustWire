@@ -6,7 +6,6 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{prelude::*, *};
-use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName as I;
 
 const TABS: [(Page, &str, I); 7] = [
@@ -151,13 +150,13 @@ impl Desktop {
                 50.
             };
             let button = row()
+                .continuous(6.)
                 .id(("nav", id))
                 .relative()
                 .h(px(if vertical { 38. } else { 34. }))
                 .w(px(width))
                 .flex_shrink_0()
                 .gap(px(6.))
-                .rounded(px(5.))
                 .text_color(if active { p.accent } else { p.muted })
                 .when(!vertical || compact, |s| s.justify_center())
                 .when(vertical && !compact, |s| s.pl(px(11.)))
@@ -182,7 +181,7 @@ impl Desktop {
                             .top(px(4.))
                             .bg(p.accent)
                             .size(px(5.))
-                            .rounded_full(),
+                            .continuous(3.),
                     )
                 })
                 .when(active && vertical, |s| {
@@ -190,7 +189,7 @@ impl Desktop {
                         div()
                             .absolute()
                             .left_0()
-                            .rounded_full()
+                            .continuous(3.)
                             .h(px(16.))
                             .w(px(3.))
                             .bg(p.accent),
@@ -201,7 +200,7 @@ impl Desktop {
                         div()
                             .absolute()
                             .bottom_0()
-                            .rounded_full()
+                            .continuous(3.)
                             .w(px(16.))
                             .h(px(3.))
                             .bg(p.accent),
@@ -209,7 +208,7 @@ impl Desktop {
                 })
                 .when(disabled, |s| s.opacity(DISABLED_OPACITY))
                 .tooltip(move |w, cx| {
-                    Tooltip::new(if disabled {
+                    LabelTip::new(if disabled {
                         if cfg!(target_os = "macos") {
                             text::mac_no_history(name)
                         } else {
@@ -233,17 +232,17 @@ impl Desktop {
     }
     pub fn sidebar(&self, p: Skin, side: f32, cx: &mut Context<Self>) -> Div {
         let resize = div()
+            .continuous(3.)
             .id("side-resize")
             .h_full()
             .w(px(8.))
             .tab_index(0)
             .track_focus(&self.side_focus)
             .cursor(CursorStyle::ResizeLeftRight)
-            .rounded(px(3.))
             .when(self.side_drag.is_some(), |d| d.bg(p.soft))
             .hover(move |d| d.bg(p.hover))
             .focus_visible(move |d| d.bg(p.soft))
-            .tooltip(|w, cx| Tooltip::new(text::RESIZE_HINT).build(w, cx))
+            .tooltip(|w, cx| LabelTip::new(text::RESIZE_HINT).build(w, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {

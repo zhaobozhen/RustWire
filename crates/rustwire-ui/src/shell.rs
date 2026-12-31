@@ -5,7 +5,7 @@ use crate::{
     state::{Desktop, Page},
     *,
 };
-use gpui_component::{ActiveTheme, Sizable, input::Input, tooltip::Tooltip};
+use gpui_component::{ActiveTheme, Sizable, input::Input};
 use gpui_kit_assets::IconName as I;
 
 impl Desktop {
@@ -33,21 +33,25 @@ impl Desktop {
             .when(
                 !matches!(self.page, Page::Settings | Page::Events | Page::Adapters),
                 |bar| {
+                    let field = if self.page == Page::Connections {
+                        &self.connection_search
+                    } else {
+                        &self.search
+                    };
                     bar.child(
-                        div().w(px(search_width)).child(
-                            Input::new(if self.page == Page::Connections {
-                                &self.connection_search
-                            } else {
-                                &self.search
-                            })
-                            .small()
-                            .h(px(31.))
-                            .cleanable(true)
-                            .prefix(icon(I::Search, 15.).text_color(p.muted))
-                            .when(width > 950., |i| {
-                                i.suffix(label(crate::SHORTCUT_HINT_F, p.muted).pr(px(3.)))
-                            }),
-                        ),
+                        p.field(
+                            field,
+                            Input::new(field)
+                                .small()
+                                .h(px(31.))
+                                .cleanable(true)
+                                .prefix(icon(I::Search, 15.).text_color(p.muted))
+                                .when(width > 950., |i| {
+                                    i.suffix(label(crate::SHORTCUT_HINT_F, p.muted).pr(px(3.)))
+                                }),
+                            cx,
+                        )
+                        .w(px(search_width)),
                     )
                 },
             )
@@ -103,7 +107,7 @@ impl Desktop {
                 let title = text::clear_scope(&name);
                 bar.child(p.sep()).child(
                     p.button("clear-scope", true)
-                        .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                        .tooltip(move |w, cx| LabelTip::new(title.clone()).build(w, cx))
                         .when_some(self.row_icon(e), |button, image| {
                             button.child(img(image.clone()).size(px(16.)).flex_shrink_0())
                         })
@@ -145,7 +149,7 @@ impl Desktop {
                         } else {
                             text::LATEST
                         })
-                        .tooltip(|w, cx| Tooltip::new(text::FOLLOW_HINT).build(w, cx))
+                        .tooltip(|w, cx| LabelTip::new(text::FOLLOW_HINT).build(w, cx))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if live {
                                 s.monitor.follow = false;
@@ -176,7 +180,7 @@ impl Desktop {
                                     .map_or(text::SOURCE, |batch| batch.origin.label()),
                             )
                         })
-                        .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+                        .tooltip(move |w, cx| LabelTip::new(hint).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
                 )
             })
@@ -296,7 +300,7 @@ impl Desktop {
                         } else {
                             text::bytes(count(amount))
                         };
-                        Tooltip::new(text::toggle_curve(summary)).build(w, cx)
+                        LabelTip::new(text::toggle_curve(summary)).build(w, cx)
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if idx == 0 {
@@ -400,14 +404,14 @@ impl Desktop {
             };
             line = line.child(
                 row()
+                    .continuous(5.)
                     .id("health-indicator")
                     .gap(px(7.))
                     .cursor_pointer()
-                    .rounded(px(4.))
                     .hover(move |s| s.bg(p.hover))
                     .child(sq(ink))
                     .child(health)
-                    .tooltip(|w, cx| Tooltip::new(text::HEALTH).build(w, cx))
+                    .tooltip(|w, cx| LabelTip::new(text::HEALTH).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.show_health(w, cx))),
             );
             if m.delayed && self.is_native() {
@@ -503,7 +507,7 @@ impl Desktop {
             .flex_shrink_0()
             .justify_center()
             .cursor(CursorStyle::ResizeUpDown)
-            .child(div().rounded_full().bg(p.grip).w(px(40.)).h(px(3.)))
+            .child(div().continuous(3.).bg(p.grip).w(px(40.)).h(px(3.)))
             .hover(move |s| s.bg(p.hover))
             .on_mouse_down(
                 MouseButton::Left,

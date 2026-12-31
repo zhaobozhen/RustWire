@@ -9,7 +9,7 @@ use groups::{Group, Item};
 use crate::state::Page;
 use crate::{format::*, skin::*, state::Desktop};
 use gpui::{prelude::*, *};
-use gpui_component::{input::InputState, scroll::Scrollbar, tooltip::Tooltip};
+use gpui_component::{input::InputState, scroll::Scrollbar};
 use gpui_kit_assets::IconName as I;
 #[cfg(windows)]
 use rustwire_collector::connections;
@@ -372,7 +372,7 @@ impl Desktop {
                     .text_size(px(12.))
                     .text_color(if selected { p.accent } else { p.fg })
                     .child(value)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                    .tooltip(move |window, cx| LabelTip::new(tip.clone()).build(window, cx)),
             )
         }
         line
@@ -449,7 +449,7 @@ impl Desktop {
                     } else {
                         text::HISTORY_PROTOCOL
                     })
-                    .tooltip(|w, cx| Tooltip::new(text::HISTORY_HINT).build(w, cx))
+                    .tooltip(|w, cx| LabelTip::new(text::HISTORY_HINT).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.open_connection_history(w, cx))),
             );
         }

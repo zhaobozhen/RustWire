@@ -6,7 +6,7 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{scroll::Scrollbar, tooltip::Tooltip};
+use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 use rustwire_collector::macos::{MacObserver, Observation, ProcessSample};
 use std::{
@@ -340,7 +340,12 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(super) fn process_page(&self, palette: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+    pub(super) fn process_page(
+        &self,
+        palette: Skin,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> ContinuousBox {
         let model = &self.connections;
         let view = &model.mac;
         let toolbar =
@@ -509,7 +514,7 @@ impl Desktop {
                                 .flex_1(),
                         )
                     })
-                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx)),
+                    .tooltip(move |window, cx| LabelTip::new(hint.clone()).build(window, cx)),
             )
             .child(
                 label(sample.app.pid.to_string(), palette.muted)

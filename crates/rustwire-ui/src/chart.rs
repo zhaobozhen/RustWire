@@ -363,6 +363,7 @@ impl Desktop {
                     178.
                 };
                 let mut tip = col()
+                    .continuous(8.)
                     .absolute()
                     .top(px(5.))
                     .w(px(tip_width))
@@ -371,7 +372,6 @@ impl Desktop {
                     .border_1()
                     .border_color(p.stroke)
                     .bg(p.raised)
-                    .rounded(px(6.))
                     .when(x < 0.5, |s| s.left(relative(x)).ml(px(12.)))
                     .when(x >= 0.5, |s| s.right(relative(1. - x)).mr(px(12.)))
                     .child(label(point_caption(reading, t), p.muted));
@@ -546,23 +546,26 @@ impl Desktop {
                 let right = pos(span.1, extent) * width;
                 let left = (pos(span.0, extent) * width).min(right - 7.).max(0.);
                 let right = right.max(left + 7.).min(width);
-                rect(w, b, left, 0., right - left, height, p.selection);
-                for x in [left, right - 2.] {
-                    rect(w, b, x, 0., 2., height, p.accent)
-                }
-                for y in [0., height - 1.] {
-                    rect(w, b, left, y, right - left, 1., p.accent)
-                }
+                crate::surface::outline_selection(
+                    w,
+                    bounds(
+                        b.origin + point(px(left), px(0.)),
+                        size(px(right - left), px(height)),
+                    ),
+                    p.selection,
+                    p.accent,
+                );
             },
         )
         .size_full();
         div()
+            .continuous(5.)
+            .backed_by(p.panel)
             .id("overview")
             .flex_1()
             .min_w(px(24.))
             .h(px(24.))
             .mx(px(4.))
-            .rounded(px(4.))
             .overflow_hidden()
             .bg(p.header)
             .cursor(CursorStyle::OpenHand)

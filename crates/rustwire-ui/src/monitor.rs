@@ -539,7 +539,7 @@ impl Desktop {
         self.save(cx);
         cx.notify()
     }
-    pub fn service_line(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+    pub fn service_line(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> ContinuousBox {
         let monitor = &self.monitor;
         #[cfg(target_os = "macos")]
         if !monitor.available {
@@ -731,7 +731,8 @@ impl Desktop {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .rounded(px(5.))
+                        .continuous(5.)
+                        .backed_by(p.panel)
                         .bg(p.header)
                         .child(plot),
                 )

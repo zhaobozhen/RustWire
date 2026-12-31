@@ -806,13 +806,15 @@ impl Desktop {
                     )
                     .when(feed.policy.quota, |s| {
                         s.child(
-                            div().w_full().h(px(5.)).bg(p.grid).rounded_full().child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio.min(1.) as f32))
-                                    .bg(if ratio > 0.9 { p.warning } else { p.teal })
-                                    .rounded_full(),
-                            ),
+                            track(
+                                p.grid,
+                                [(
+                                    ratio.min(1.) as f32,
+                                    if ratio > 0.9 { p.warning } else { p.teal },
+                                )],
+                            )
+                            .w_full()
+                            .h(px(5.)),
                         )
                     })
                     .child(label(msg, p.muted)),

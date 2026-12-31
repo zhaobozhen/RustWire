@@ -163,12 +163,12 @@ impl Desktop {
         self.settings_scroll.set_offset(Point::default());
         cx.notify();
     }
-    pub fn diagnostic_panel(&self, p: Skin, cx: &mut Context<Self>) -> Div {
+    pub fn diagnostic_panel(&self, p: Skin, cx: &mut Context<Self>) -> ContinuousBox {
         let mut panel = col()
+            .continuous(7.)
             .gap(px(5.))
             .px(px(13.))
             .py(px(10.))
-            .rounded(px(6.))
             .bg(p.hover);
         for (key, value) in self.monitor.diagnostic_rows() {
             panel = panel.child(

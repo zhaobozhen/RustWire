@@ -4,7 +4,6 @@ use super::Connections;
 use crate::strings::connections as text;
 use crate::{skin::*, state::Desktop};
 use gpui::{prelude::*, *};
-use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName as I;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -273,7 +272,7 @@ impl Desktop {
                     .font_weight(FontWeight::MEDIUM)
                     .child(g.name.clone())
                     .when(!hint.is_empty(), |s| {
-                        s.tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                        s.tooltip(move |w, cx| LabelTip::new(hint.clone()).build(w, cx))
                     }),
             )
             .child(label(text::socket_count(count), p.muted).flex_shrink_0())

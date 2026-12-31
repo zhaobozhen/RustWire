@@ -5,7 +5,7 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{scroll::Scrollbar, tooltip::Tooltip};
+use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 use rustwire_glasswire::query::{Entry, PAGE};
 
@@ -243,7 +243,7 @@ impl Desktop {
                     .pr(px(10.))
                     .when(index == 2, |s| s.font_weight(FontWeight::SEMIBOLD))
                     .child(amount(v))
-                    .tooltip(move |w, cx| Tooltip::new(exact.clone()).build(w, cx)),
+                    .tooltip(move |w, cx| LabelTip::new(exact.clone()).build(w, cx)),
             );
         }
         if layout.ratio {
@@ -255,15 +255,10 @@ impl Desktop {
                     .pl(px(12.))
                     .pr(px(10.))
                     .child(
-                        row()
+                        track(p.track, [(down, p.blue), (up, p.teal)])
                             .flex_1()
                             .min_w_0()
-                            .h(px(5.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(p.track)
-                            .child(div().w(relative(down)).h_full().bg(p.blue))
-                            .child(div().w(relative(up)).h_full().bg(p.teal)),
+                            .h(px(5.)),
                     )
                     .child(label(percent(n, all), p.muted).w(px(65.)).text_right()),
             );
@@ -432,13 +427,9 @@ impl Desktop {
                     ),
             )
             .child(
-                row()
+                track(if bytes > 0. { p.teal } else { p.stroke }, [(frac, p.blue)])
                     .w_full()
-                    .h(px(5.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(if bytes > 0. { p.teal } else { p.stroke })
-                    .child(div().h_full().w(relative(frac)).bg(p.blue)),
+                    .h(px(5.)),
             );
         for (name, ink, v) in [(common::DOWNLOAD, p.blue, rx), (common::UPLOAD, p.teal, tx)] {
             panel = panel.child(

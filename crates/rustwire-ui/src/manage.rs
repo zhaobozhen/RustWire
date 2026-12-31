@@ -388,7 +388,7 @@ impl Desktop {
         self.settings_scroll.set_offset(Point::default());
         cx.notify();
     }
-    pub fn data_panel(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+    pub fn data_panel(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> ContinuousBox {
         let admin = &self.management;
         let mut panel = p
             .panel()

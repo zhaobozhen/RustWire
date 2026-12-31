@@ -28,6 +28,7 @@ mod shell;
 mod skin;
 mod state;
 mod strings;
+mod surface;
 mod table;
 mod tray;
 
