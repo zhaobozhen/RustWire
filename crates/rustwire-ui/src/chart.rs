@@ -1,8 +1,10 @@
+mod curve;
 use crate::{
     format::*,
     skin::*,
     state::{Desktop, Drag},
 };
+pub(crate) use curve::Curve;
 use gpui::{prelude::*, *};
 
 use gpui_kit_assets::IconName as I;
@@ -76,46 +78,6 @@ fn rect(w: &mut Window, b: Bounds<Pixels>, x: f32, y: f32, width: f32, height: f
     ))
 }
 
-/// One flat step per recorded interval, not a line interpolated over missing data.
-pub(crate) fn series(
-    w: &mut Window,
-    b: Bounds<Pixels>,
-    points: &[Sample],
-    span: (i64, i64),
-    limit: f64,
-    ink: Hsla,
-    rx: bool,
-) {
-    let width = f32::from(b.size.width);
-    let height = f32::from(b.size.height);
-    if width < 1. || height < 1. {
-        return;
-    }
-    let mut stroke = PathBuilder::stroke(px(if height < 45. { 1.1 } else { 1.5 }));
-    let mut prev = None;
-    let mut any = false;
-    for point_data in points.iter().filter(|p| p.end > 0) {
-        let value = if rx { point_data.rx } else { point_data.tx };
-        let x = pos(point_data.time, span) * width;
-        let next = pos(point_data.end, span) * width;
-        let y = (height - 1.) * (1. - (value / limit).clamp(0., 1.) as f32);
-        let start = b.origin + point(px(x), px(y));
-        if prev == Some(point_data.time) {
-            stroke.line_to(start)
-        } else {
-            stroke.move_to(start)
-        }
-        let end = next.max(x + 1.).min(width);
-        stroke.line_to(b.origin + point(px(end), px(y)));
-        rect(w, b, x, y, end - x, height - y, ink.opacity(0.085));
-        prev = Some(point_data.end);
-        any = true;
-    }
-    if any && let Ok(path) = stroke.build() {
-        w.paint_path(path, ink)
-    }
-}
-
 impl Desktop {
     pub fn hover_sample(&self) -> Option<Sample> {
         let x = self.hover?;
@@ -168,6 +130,11 @@ impl Desktop {
         let down = self.show_down;
         let up = self.show_up;
         let limit = scale(&view.points, down, up);
+        let curve = Curve {
+            range: span,
+            ceiling: limit,
+            smooth: !self.prefs.raw_curve,
+        };
         let cursor = self.hover;
         let drag = self.drag;
         let vertical = if dt == 300 {
@@ -226,10 +193,10 @@ impl Desktop {
                     );
                 }
                 if down {
-                    series(w, b, &view.points, span, limit, p.blue, true)
+                    curve.paint(w, b, &view.points, p.blue, true)
                 }
                 if up {
-                    series(w, b, &view.points, span, limit, p.teal, false)
+                    curve.paint(w, b, &view.points, p.teal, false)
                 }
                 if let Some((lo, hi)) = selection {
                     let a = pos(lo, span) * width;
@@ -560,14 +527,20 @@ impl Desktop {
         let points: Arc<Vec<Sample>> = self.overview.clone();
         let span = self.viewport();
         let extent = self.current.as_ref().map(|b| b.bounds).unwrap_or(span);
+        let smooth = !self.prefs.raw_curve;
         let graph = canvas(
             |_, _, _| (),
             move |b, _, w, _| {
                 rect_cell.set(b);
                 let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
                 let lim = scale(&points, true, true);
-                series(w, b, &points, extent, lim, p.blue, true);
-                series(w, b, &points, extent, lim, p.teal, false);
+                let curve = Curve {
+                    range: extent,
+                    ceiling: lim,
+                    smooth,
+                };
+                curve.paint(w, b, &points, p.blue, true);
+                curve.paint(w, b, &points, p.teal, false);
                 let right = pos(span.1, extent) * width;
                 let left = (pos(span.0, extent) * width).min(right - 7.).max(0.);
                 let right = right.max(left + 7.).min(width);
@@ -602,6 +575,25 @@ impl Desktop {
             }))
             .child(graph)
     }
+    pub(crate) fn smoothing_button(&self, palette: Skin, cx: &mut Context<Self>) -> Stateful<Div> {
+        let smooth = !self.prefs.raw_curve;
+        palette
+            .button("smooth-curve", smooth)
+            .h(px(24.))
+            .px(px(7.))
+            .text_size(px(12.))
+            .child(if smooth { "平滑" } else { "原始" })
+            .tooltip(|window, cx| {
+                gpui_component::tooltip::Tooltip::new("切换平滑与原始曲线，悬停始终显示原始读数")
+                    .build(window, cx)
+            })
+            .on_click(cx.listener(|desktop, _, _, cx| {
+                desktop.prefs.raw_curve = !desktop.prefs.raw_curve;
+                desktop.save(cx);
+                cx.notify();
+            }))
+    }
+
     pub fn graph(
         &self,
         p: Skin,
@@ -654,6 +646,9 @@ impl Desktop {
         }
         tools = tools
             .child(fill_space())
+            .when(width > 750. || self.pinned.is_none(), |line| {
+                line.child(self.smoothing_button(p, cx))
+            })
             .child(
                 p.glyph("pan-prev", I::ChevronLeft, "上一段", false)
                     .on_click(cx.listener(|s, _, _, cx| s.pan(-1., cx))),

@@ -523,6 +523,7 @@ impl Desktop {
                         .child(nic.name.clone()),
                 )
                 .child(fill_space())
+                .child(self.smoothing_button(p, cx))
                 .child(label(
                     if nic.valid {
                         format!("↓ {}", rate(nic.bytes.rx as f64))
@@ -548,10 +549,12 @@ impl Desktop {
                 if let Some(i) = tick
                     .interfaces
                     .iter()
-                    .find(|i| i.luid == nic.luid && i.valid)
+                    .find(|i| i.luid == nic.luid && i.name == nic.name && i.valid)
                 {
                     samples.push(Sample {
                         time: tick.at,
+                        observed: 1,
+                        intervals: 1,
                         end: tick.at + 1,
                         rx: i.bytes.rx as f64,
                         tx: i.bytes.tx as f64,
@@ -559,12 +562,18 @@ impl Desktop {
                     })
                 }
             }
+            let smooth = !self.prefs.raw_curve;
             let plot = canvas(
                 |_, _, _| (),
                 move |b, _, w, _| {
                     let lim = crate::chart::scale(&samples, true, true);
                     for (ink, rx) in [(p.blue, true), (p.teal, false)] {
-                        crate::chart::series(w, b, &samples, (last - 60, last), lim, ink, rx)
+                        crate::chart::Curve {
+                            range: (last - 60, last),
+                            ceiling: lim,
+                            smooth,
+                        }
+                        .paint(w, b, &samples, ink, rx)
                     }
                 },
             )

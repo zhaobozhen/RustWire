@@ -7,6 +7,8 @@ use std::{
 
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
+    pub raw_curve: bool,
+    pub observation_off: bool,
     pub theme: usize,
     pub side: bool,
     pub connections: crate::connections::Options,
@@ -67,6 +69,8 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
                     Some(("appearance", v)) => {
                         settings.theme = v.parse::<usize>().unwrap_or(0).min(2)
                     }
+                    Some(("raw_curve", "1")) => settings.raw_curve = true,
+                    Some(("observation_off", "1")) => settings.observation_off = true,
                     Some(("notify", "1")) => settings.notifications = true,
                     Some(("policy", v)) => {
                         settings.policy = serde_json::from_str::<rustwire_core::Policy>(v)
@@ -143,8 +147,10 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     let path = root.join("rustwire.ini");
     ensure!(!path.is_symlink(), "设置文件不可为链接");
     let text = format!(
-        "appearance={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
+        "appearance={}\nraw_curve={}\nobservation_off={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
         prefs.theme,
+        usize::from(prefs.raw_curve),
+        usize::from(prefs.observation_off),
         usize::from(prefs.side),
         usize::from(prefs.connections.grouped),
         usize::from(prefs.connections.hide_unowned),
@@ -198,6 +204,8 @@ mod tests {
         let root = tmp.path().join("Library");
         let mut s = Settings {
             theme: 2,
+            observation_off: true,
+            raw_curve: true,
             side: true,
             library_key: "b".repeat(64),
             archive: true,
@@ -214,7 +222,7 @@ mod tests {
         let path = root.join("not-a-rustwire-file.sqlite");
         fs::write(&path, b"keep").unwrap();
         let (lib, old) = read(Some(root.clone())).unwrap();
-        assert!(lib.batches.is_empty() && old.side);
+        assert!(lib.batches.is_empty() && old.side && old.observation_off && old.raw_curve);
         assert_eq!(old.layout, s.layout);
         assert_eq!(old.connections, s.connections);
         s.side = false;
