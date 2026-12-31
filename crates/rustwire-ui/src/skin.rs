@@ -39,6 +39,33 @@ pub struct Skin {
     pub up_text: Hsla,
     pub warning: Hsla,
 }
+/// The world has a consistent luminance scale in either app appearance.
+/// The surrounding controls continue to use the current desktop palette.
+pub struct WorldInk;
+impl WorldInk {
+    pub const NIGHT: [u8; 3] = [9, 15, 30];
+    pub const TWILIGHT: [u8; 3] = [28, 38, 57];
+    pub const DAY: [u8; 3] = [52, 44, 34];
+    pub fn night() -> Hsla {
+        color(0x090f1e)
+    }
+    pub fn label() -> Hsla {
+        color(0xeff5ff)
+    }
+    pub fn quiet() -> Hsla {
+        color(0xb3c3dc)
+    }
+    pub fn origin() -> Hsla {
+        color(0xffbf61)
+    }
+    pub fn down() -> Hsla {
+        color(0x74baff)
+    }
+    pub fn up() -> Hsla {
+        color(0x54ead0)
+    }
+}
+
 fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }

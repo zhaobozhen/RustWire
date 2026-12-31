@@ -77,6 +77,8 @@ pub enum NavigatorDrag {
 pub struct Desktop {
     #[cfg(target_os = "macos")]
     pub start_page: Option<Page>,
+    #[cfg(target_os = "macos")]
+    pub start_map: bool,
     pub motion: crate::motion::Motion,
     pub readouts: [crate::readout::Readout; 2],
     pub page: Page,
@@ -193,6 +195,8 @@ impl Desktop {
         let mut s = Self {
             #[cfg(target_os = "macos")]
             start_page: None,
+            #[cfg(target_os = "macos")]
+            start_map: false,
             page: Page::History,
             motion: Default::default(),
             readouts: Default::default(),
@@ -387,7 +391,11 @@ impl Desktop {
                     if let Some(page) = s.start_page.take() {
                         s.change_page(page, w, cx);
                         if page == Page::Connections {
-                            s.show_processes(w, cx);
+                            if s.start_map {
+                                s.show_map(true, w, cx);
+                            } else {
+                                s.show_processes(w, cx);
+                            }
                         }
                     }
                 }

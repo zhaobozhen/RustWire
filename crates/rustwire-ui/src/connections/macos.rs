@@ -131,7 +131,8 @@ impl Session {
 }
 
 impl Connections {
-    pub fn stop_observing(&mut self) {
+    pub fn stop_observing(&mut self, cx: &mut App) {
+        self.map.release(cx);
         self.cancel();
         let options = self.options.clone();
         let query = self.query.clone();
@@ -280,6 +281,7 @@ impl Desktop {
 
     pub(crate) fn show_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = &mut self.connections;
+        model.map.close();
         model.mac.show = true;
         model.mac.scope = None;
         model.picked = None;
@@ -299,6 +301,7 @@ impl Desktop {
             }
             model.mac.selected = Some(selected.clone());
         }
+        model.map.close();
         model.mac.scope = scope;
         model.mac.show = false;
         model.mode = 0;
@@ -367,6 +370,13 @@ impl Desktop {
                         .ml(px(8.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(text::processes(count(view.order.len() as i64))),
+                )
+                .child(
+                    palette
+                        .button("world", false)
+                        .child(icon(I::Map, 15.))
+                        .child(crate::strings::map::MAP)
+                        .on_click(cx.listener(|s, _, w, cx| s.show_map(true, w, cx))),
                 );
         let mut header = palette.table_head().h(px(30.)).px(px(12.));
         for (index, title, size) in [

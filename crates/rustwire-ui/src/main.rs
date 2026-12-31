@@ -160,6 +160,8 @@ struct Launch {
     #[cfg(target_os = "macos")]
     start_page: Option<state::Page>,
     #[cfg(target_os = "macos")]
+    start_map: bool,
+    #[cfg(target_os = "macos")]
     record: bool,
 }
 
@@ -176,8 +178,9 @@ impl Launch {
                 launch.library = Some(path.into());
             }
             #[cfg(target_os = "macos")]
-            if arg == "--processes" {
+            if arg == "--processes" || arg == "--map" {
                 launch.start_page = Some(state::Page::Connections);
+                launch.start_map = arg == "--map";
             }
             #[cfg(target_os = "macos")]
             if arg == "--hosts" {
@@ -226,7 +229,10 @@ fn open_main_window(cx: &mut App, launch: Launch) {
         }
         #[cfg(target_os = "macos")]
         if !testing {
-            desktop.update(cx, |desktop, _| desktop.start_page = launch.start_page);
+            desktop.update(cx, |desktop, _| {
+                desktop.start_page = launch.start_page;
+                desktop.start_map = launch.start_map;
+            });
         }
         #[cfg(feature = "ui-qa")]
         qa::run(desktop.clone(), window, cx);

@@ -106,6 +106,7 @@ struct Route {
     index: usize,
     hosts: bool,
     processes: bool,
+    map: bool,
     calendar: bool,
     details: bool,
     socket: bool,
@@ -170,7 +171,8 @@ impl Motion {
         let old = old.unwrap_or(route);
         let different = old.page != route.page;
         let both_charts = route.chart() && old.chart();
-        let switching_list = !different && old.processes != route.processes;
+        let switching_list =
+            !different && (old.processes != route.processes || old.map != route.map);
         if immediate {
             self.enter.snap(0.);
             self.ranking.snap(1.);
@@ -189,7 +191,7 @@ impl Motion {
                 let forward = if different {
                     route.index > old.index
                 } else {
-                    route.processes
+                    route.map || route.processes && !old.map
                 };
                 self.enter
                     .play(if forward { 14. } else { -14. }, 0., now, REVEAL);
@@ -297,6 +299,7 @@ impl Desktop {
             index: crate::navigation::tab_index(self.page),
             hosts: chart && self.filter.hosts,
             processes,
+            map: self.page == Page::Connections && self.connections.in_map(),
             calendar: chart && self.custom && self.current.is_some(),
             details: chart && self.panel,
             socket: !processes
@@ -340,6 +343,7 @@ mod tests {
             index: crate::navigation::tab_index(page),
             hosts: page == Page::Hosts,
             processes: false,
+            map: false,
             calendar: false,
             details: false,
             socket: false,

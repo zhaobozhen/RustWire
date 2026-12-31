@@ -2,6 +2,7 @@ use crate::strings::{common, connections as text};
 mod groups;
 #[cfg(target_os = "macos")]
 mod macos;
+pub(crate) mod map;
 pub use groups::Options;
 use groups::{Group, Item};
 
@@ -22,6 +23,7 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct Connections {
     pub table: Snapshot,
+    pub(crate) map: map::Map,
     #[cfg(target_os = "macos")]
     mac: macos::Session,
     fault: Option<&'static str>,
@@ -128,6 +130,15 @@ impl Connections {
             })
             .collect::<Vec<_>>();
         let rows = &self.table.rows;
+        if self.map.shown {
+            // A folded list must not drop its hidden members from the map.
+            // Rebuild sorted rows only when returning to the list.
+            self.matched = matches.len();
+            self.visible.clear();
+            self.groups.clear();
+            self.map.collect(matches.iter().map(|&i| &rows[i]));
+            return;
+        }
         matches.sort_unstable_by(|&i, &j| {
             let x = &rows[i];
             let y = &rows[j];
@@ -152,6 +163,7 @@ impl Connections {
     }
     pub fn search(&mut self, term: &str) {
         self.cancel_lookup();
+        self.map.clear();
         self.query = term.trim().to_owned();
         self.active_group = None;
         self.folded.clear();
@@ -160,6 +172,9 @@ impl Connections {
         self.filter();
     }
     pub fn replace(&mut self, table: Snapshot, rates: bool) {
+        if table.rows.is_empty() {
+            self.map.clear();
+        }
         if let Some(prev) = &self.picked {
             if let Some(row) = table
                 .rows
@@ -249,6 +264,10 @@ impl Desktop {
         .detach()
     }
     pub fn connection_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.in_map() {
+            self.map_back(w, cx);
+            return;
+        }
         self.connections.cancel_lookup();
         #[cfg(target_os = "macos")]
         if self.connections.picked.is_none() && self.connections.mac.scope.is_some() {
@@ -266,6 +285,10 @@ impl Desktop {
         cx.notify()
     }
     pub fn connection_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.in_map() && key != "space" {
+            self.map_key(key, cx);
+            return;
+        }
         #[cfg(target_os = "macos")]
         if self.connections.mac.show && key != "space" {
             self.process_key(key, w, cx);
@@ -296,6 +319,7 @@ impl Desktop {
         if self.connections.paused {
             self.connections.cancel();
         } else {
+            self.connections.map.invalidate_speed();
             self.refresh_connections(true, cx);
         }
         cx.notify();
@@ -545,10 +569,14 @@ impl Desktop {
             .h(px(46.))
             .px(px(12.))
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text::connections(count(m.visible() as i64)))
-                    .mr(px(8.)),
+                p.button("connection-list", !m.in_map())
+                    .when(width < 760., |s| s.px(px(5.)))
+                    .child(if width > 720. {
+                        text::connections(count(m.visible() as i64))
+                    } else {
+                        common::CONNECTIONS.to_owned()
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| s.show_map(false, w, cx))),
             );
         #[cfg(target_os = "macos")]
         {
@@ -561,30 +589,45 @@ impl Desktop {
                 cx.listener(|desktop, _, window, cx| desktop.show_processes(window, cx)),
             ));
         }
+        toolbar = toolbar
+            .child(
+                p.button("world", m.in_map())
+                    .when(width > 765., |b| b.child(icon(I::Map, 15.)))
+                    .child(crate::strings::map::MAP)
+                    .tooltip(move |w, cx| LabelTip::new(crate::strings::map::SHOW).build(w, cx))
+                    .on_click(
+                        cx.listener(|s, _, w, cx| s.show_map(!s.connections.in_map(), w, cx)),
+                    ),
+            )
+            .child(p.sep());
         for (i, name) in [common::ALL, "TCP", "UDP", text::LISTEN, text::ESTABLISHED]
             .into_iter()
             .enumerate()
         {
-            toolbar = toolbar.child(p.button(("kind", i), m.mode == i).child(name).on_click(
-                cx.listener(move |s, _, _, cx| {
-                    let c = &mut s.connections;
-                    c.mode = i;
-                    c.search(&c.query.clone());
-                    cx.notify();
-                }),
-            ))
+            toolbar = toolbar.child(
+                p.button(("kind", i), m.mode == i)
+                    .when(width < 760., |b| b.px(px(5.)))
+                    .child(name)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let c = &mut s.connections;
+                        c.mode = i;
+                        c.search(&c.query.clone());
+                        cx.notify();
+                    })),
+            )
         }
         toolbar = toolbar
-            .child(p.sep().mx(px(6.)))
-            .child(
-                p.glyph(
-                    "group-sockets",
-                    I::ListTree,
-                    crate::TIP_GROUP,
-                    m.options.grouped,
+            .when(!m.in_map(), |toolbar| {
+                toolbar.child(p.sep().mx(px(4.))).child(
+                    p.glyph(
+                        "group-sockets",
+                        I::ListTree,
+                        crate::TIP_GROUP,
+                        m.options.grouped,
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.toggle_connection_groups(w, cx))),
                 )
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_connection_groups(w, cx))),
-            )
+            })
             .child(
                 p.glyph(
                     "unowned-sockets",
@@ -601,6 +644,36 @@ impl Desktop {
                 })),
             );
         toolbar = self.refresh_controls(toolbar, p, width, cx);
+        #[cfg(target_os = "macos")]
+        let toolbar =
+            col()
+                .flex_shrink_0()
+                .child(toolbar)
+                .when_some(m.mac.scope.as_ref(), |panel, scope| {
+                    panel.child(
+                        row()
+                            .px(px(12.))
+                            .pb(px(6.))
+                            .gap(px(8.))
+                            .child(
+                                p.button("all-processes", true)
+                                    .child(crate::strings::macos::BACK_TO_PROCESSES)
+                                    .on_click(cx.listener(|desktop, _, window, cx| {
+                                        desktop.show_processes(window, cx)
+                                    })),
+                            )
+                            .child(label(format!("{}  ·  PID {}", scope.name, scope.pid), p.fg))
+                            .when(
+                                !m.mac.processes.iter().any(|item| {
+                                    item.app.pid == scope.pid && item.app.created == scope.created
+                                }),
+                                |line| line.child(label(crate::strings::macos::GONE, p.warning)),
+                            ),
+                    )
+                });
+        if m.in_map() {
+            return self.map_page(p, width, toolbar, cx);
+        }
         let mut header = p.table_head().h(px(30.)).px(px(11.));
         let cols = std::iter::once((Column::App, 0.)).chain(connection_columns(work));
         for (index, w) in cols {
@@ -725,33 +798,6 @@ impl Desktop {
         } else {
             crate::strings::macos::UNRECORDED
         };
-        #[cfg(target_os = "macos")]
-        let toolbar =
-            col()
-                .flex_shrink_0()
-                .child(toolbar)
-                .when_some(m.mac.scope.as_ref(), |panel, scope| {
-                    panel.child(
-                        row()
-                            .px(px(12.))
-                            .pb(px(6.))
-                            .gap(px(8.))
-                            .child(
-                                p.button("all-processes", true)
-                                    .child(crate::strings::macos::BACK_TO_PROCESSES)
-                                    .on_click(cx.listener(|desktop, _, window, cx| {
-                                        desktop.show_processes(window, cx)
-                                    })),
-                            )
-                            .child(label(format!("{}  ·  PID {}", scope.name, scope.pid), p.fg))
-                            .when(
-                                !m.mac.processes.iter().any(|item| {
-                                    item.app.pid == scope.pid && item.app.created == scope.created
-                                }),
-                                |line| line.child(label(crate::strings::macos::GONE, p.warning)),
-                            ),
-                    )
-                });
         p.panel()
             .flex()
             .flex_col()

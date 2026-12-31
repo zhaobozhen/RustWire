@@ -617,6 +617,16 @@ pub(super) async fn exercise(
             },
         )
         .await;
+        cx.update(|window, app| entity.update(app, |s, cx| s.show_map(true, window, cx)))
+            .unwrap();
+        check(
+            cx,
+            entity,
+            &mut report,
+            "real connection map reconciles matched sockets without capturing addresses",
+            crate::connections::map::qa::reconciles,
+        )
+        .await;
         key(cx, "space");
         check(
             cx,
@@ -624,6 +634,15 @@ pub(super) async fn exercise(
             &mut report,
             "pause connection updates",
             |desktop| desktop.connections.paused && !desktop.connections.loading,
+        )
+        .await;
+        key(cx, "escape");
+        check(
+            cx,
+            entity,
+            &mut report,
+            "map closes to same paused snapshot",
+            |s| s.connections.paused && !s.connections.in_map(),
         )
         .await;
         key(cx, "space");

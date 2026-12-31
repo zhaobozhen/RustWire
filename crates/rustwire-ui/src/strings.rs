@@ -14,6 +14,7 @@ pub mod library;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod management;
+pub mod map;
 #[cfg(target_os = "macos")]
 pub mod menu;
 pub mod monitor;

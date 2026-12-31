@@ -178,6 +178,9 @@ impl Connections {
 
 impl Desktop {
     pub(crate) fn toggle_connection_groups(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.in_map() {
+            return;
+        }
         self.connections.options.grouped = !self.connections.options.grouped;
         self.connections.search(&self.connections.query.clone());
         self.focus.focus(w, cx);

@@ -466,6 +466,10 @@ impl Desktop {
             return;
         }
         if self.page == Page::Connections {
+            // A paused map freezes its sockets, not the position of the Sun.
+            if self.connections.daylight_due() {
+                cx.notify();
+            }
             self.refresh_connections(false, cx);
             return;
         }

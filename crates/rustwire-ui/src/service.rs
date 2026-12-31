@@ -347,7 +347,7 @@ mod imp {
             self.monitor.fault.clear();
             self.monitor.started = false;
             self.monitor.stopped = stopped;
-            self.connections.stop_observing();
+            self.connections.stop_observing(cx);
             if !stopped {
                 self.watch(window, cx);
                 if self.page == Page::Connections {

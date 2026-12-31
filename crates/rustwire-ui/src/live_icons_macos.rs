@@ -182,6 +182,9 @@ impl LiveIcons {
 
 impl Desktop {
     pub fn refresh_live_icons(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Connections && self.connections.in_map() {
+            return;
+        }
         if self.live_icons.loading {
             self.live_icons.pending = true;
             return;

@@ -33,3 +33,22 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+World map
+
+Made with Natural Earth (https://www.naturalearthdata.com/).
+Public domain. https://www.naturalearthdata.com/about/terms-of-use/
+The offline map uses Land 1:110m (4.1.0) and Admin 0 Boundary Lines Land
+1:110m (5.1.0), converted to a 0.1-degree equirectangular SVG.
+Reference points use the first LABEL_X, LABEL_Y per ISO_A2_EH from Admin 0
+Countries 1:10m (5.1.1), filled from Map Units 1:10m (5.1.1) for remaining
+DB-IP codes. These map labels do not identify the location of a server.
+The display is illustrative and does not imply a claim about any boundary.
+
+IANA time zone database
+Public-domain reference coordinates from https://data.iana.org/time-zones/tzdb/zone.tab
+These are representative points, not device locations. Coordinates in
+places.tsv are longitude, latitude rounded to 0.001 degrees.
+
+Solar coordinates based on the US Naval Observatory approximation.
+https://aa.usno.navy.mil/faq/sun_approx

@@ -106,7 +106,7 @@ impl Region {
         ip.map_or(Self::Unknown, Self::locate)
     }
 
-    fn locate(ip: IpAddr) -> Self {
+    pub(crate) fn locate(ip: IpAddr) -> Self {
         let ip = ip.to_canonical();
         if ip.is_loopback() {
             return Self::Loopback;

@@ -383,6 +383,9 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.prefs.side = true;
                             s.prefs.layout.expanded = true;
                         }
+                        "world" | "world-paused" | "world-empty" | "world-fault" | "world-motion" | "world-static" | "world-keys" | "world-focus" => {
+                            crate::connections::map::qa::fixtures(s, window, cx, &scene);
+                        }
                         "hosts" => s.change_page(Page::Hosts, window, cx),
                         "regions" | "region-detail" | "region-search" => {
                             s.accent_note = "合成数据 · 远端地址".into();
@@ -514,6 +517,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     "SKIP windows-only service simulation".into()
                 };
                 std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            if scene.starts_with("world") {
+                let report=crate::connections::map::qa::exercise(cx,&entity,&scene,&folder).await;
+                std::fs::write(folder.join("tests.log"),report).unwrap();
             }
             if scene == "region-search" {
                 settle(cx, &entity).await;
@@ -725,7 +732,7 @@ fn region_report(s: &mut Desktop, detail: bool, cx: &mut Context<Desktop>) -> St
     report
 }
 
-fn send_key(cx: &mut AsyncWindowContext, raw: &str) {
+pub(crate) fn send_key(cx: &mut AsyncWindowContext, raw: &str) {
     let stroke = if cfg!(target_os = "macos") {
         let key = if let Some(rest) = raw.strip_prefix("ctrl-") {
             format!("cmd-{rest}")
@@ -740,7 +747,7 @@ fn send_key(cx: &mut AsyncWindowContext, raw: &str) {
     cx.update(|w, cx| w.dispatch_keystroke(stroke, cx)).unwrap();
 }
 
-async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
+pub(crate) async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
     for _ in 0..500 {
         cx.background_executor()
             .timer(Duration::from_millis(30))
