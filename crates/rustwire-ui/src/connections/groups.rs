@@ -1,6 +1,7 @@
 //! Group the already filtered/sorted connection table. Group order is the
 //! first occurrence in that table. Never group by PID or by basename alone.
 use super::Connections;
+use crate::strings::connections as text;
 use crate::{skin::*, state::Desktop};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
@@ -249,11 +250,7 @@ impl Desktop {
                     } else {
                         I::ChevronRight
                     },
-                    if g.open {
-                        "折叠 · ←"
-                    } else {
-                        "展开 · →"
-                    },
+                    if g.open { text::COLLAPSE } else { text::EXPAND },
                     false,
                 )
                 .w(px(24.))
@@ -279,7 +276,7 @@ impl Desktop {
                         s.tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
                     }),
             )
-            .child(label(format!("{} 条", count), p.muted).flex_shrink_0())
+            .child(label(text::socket_count(count), p.muted).flex_shrink_0())
             .child(fill_space())
             .when(width > 720., |s| {
                 s.child(
@@ -287,7 +284,7 @@ impl Desktop {
                 )
             })
             .child(label(
-                format!("{} 已建立", g.established),
+                text::established_count(g.established),
                 if g.established > 0 {
                     p.down_text
                 } else {

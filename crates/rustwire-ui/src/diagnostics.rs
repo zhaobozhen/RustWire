@@ -1,5 +1,6 @@
 //! User-requested diagnostics are built from a short allowlist. Never copy
 //! process names, addresses, interface names, paths, job messages or raw errors.
+use crate::strings::{common, diagnostics as text};
 use crate::{
     format::*,
     monitor::Monitor,
@@ -10,7 +11,7 @@ use gpui::{prelude::*, *};
 use gpui_kit_assets::IconName as I;
 use std::fmt::Display;
 
-const UNKNOWN: &str = "未提供";
+const UNKNOWN: &str = text::MISSING;
 fn number<T: Display>(x: Option<T>) -> String {
     x.map_or_else(|| UNKNOWN.into(), |n| n.to_string())
 }
@@ -33,7 +34,7 @@ impl Monitor {
     fn diagnostic_rows(&self) -> Vec<(&'static str, String)> {
         let s = &self.status;
         let mut rows = vec![(
-            "桌面端",
+            text::DESKTOP,
             format!(
                 "RustWire {} · {}",
                 env!("CARGO_PKG_VERSION"),
@@ -43,106 +44,104 @@ impl Monitor {
         #[cfg(target_os = "macos")]
         if !self.available {
             let status = if self.stopped {
-                "已停止"
+                crate::strings::macos::STOPPED
             } else if !self.fault.is_empty() {
-                "网卡读数不可用"
+                text::NO_ADAPTERS
             } else if !self.started {
-                "等待采样"
+                text::WAITING
             } else {
-                "已开启"
+                common::ENABLED
             };
-            rows.push(("实时观测", status.into()));
+            rows.push((common::OBSERVATION, status.into()));
             rows.push((
-                "网卡读数",
-                format!(
-                    "{} / {} 有效",
+                crate::strings::macos::ADAPTER_SAMPLE,
+                crate::strings::macos::valid(
                     s.interfaces.iter().filter(|nic| nic.valid).count(),
-                    s.interfaces.len()
+                    s.interfaces.len(),
                 ),
             ));
             rows.push((
-                "连接快照",
+                common::SNAPSHOT,
                 if self.stopped {
-                    "已停止"
+                    crate::strings::macos::STOPPED
                 } else if self.record.active() {
-                    "记录期间每秒采样"
+                    crate::strings::macos::RECORDING_CADENCE
                 } else {
-                    "仅打开连接页时读取"
+                    crate::strings::macos::CONNECTIONS_ONLY
                 }
                 .into(),
             ));
             let last = &self.record.latest;
-            rows.push(("本机历史", self.record.message()));
+            rows.push((crate::strings::macos::HISTORY, self.record.message()));
             if let Some((_, end)) = last.bounds {
-                rows.push(("最近提交", stamp(end)));
+                rows.push((common::LAST_COMMIT, stamp(end)));
             }
             if self.record.active() || last.writes != 0 {
                 rows.push((
-                    "本次记录",
-                    format!("已写入 {} 段 · 中断 {} 次", last.writes, last.interrupted),
+                    crate::strings::macos::CURRENT_SESSION,
+                    crate::strings::macos::session_totals(last.writes, last.interrupted),
                 ));
             }
             return rows;
         }
         if !self.available {
             let state = match self.fault.as_str() {
-                "服务未安装" | "服务已停止" | "服务访问受限" | "服务协议不兼容" | "协议不兼容" => {
-                    self.fault.as_str()
-                }
-                _ => "服务未连接",
+                common::NOT_INSTALLED
+                | common::SERVICE_STOPPED
+                | common::RESTRICTED
+                | common::SERVICE_INCOMPATIBLE
+                | common::PROTOCOL_INCOMPATIBLE => self.fault.as_str(),
+                _ => common::SERVICE_DISCONNECTED,
             };
-            rows.push(("后台服务", state.to_string()));
+            rows.push((common::BACKGROUND_SERVICE, state.to_string()));
             return rows;
         }
         rows.push((
-            "后台服务",
+            common::BACKGROUND_SERVICE,
             format!(
                 "{} · {}",
                 version(&s.version),
                 if s.store_error {
-                    "写入异常".into()
+                    text::WRITE_ERROR.into()
                 } else {
                     s.state.description()
                 }
             ),
         ));
-        rows.push(("启动时间", stamp(s.service_started)));
+        rows.push((text::STARTED, stamp(s.service_started)));
         rows.push((
-            "采样进度",
-            format!("第 {} 次 · 已写入 {} 条", s.generation, s.stored_rows),
+            common::SAMPLE_PROGRESS,
+            text::counts(s.generation, s.stored_rows),
         ));
         rows.push((
-            "进程归因",
+            text::ATTRIBUTION,
             if s.process_events {
-                "进程事件与系统快照"
+                text::EVENTS_AND_SNAPSHOT
             } else {
-                "系统快照；短时进程可能无法归因"
+                text::SNAPSHOT_ONLY
             }
             .into(),
         ));
         rows.push((
-            "DNS 候选",
+            text::DNS_CANDIDATES,
             if s.dns_available {
-                "系统事件可用"
+                text::AVAILABLE
             } else if s.version.starts_with("0.2.") {
-                "旧版服务不支持"
+                text::LEGACY_UNSUPPORTED
             } else {
-                "当前不可用"
+                text::UNAVAILABLE
             }
             .into(),
         ));
         rows.push((
-            "最近提交",
+            common::LAST_COMMIT,
             s.committed_at.map(stamp).unwrap_or_else(|| UNKNOWN.into()),
         ));
         rows.push((
-            "写入队列",
-            format!("待写 {} · 未写入 {}", number(s.pending), number(s.unsaved)),
+            text::QUEUE,
+            text::queue_depth(number(s.pending), number(s.unsaved)),
         ));
-        rows.push((
-            "本次丢失",
-            format!("ETW {} 个事件 · 队列溢出 {} 批", s.lost, s.dropped),
-        ));
+        rows.push((text::LOSS, text::drops(s.lost, s.dropped)));
         rows
     }
     fn summary(&self) -> String {
@@ -183,15 +182,15 @@ impl Desktop {
             row()
                 .gap(px(8.))
                 .mt(px(4.))
-                .child(label("仅含本机状态，不含应用名、端点或路径", p.muted))
+                .child(label(text::PRIVACY, p.muted))
                 .child(fill_space())
                 .child(
                     p.button("copy-health", false)
                         .child(icon(I::Copy, 14.))
-                        .child("复制摘要")
+                        .child(text::COPY)
                         .on_click(cx.listener(|s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(s.monitor.summary()));
-                            s.toast("诊断摘要已复制", cx);
+                            s.toast(text::COPIED, cx);
                         })),
                 ),
         )

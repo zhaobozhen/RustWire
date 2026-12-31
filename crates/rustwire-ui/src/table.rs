@@ -1,3 +1,4 @@
+use crate::strings::{common, table as text};
 use crate::{
     format::*,
     skin::*,
@@ -72,14 +73,14 @@ impl Desktop {
             (
                 3,
                 if self.filter.hosts {
-                    "远程主机"
+                    text::REMOTE_HOST
                 } else {
-                    "应用名称"
+                    text::APP_NAME
                 },
             ),
-            (1, "下载"),
-            (2, "上传"),
-            (0, "合计"),
+            (1, common::DOWNLOAD),
+            (2, common::UPLOAD),
+            (0, common::TOTAL),
         ] {
             if !layout.both && (id == 1 || id == 2) {
                 continue;
@@ -123,7 +124,7 @@ impl Desktop {
         }
         if layout.ratio {
             head = head.child(
-                label("占比", p.muted)
+                label(text::SHARE, p.muted)
                     .w(px(SHARE_WIDTH))
                     .flex_shrink_0()
                     .pr(px(10.))
@@ -276,7 +277,7 @@ impl Desktop {
         if self.view.more || page != 0 {
             nav = nav
                 .child(
-                    p.glyph("prev-page", I::ChevronLeft, "上一页", false)
+                    p.glyph("prev-page", I::ChevronLeft, common::PREVIOUS_PAGE, false)
                         .when(page == 0, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if page > 0 {
@@ -290,7 +291,7 @@ impl Desktop {
                     p.muted,
                 ))
                 .child(
-                    p.glyph("next-page", I::ChevronRight, "下一页", false)
+                    p.glyph("next-page", I::ChevronRight, common::NEXT_PAGE, false)
                         .when(!self.view.more, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(|s, _, _, cx| {
                             if s.view.more {
@@ -315,7 +316,9 @@ impl Desktop {
             .px(px(14.))
             .py(px(10.))
             .gap(px(10.));
-        let name = row_data.map(|e| e.name.as_str()).unwrap_or("所选区间");
+        let name = row_data
+            .map(|e| e.name.as_str())
+            .unwrap_or(text::SELECTED_RANGE);
         let title_icon = match row_data {
             Some(e) if e.host.is_some() => I::Globe,
             Some(_) => I::AppWindow,
@@ -325,13 +328,7 @@ impl Desktop {
             .map(|e| format!("{}\n{}", e.name, e.detail))
             .unwrap_or_else(|| {
                 let (a, z) = self.range();
-                format!(
-                    "{} / {}\n下载 {} B\n上传 {} B",
-                    stamp(a),
-                    stamp(z),
-                    self.view.rx,
-                    self.view.tx
-                )
+                text::copy_range(stamp(a), stamp(z), self.view.rx, self.view.tx)
             });
         panel = panel.child(
             row()
@@ -356,15 +353,15 @@ impl Desktop {
                         .child(name.to_owned()),
                 )
                 .child(
-                    p.glyph("copy-detail", I::Copy, "复制详情", false)
+                    p.glyph("copy-detail", I::Copy, common::COPY_DETAIL, false)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                            s.toast("已复制", cx);
+                            s.toast(common::COPIED, cx);
                             cx.notify()
                         })),
                 )
                 .child(
-                    p.glyph("close-detail", I::X, "关闭详情", false)
+                    p.glyph("close-detail", I::X, common::CLOSE_DETAIL, false)
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
                 ),
         );
@@ -383,9 +380,9 @@ impl Desktop {
                     p.button("drill", true)
                         .child(icon(I::ListFilter, 14.))
                         .child(if e.app.is_some() {
-                            "仅看该应用与关联主机"
+                            text::APP_DRILL
                         } else {
-                            "仅看该主机与关联应用"
+                            text::HOST_DRILL
                         })
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.drill(s.selected.and_then(|i| s.view.rows.get(i)).cloned(), w, cx)
@@ -398,12 +395,12 @@ impl Desktop {
                         .gap(px(2.))
                         .child(label(
                             if e.app.is_some() {
-                                "应用路径"
+                                text::APP_PATH
                             } else {
                                 if self.is_native() {
-                                    "候选域名与解析时间"
+                                    text::DNS_CANDIDATES
                                 } else {
-                                    "备份中的域名映射"
+                                    text::BACKUP_DNS
                                 }
                             },
                             p.muted,
@@ -414,9 +411,9 @@ impl Desktop {
         } else {
             let (a, z) = self.range();
             for (name, v) in [
-                ("起始时间", stamp(a)),
-                ("结束时间", stamp(z)),
-                ("有记录", duration(self.view.covered)),
+                (common::START_TIME, stamp(a)),
+                (common::END_TIME, stamp(z)),
+                (text::RECORDED, duration(self.view.covered)),
             ] {
                 panel = panel.child(row().justify_between().child(label(name, p.muted)).child(v))
             }
@@ -426,7 +423,7 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(label("区间合计", p.muted))
+                    .child(label(common::RANGE_TOTAL, p.muted))
                     .child(
                         div()
                             .text_size(px(16.))
@@ -443,7 +440,7 @@ impl Desktop {
                     .bg(if bytes > 0. { p.teal } else { p.stroke })
                     .child(div().h_full().w(relative(frac)).bg(p.blue)),
             );
-        for (name, ink, v) in [("下载", p.blue, rx), ("上传", p.teal, tx)] {
+        for (name, ink, v) in [(common::DOWNLOAD, p.blue, rx), (common::UPLOAD, p.teal, tx)] {
             panel = panel.child(
                 row()
                     .gap(px(6.))
@@ -456,19 +453,19 @@ impl Desktop {
         if let Some(entry) = row_data {
             panel = panel.child(p.line());
             match &self.detail {
-                None => panel = panel.child(label("正在读取明细…", p.muted)),
+                None => panel = panel.child(label(text::READING_DETAIL, p.muted)),
                 Some(Err(e)) => panel = panel.child(label(e.clone(), p.warning)),
                 Some(Ok(d)) => {
                     for (title, text) in [
-                        ("首条记录", stamp(d.first)),
-                        ("末段截止", stamp(d.end)),
+                        (text::FIRST, stamp(d.first)),
+                        (text::LAST, stamp(d.end)),
                         (
                             if entry.app.is_some() {
-                                "关联主机"
+                                text::HOSTS
                             } else {
-                                "关联应用"
+                                text::APPS
                             },
-                            format!("{} 个", d.peers),
+                            text::item_count(d.peers),
                         ),
                     ] {
                         panel = panel.child(
@@ -481,13 +478,14 @@ impl Desktop {
                     panel = panel.child(p.line()).child(
                         row()
                             .justify_between()
-                            .child(label("远程端口 / 协议编号", p.muted))
-                            .child(label("流量", p.muted)),
+                            .child(label(text::PORTS, p.muted))
+                            .child(label(common::TRAFFIC, p.muted)),
                     );
                     for port in &d.endpoints {
                         let key = format!(
                             "{} / #{}",
-                            port.number.map_or_else(|| "未知".into(), |v| v.to_string()),
+                            port.number
+                                .map_or_else(|| common::UNKNOWN.into(), |v| v.to_string()),
                             port.protocol.map_or_else(|| "?".into(), |v| v.to_string())
                         );
                         panel = panel.child(
@@ -515,16 +513,16 @@ impl Desktop {
         if space > 488. {
             toolbar = toolbar.child(div().font_weight(FontWeight::SEMIBOLD).mr(px(9.)).child(
                 if self.page == Page::History {
-                    "区间用量"
+                    text::USAGE
                 } else if hosts {
-                    "主机排行"
+                    text::HOST_RANKING
                 } else {
-                    "应用排行"
+                    text::APP_RANKING
                 },
             ));
         }
         if self.page == Page::History {
-            for (id, caption) in [(false, "应用"), (true, "主机")] {
+            for (id, caption) in [(false, common::APPS), (true, common::HOSTS)] {
                 let active = id == hosts;
                 toolbar = toolbar.child(
                     p.button(("table-view", id as usize), active)
@@ -536,21 +534,16 @@ impl Desktop {
             }
         }
         toolbar = toolbar
-            .child(label(format!("{} 项", count(self.view.matches as i64)), p.muted).ml(px(8.)))
+            .child(label(text::rows(count(self.view.matches as i64)), p.muted).ml(px(8.)))
             .child(fill_space());
         if space > 760. && !self.busy {
-            toolbar = toolbar.child(label("单击详情 · 双击反查", p.muted).mr(px(7.)));
+            toolbar = toolbar.child(label(text::DRILL_HINT, p.muted).mr(px(7.)));
         }
         toolbar = toolbar.child(self.page_buttons(p, cx));
         if space > 435. || !self.view.more && self.filter.page == 0 {
             toolbar = toolbar.child(
-                p.glyph(
-                    "export-usage",
-                    I::Download,
-                    "将当前筛选的所有页导出为 CSV",
-                    false,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.export_csv(w, cx))),
+                p.glyph("export-usage", I::Download, text::EXPORT, false)
+                    .on_click(cx.listener(|s, _, w, cx| s.export_csv(w, cx))),
             );
         }
         let mut main = col()
@@ -561,15 +554,15 @@ impl Desktop {
             .child(self.rank_head(p, layout, cx));
         if self.view.rows.is_empty() || !self.error.is_empty() {
             let message = if self.busy {
-                "查询中…"
+                text::QUERYING
             } else if !self.error.is_empty() {
                 &self.error
             } else if !self.filter.search.is_empty() {
-                "没有匹配项，按 Esc 清除搜索"
+                text::NO_RESULTS
             } else if cfg!(target_os = "macos") && self.is_native() && self.view.covered == 0 {
-                "该区间没有可比较的快照"
+                text::MISSING_SAMPLES
             } else {
-                "该区间没有流量记录"
+                text::NO_TRAFFIC
             };
             main = main.child(
                 row()

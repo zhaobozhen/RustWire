@@ -1,6 +1,7 @@
 //! User-file operations stay in the unelevated viewer. Service maintenance is
 //! a typed operation on service-owned snapshot IDs, never a user-provided path.
 use crate::call;
+use crate::strings::{common, management as text};
 use crate::{
     format::*,
     library,
@@ -21,6 +22,10 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+// Persisted service identifiers. UI translations must never change a data match.
+const BACKUP_REASON: &str = "备份";
+const ROLLBACK_REASON: &str = "服务回退点";
+
 #[derive(Default)]
 pub struct Management {
     pub(crate) backups: Vec<Backup>,
@@ -39,11 +44,11 @@ fn output(path: &Path, extension: &str) -> Result<NamedTempFile> {
         path.extension()
             .and_then(|v| v.to_str())
             .is_some_and(|s| s.eq_ignore_ascii_case(extension)),
-        "输出文件类型不正确"
+        text::EXTENSION
     );
-    ensure!(!path.try_exists()?, "目标已存在，不会覆盖");
+    ensure!(!path.try_exists()?, text::EXISTS);
     Ok(NamedTempFile::new_in(
-        path.parent().context("目标目录不存在")?,
+        path.parent().context(text::NO_TARGET_DIR)?,
     )?)
 }
 
@@ -64,27 +69,24 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
     tmp.write_all(&[0xef, 0xbb, 0xbf])?;
     let mut writer = csv::Writer::from_writer(tmp.as_file_mut());
     writer.write_record([
-        "起始 UTC 秒",
-        "结束 UTC 秒（不含）",
-        "来源",
-        "维度",
-        "名称",
-        "应用 ID",
-        "详情",
-        "下载字节",
-        "上传字节",
+        text::START_UTC,
+        text::END_UTC,
+        text::SOURCE,
+        text::DIMENSION,
+        text::NAME,
+        text::APP_ID,
+        text::DETAIL,
+        text::RX_BYTES,
+        text::TX_BYTES,
     ])?;
     filter.page = 0;
     let mut count = 0;
     let mut first = None;
     loop {
-        ensure!(!stop.load(Ordering::Relaxed), "导出已取消");
+        ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
         let view = origin.data(&filter, stop)?;
         let signature = (view.rx, view.tx, view.range, view.matches);
-        ensure!(
-            first.is_none_or(|v| v == signature),
-            "导出期间数据已变化，请暂停跟随后重试"
-        );
+        ensure!(first.is_none_or(|v| v == signature), text::CHANGED);
         first = Some(signature);
         for item in &view.rows {
             writer.write_record([
@@ -95,10 +97,15 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
                     Origin::Native { .. } => "RustWire".to_owned(),
                     #[cfg(target_os = "macos")]
                     Origin::Observed(_, kind) => {
-                        format!("macOS nettop 快照差值 · {}", kind.label())
+                        crate::strings::macos::observed(crate::strings::macos::source(*kind))
                     }
                 },
-                if filter.hosts { "主机" } else { "应用" }.to_owned(),
+                if filter.hosts {
+                    common::HOSTS
+                } else {
+                    common::APPS
+                }
+                .to_owned(),
                 safe_cell(&item.name),
                 item.app.map(|id| id.to_string()).unwrap_or_default(),
                 safe_cell(&item.detail),
@@ -108,7 +115,7 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
             count += 1;
         }
         if !view.more {
-            ensure!(count == view.matches, "清单行数不一致");
+            ensure!(count == view.matches, text::ROW_COUNT);
             break;
         }
         filter.page += 1;
@@ -116,7 +123,7 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
     writer.flush()?;
     drop(writer);
     tmp.as_file().sync_all()?;
-    ensure!(!stop.load(Ordering::Relaxed), "导出已取消");
+    ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
     tmp.persist_noclobber(to).map_err(|e| e.error)?;
     Ok(count)
 }
@@ -127,12 +134,12 @@ fn duplicate(from: &Path, to: &Path) -> Result<String> {
     let mut tmp = output(to, "sqlite")?;
     let mut src = fs::File::open(from)?;
     let bytes = std::io::copy(&mut src, tmp.as_file_mut())?;
-    ensure!(bytes == src.metadata()?.len(), "校验未通过");
+    ensure!(bytes == src.metadata()?.len(), text::INVALID);
     tmp.as_file_mut().flush()?;
     tmp.as_file().sync_all()?;
     ensure!(
         query::identity(tmp.path())? == (id.clone(), span),
-        "批次校验失败"
+        text::BATCH_INVALID
     );
     summary(tmp.path())?;
     tmp.persist_noclobber(to).map_err(|e| e.error)?;
@@ -155,7 +162,7 @@ impl Desktop {
             return;
         }
         if self.busy || self.view.covered == 0 {
-            self.toast("请先选择有记录的区间", cx);
+            self.toast(text::CHOOSE_RANGE, cx);
             return;
         }
         self.monitor.follow = false;
@@ -189,8 +196,8 @@ impl Desktop {
             let _ = this.update(cx, |s, cx| {
                 s.management.writing = false;
                 let msg = match result {
-                    Ok(n) => format!("已导出 {n} 项"),
-                    Err(e) => format!("导出未完成：{e}"),
+                    Ok(n) => text::exported(n),
+                    Err(e) => text::export_failed(e),
                 };
                 s.toast(&msg, cx)
             });
@@ -222,8 +229,8 @@ impl Desktop {
             let _ = this.update(cx, |s, cx| {
                 s.management.writing = false;
                 s.management.message = match result {
-                    Ok(_) => "历史副本已保存并重新校验".into(),
-                    Err(e) => format!("备份未完成：{e}"),
+                    Ok(_) => text::COPY_SAVED.into(),
+                    Err(e) => text::backup_failed(e),
                 };
                 cx.notify()
             });
@@ -236,14 +243,14 @@ impl Desktop {
         }
         let root = self.library.root.clone();
         self.management.writing = true;
-        self.management.message = "正在校验历史副本".into();
+        self.management.message = text::CHECKING_COPY.into();
         cx.notify();
         let worker = cx.background_spawn(async move {
             let (id, _) = query::identity(&path)?;
             fs::create_dir_all(&root)?;
             let out = library::batch_path(&root, &id);
             if out.with_extension("withdrawn").try_exists()? {
-                bail!("该批次已撤销，请从列表恢复")
+                bail!(text::WITHDRAWN)
             }
             if out.try_exists()? {
                 summary(&out)?;
@@ -257,10 +264,10 @@ impl Desktop {
                 s.management.writing = false;
                 match result {
                     Ok(id) => {
-                        s.management.message = "历史库已恢复".into();
+                        s.management.message = text::RESTORED.into();
                         s.load_library(Some(s.library.root.clone()), Some(id), w, cx)
                     }
-                    Err(e) => s.management.message = format!("未恢复：{e}"),
+                    Err(e) => s.management.message = text::recovery_failed(e),
                 }
                 cx.notify()
             });
@@ -347,7 +354,7 @@ impl Desktop {
             && (!self.is_native() || self.busy || self.view.range != (*start, *end))
         {
             self.management.confirm = None;
-            self.management.message = "选区已变化，请重新确认本机记录范围。".into();
+            self.management.message = text::RANGE_CHANGED.into();
             cx.notify();
             return;
         }
@@ -366,7 +373,7 @@ impl Desktop {
                 match result {
                     Ok(Reply::Job(j)) => s.management.task = Some(j),
                     Err(e) => s.management.message = e.to_string(),
-                    _ => s.management.message = "服务响应不兼容".into(),
+                    _ => s.management.message = text::INCOMPATIBLE.into(),
                 }
                 cx.notify();
             });
@@ -393,13 +400,13 @@ impl Desktop {
         let mut title = row()
             .gap(px(8.))
             .child(icon(I::HardDrive, 17.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("数据管理"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::TITLE))
             .child(fill_space());
         if !self.modern_service() {
             let note = if self.monitor.available {
-                "当前服务仅支持查询；升级服务后可管理本机快照。"
+                text::LEGACY
             } else {
-                "启动新版服务后可管理本机快照。"
+                text::START_SERVICE
             };
             panel = panel
                 .child(title)
@@ -408,18 +415,10 @@ impl Desktop {
             let running = admin.waiting || admin.task.as_ref().is_some_and(|j| !j.finished);
             if let Some(op) = admin.confirm {
                 let msg = match op {
-                    Operation::Backup => "为本机采集库创建独立快照。".into(),
-                    Operation::Clear { start, end } => format!(
-                        "清理 {} 至 {} 的完整时间桶？会保留清理前的快照，不影响 GlassWire。",
-                        stamp(start),
-                        stamp(end)
-                    ),
-                    Operation::Restore { .. } => {
-                        "切换到这份快照？当前数据将作为另一份快照保留，不会与恢复数据相加。".into()
-                    }
-                    Operation::Forget { .. } => {
-                        "永久删除这份备份？此操作不能撤销，不影响当前采集库。".into()
-                    }
+                    Operation::Backup => text::BACKUP_PROMPT.into(),
+                    Operation::Clear { start, end } => text::clean_prompt(stamp(start), stamp(end)),
+                    Operation::Restore { .. } => text::SWITCH_PROMPT.into(),
+                    Operation::Forget { .. } => text::REMOVE_PROMPT.into(),
                 };
                 panel = panel
                     .child(title)
@@ -429,30 +428,32 @@ impl Desktop {
                             .gap(px(8.))
                             .child(
                                 p.primary("confirm-operation")
-                                    .child(format!("确认{}", op.name()))
+                                    .child(text::confirm(op.name()))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.admin_request(Request::Manage(op), cx)
                                     })),
                             )
-                            .child(p.button("cancel-operation", false).child("取消").on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    s.management.confirm = None;
-                                    cx.notify()
-                                }),
-                            )),
+                            .child(
+                                p.button("cancel-operation", false)
+                                    .child(common::CANCEL)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.management.confirm = None;
+                                        cx.notify()
+                                    })),
+                            ),
                     );
             } else {
                 if !running {
                     title = title.child(
                         p.button("snapshot-now", false)
                             .bg(p.raised)
-                            .child("备份本机库")
+                            .child(text::BACKUP)
                             .on_click(cx.listener(|s, _, _, cx| s.ask(Operation::Backup, cx))),
                     );
                     if self.is_native() && self.view.covered > 0 {
                         title = title.child(
                             p.button("clean-selection", false)
-                                .child("清理所选区间")
+                                .child(text::CLEAN)
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     let (start, end) = s.view.range;
                                     s.ask(Operation::Clear { start, end }, cx)
@@ -460,11 +461,12 @@ impl Desktop {
                         );
                     }
                 }
-                panel = panel
-                    .child(title)
-                    .child(div().text_color(p.muted).text_size(px(12.)).child(
-                    "本机快照由服务保存在受保护目录。清理只移除完整时间桶；切换前自动保留原库。",
-                ));
+                panel = panel.child(title).child(
+                    div()
+                        .text_color(p.muted)
+                        .text_size(px(12.))
+                        .child(text::DESCRIPTION),
+                );
                 if let Some(job) = &admin.task {
                     panel = panel.child(
                         row()
@@ -483,8 +485,9 @@ impl Desktop {
                                 r.child(format!("{}%", job.percent))
                                     .when(job.percent < 95, |r| {
                                         r.child(
-                                            p.button("stop-backup", false).child("取消").on_click(
-                                                cx.listener({
+                                            p.button("stop-backup", false)
+                                                .child(common::CANCEL)
+                                                .on_click(cx.listener({
                                                     let id = job.id;
                                                     move |s, _, _, cx| {
                                                         s.admin_request(
@@ -492,8 +495,7 @@ impl Desktop {
                                                             cx,
                                                         )
                                                     }
-                                                }),
-                                            ),
+                                                })),
                                         )
                                     })
                             }),
@@ -506,37 +508,43 @@ impl Desktop {
                             .gap(px(8.))
                             .child(stamp(b.created))
                             .child(label(
-                                if b.reason == "备份" {
-                                    "手动备份".into()
-                                } else if b.reason == "服务回退点" {
+                                if b.reason == BACKUP_REASON {
+                                    text::MANUAL_BACKUP.into()
+                                } else if b.reason == ROLLBACK_REASON {
                                     b.reason.clone()
                                 } else {
-                                    format!("{}前", b.reason)
+                                    text::before(&b.reason)
                                 },
                                 p.muted,
                             ))
                             .child(label(amount(b.bytes as f64), p.muted))
                             .when(width > 820., |s| {
-                                s.child(label(
-                                    format!("{} 至 {}", date(b.start), date(b.end)),
-                                    p.muted,
-                                ))
+                                s.child(label(common::range(date(b.start), date(b.end)), p.muted))
                             })
                             .child(fill_space())
                             .when(!running, |r| {
-                                r.child(p.button(("restore-set", i), false).child("恢复").on_click(
-                                    cx.listener(move |s, _, _, cx| {
-                                        s.ask(Operation::Restore { slot }, cx)
-                                    }),
-                                ))
+                                r.child(
+                                    p.button(("restore-set", i), false)
+                                        .child(common::RESTORE)
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.ask(Operation::Restore { slot }, cx)
+                                        })),
+                                )
                                 .when(
-                                    slot > 0 && b.reason != "服务回退点",
+                                    slot > 0 && b.reason != ROLLBACK_REASON,
                                     |r| {
                                         r.child(
-                                            p.glyph(("remove-set", i), I::Trash, "移除备份", false)
-                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                            p.glyph(
+                                                ("remove-set", i),
+                                                I::Trash,
+                                                text::REMOVE,
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |s, _, _, cx| {
                                                     s.ask(Operation::Forget { slot }, cx)
-                                                })),
+                                                }),
+                                            ),
                                         )
                                     },
                                 )
@@ -546,7 +554,7 @@ impl Desktop {
             }
         }
         if admin.writing {
-            panel = panel.child(label("正在处理文件…", p.accent))
+            panel = panel.child(label(text::WORKING, p.accent))
         } else if !admin.message.is_empty() {
             panel = panel.child(div().child(admin.message.clone()))
         }

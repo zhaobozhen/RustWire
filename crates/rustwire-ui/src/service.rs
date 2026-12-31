@@ -18,6 +18,7 @@ impl crate::state::Desktop {
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use crate::strings::{common, macos as text};
     use crate::{library::Batch, monitor::Origin, state::Transfer};
     use crate::{
         skin::*,
@@ -26,7 +27,7 @@ mod imp {
     use gpui::{prelude::*, *};
     use gpui_kit_assets::IconName as I;
     use rustwire_core::observation::TrafficKind;
-    use rustwire_service::recording::{History, Recorder, State};
+    use rustwire_service::recording::{History, Problem, Recorder, State};
 
     #[derive(Default)]
     pub struct Recording {
@@ -52,16 +53,16 @@ mod imp {
 
         pub fn message(&self) -> String {
             if let Some(problem) = self.latest.problem {
-                return problem.into();
+                return text::problem(problem).into();
             }
             if !self.active() {
-                return "本机快照 · 已停止记录".into();
+                return text::RECORDING_OFF.into();
             }
             if self.latest.committed.is_none() {
-                return "正在建立本机采样基线…".into();
+                return text::BASELINE.into();
             }
             if !self.fresh() {
-                return "等待新的本机快照…".into();
+                return text::WAITING.into();
             }
             if self
                 .latest
@@ -69,15 +70,9 @@ mod imp {
                 .as_ref()
                 .is_some_and(|sample| sample.table.missing > 0)
             {
-                return format!(
-                    "本机快照 · 已记录 {} 段 · 当前快照不完整",
-                    self.latest.writes
-                );
+                return text::incomplete(self.latest.writes);
             }
-            format!(
-                "本机快照 · 已记录 {} 段 · 短连接可能遗漏",
-                self.latest.writes
-            )
+            text::recording(self.latest.writes)
         }
 
         pub fn stop(&mut self) {
@@ -119,7 +114,7 @@ mod imp {
             if !record.active() {
                 record.latest.bounds = self.library.observed_bounds;
                 if self.library.observation_error {
-                    record.latest.problem = Some("无法读取本机观测库");
+                    record.latest.problem = Some(Problem::ReadHistory);
                 }
             }
             if archive.is_some() && (explicit || self.prefs.archive) {
@@ -167,7 +162,7 @@ mod imp {
                     record.job = Some(recorder);
                     record.pending = true;
                 }
-                Err(_) => record.latest.problem = Some("无法启动记录线程"),
+                Err(_) => record.latest.problem = Some(Problem::Start),
             }
             cx.notify()
         }
@@ -274,7 +269,7 @@ mod imp {
                     div()
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("实时观测"),
+                        .child(common::OBSERVATION),
                 )
                 .child(sq(color))
                 .child(label(monitor.state(), palette.muted))
@@ -282,7 +277,7 @@ mod imp {
                 .child(
                     palette
                         .button("health-toggle", monitor.diagnostics)
-                        .child("诊断")
+                        .child(common::DIAGNOSTICS)
                         .on_click(cx.listener(|desktop, _, _, cx| {
                             desktop.monitor.diagnostics = !desktop.monitor.diagnostics;
                             cx.notify()
@@ -292,19 +287,32 @@ mod imp {
                     palette
                         .button("observe", stopped)
                         .child(if stopped {
-                            "开启观测"
+                            text::START_MONITOR
                         } else {
-                            "停止观测"
+                            text::STOP_MONITOR
                         })
                         .on_click(cx.listener(|desktop, _, window, cx| {
                             desktop.toggle_observation(window, cx)
                         })),
                 );
-            let mut panel = palette.panel().flex().flex_col().p(px(18.)).flex_shrink_0().gap(px(10.)).child(heading)
-                .child(div().text_color(palette.muted).text_size(px(12.)).child(
-                    if stopped { "网卡和连接采样已停止。仍可导入、查询和导出离线历史。" }
-                    else { "记录开启时，每秒采样本机连接，将可核对的字节差、应用路径、远端 IP 与端口保存在本机。关闭窗口停止写入。" }
-                ));
+            let mut panel = palette
+                .panel()
+                .flex()
+                .flex_col()
+                .p(px(18.))
+                .flex_shrink_0()
+                .gap(px(10.))
+                .child(heading)
+                .child(
+                    div()
+                        .text_color(palette.muted)
+                        .text_size(px(12.))
+                        .child(if stopped {
+                            text::STOPPED_HINT
+                        } else {
+                            text::RECORDING_HINT
+                        }),
+                );
             let record = &monitor.record;
             let mut controls = row().gap(px(6.)).child(
                 (if record.active() {
@@ -315,9 +323,9 @@ mod imp {
                     palette.primary("toggle-recording")
                 })
                 .child(if record.active() {
-                    "停止记录"
+                    text::STOP_RECORDING
                 } else {
-                    "开始记录"
+                    text::START_RECORDING
                 })
                 .on_click(
                     cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
@@ -329,7 +337,7 @@ mod imp {
                     controls = controls.child(
                         palette
                             .button(("observed", kind as usize), active)
-                            .child(kind.label())
+                            .child(text::source(kind))
                             .on_click(cx.listener(move |desktop, _, window, cx| {
                                 desktop.show_recorded(kind, window, cx)
                             })),
@@ -355,7 +363,7 @@ mod imp {
                         palette
                             .secondary("observe-connections")
                             .child(icon(I::ArrowLeftRight, 15.))
-                            .child("查看连接")
+                            .child(text::VIEW_CONNECTIONS)
                             .on_click(cx.listener(|desktop, _, window, cx| {
                                 desktop.change_page(Page::Connections, window, cx)
                             })),
@@ -364,14 +372,14 @@ mod imp {
                         palette
                             .secondary("observe-adapters")
                             .child(icon(I::Network, 15.))
-                            .child("查看网卡")
+                            .child(text::VIEW_ADAPTERS)
                             .on_click(cx.listener(|desktop, _, window, cx| {
                                 desktop.change_page(Page::Adapters, window, cx)
                             })),
                     )
                     .when(width > 720., |line| {
                         line.child(fill_space())
-                            .child(label("无需系统扩展", palette.muted))
+                            .child(label(text::NO_EXTENSION, palette.muted))
                     });
                 panel = panel.child(actions);
             }

@@ -1,3 +1,4 @@
+use crate::strings::{common, time as text};
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 #[cfg(windows)]
@@ -8,7 +9,7 @@ pub fn time(t: i64, pattern: &str) -> String {
         .timestamp_opt(t, 0)
         .single()
         .map(|v| v.format(pattern).to_string())
-        .unwrap_or_else(|| "无记录".into())
+        .unwrap_or_else(|| common::NO_RECORDS.into())
 }
 
 // Use system regional settings for display, not for editable values,
@@ -126,7 +127,7 @@ pub fn clock_label(t: i64, duration: i64) -> String {
         } else if duration < 86400 {
             "%H:%M"
         } else if duration == 86400 {
-            "%d日 %H:%M"
+            text::SHORT_DATE
         } else if duration < 86400 * 4 {
             "%m-%d %H:%M"
         } else if duration < 86400 * 365 {
@@ -168,10 +169,10 @@ pub fn size_label(v: i64) -> String {
 }
 pub fn duration(t: i64) -> String {
     match t {
-        0..60 => format!("{t} 秒"),
-        60..3600 => format!("{} 分 {} 秒", t / 60, t % 60),
-        3600..86400 => format!("{} 小时 {} 分", t / 3600, t % 3600 / 60),
-        _ => format!("{} 天 {} 小时", t / 86400, t % 86400 / 3600),
+        0..60 => text::seconds(t),
+        60..3600 => text::minutes(t / 60, t % 60),
+        3600..86400 => text::hours(t / 3600, t % 3600 / 60),
+        _ => text::days(t / 86400, t % 86400 / 3600),
     }
 }
 
@@ -196,29 +197,29 @@ fn parse(t: &str, end: bool) -> Result<i64> {
     let v = normal.as_str();
     let raw = if let Ok(d) = NaiveDate::parse_from_str(v, "%Y-%m-%d") {
         let day = if end {
-            d.succ_opt().context("日期超出范围")?
+            d.succ_opt().context(text::OUT_OF_RANGE)?
         } else {
             d
         };
-        day.and_hms_opt(0, 0, 0).context("日期无效")?
+        day.and_hms_opt(0, 0, 0).context(text::INVALID)?
     } else {
         NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M:%S")
             .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M"))
-            .context("请输入日期或日期和时间，例如 2026-01-02 15:30")?
+            .context(text::INVALID_FORMAT)?
     };
     let dt = Local
         .from_local_datetime(&raw)
         .single()
-        .context("当地时间不存在或重复，请用附带时区偏移的 ISO 时间")?;
+        .context(text::AMBIGUOUS)?;
     Ok(dt.timestamp())
 }
 
 pub fn parse_span(start: &str, end: &str, bounds: (i64, i64)) -> Result<(i64, i64)> {
     let a = parse(start, false)?;
     let b = parse(end, true)?;
-    ensure!(a < b, "起点应早于终点");
+    ensure!(a < b, text::REVERSED);
     let (a, b) = (a.max(bounds.0), b.min(bounds.1));
-    ensure!(a < b, "这段时间没有备份记录");
+    ensure!(a < b, text::OUTSIDE_HISTORY);
     Ok((a, b))
 }
 

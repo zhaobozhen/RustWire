@@ -1,3 +1,4 @@
+use crate::strings::{common, connections as text};
 mod groups;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -30,7 +31,7 @@ pub struct Connections {
     pub options: Options,
     active_group: Option<String>,
     folded: std::collections::HashSet<String>,
-    sort: usize,
+    sort: Column,
     reverse: bool,
     pub query: String,
     pub picked: Option<Connection>,
@@ -92,18 +93,15 @@ impl Connections {
             return (message.into(), palette.warning);
         }
         if self.paused {
-            return ("快照已暂停".into(), palette.muted);
+            return (text::PAUSED.into(), palette.muted);
         }
         if self.updated == 0 {
-            return ("正在读取连接…".into(), palette.muted);
+            return (text::LOADING.into(), palette.muted);
         }
         if self.table.missing > 0 {
-            return (
-                format!("快照不完整 · 跳过 {} 项", self.table.missing),
-                palette.warning,
-            );
+            return (text::partial(self.table.missing), palette.warning);
         }
-        ("连接快照".into(), palette.teal)
+        (common::SNAPSHOT.into(), palette.teal)
     }
 
     fn includes(&self, connection: &Connection) -> bool {
@@ -134,18 +132,13 @@ impl Connections {
             let x = &rows[i];
             let y = &rows[j];
             let cmp = match self.sort {
-                0 => x.app_name().cmp(y.app_name()),
-                1 => x.app.pid.cmp(&y.app.pid),
-                2 => x.key.local.port().cmp(&y.key.local.port()),
-                3 => x.key.remote.cmp(&y.key.remote),
-                4 => x.state.cmp(&y.state),
-                5 => y.bytes.map(|b| b.total()).cmp(&x.bytes.map(|b| b.total())),
-                6 => x.key.protocol.cmp(&y.key.protocol),
-                _ => y
-                    .state
-                    .eq(&SocketState::Established)
-                    .cmp(&x.state.eq(&SocketState::Established))
-                    .then_with(|| x.app_name().cmp(y.app_name())),
+                Column::App => x.app_name().cmp(y.app_name()),
+                Column::Pid => x.app.pid.cmp(&y.app.pid),
+                Column::Local => x.key.local.port().cmp(&y.key.local.port()),
+                Column::Remote => x.key.remote.cmp(&y.key.remote),
+                Column::Status => x.state.cmp(&y.state),
+                Column::Rate => y.bytes.map(|b| b.total()).cmp(&x.bytes.map(|b| b.total())),
+                Column::Protocol => x.key.protocol.cmp(&y.key.protocol),
             };
             let order = if self.reverse { cmp.reverse() } else { cmp };
             order
@@ -319,13 +312,6 @@ impl Desktop {
             .as_ref()
             .is_some_and(|r| r.key == c.key && !model.stale);
         let item = c.clone();
-        let ip6 = c.key.local.is_ipv6();
-        let proto = match (c.key.protocol, ip6) {
-            (6, false) => "TCP",
-            (6, true) => "TCP6",
-            (_, false) => "UDP",
-            _ => "UDP6",
-        };
         let mut line = row()
             .id(("connection", index))
             .w_full()
@@ -373,30 +359,20 @@ impl Desktop {
                     .truncate()
                     .child(c.app_name().to_owned()),
             );
-        for (value, w) in connection_columns(width, Some(c)) {
+        for (column, w) in connection_columns(width) {
+            let value = column.value(c);
             let tip = value.clone();
             line = line.child(
                 div()
-                    .id(("field", w as usize))
+                    .id(("field", column as usize))
                     .flex_shrink_0()
                     .w(px(w))
                     .px(px(6.))
                     .truncate()
                     .text_size(px(12.))
                     .text_color(if selected { p.accent } else { p.fg })
-                    .child(if value == "$proto" {
-                        proto.to_owned()
-                    } else {
-                        value
-                    })
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(if tip == "$proto" {
-                            proto.to_owned()
-                        } else {
-                            tip.clone()
-                        })
-                        .build(window, cx)
-                    }),
+                    .child(value)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
             )
         }
         line
@@ -413,7 +389,7 @@ impl Desktop {
             .key
             .remote
             .map(|v| v.to_string())
-            .unwrap_or_else(|| "无远端".into());
+            .unwrap_or_else(|| common::NO_PEER.into());
         let info = format!(
             "{}\nPID {}\n{} → {}\n{}",
             c.app_name(),
@@ -443,56 +419,58 @@ impl Desktop {
                             .child(c.app_name().to_owned()),
                     )
                     .child(fill_space())
-                    .child(p.glyph("copy-socket", I::Copy, "复制详情", false).on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(info.clone()));
-                            s.toast("已复制", cx)
-                        }),
-                    ))
-                    .child(p.glyph("dismiss-socket", I::X, "关闭详情", false).on_click(
-                        cx.listener(|s, _, _, cx| {
-                            s.connections.cancel_lookup();
-                            s.connections.picked = None;
-                            cx.notify()
-                        }),
-                    )),
+                    .child(
+                        p.glyph("copy-socket", I::Copy, common::COPY_DETAIL, false)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(info.clone()));
+                                s.toast(common::COPIED, cx)
+                            })),
+                    )
+                    .child(
+                        p.glyph("dismiss-socket", I::X, common::CLOSE_DETAIL, false)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.connections.cancel_lookup();
+                                s.connections.picked = None;
+                                cx.notify()
+                            })),
+                    ),
             );
         if self.connections.stale {
-            panel = panel.child(label("连接已消失或进程身份发生变化", p.warning))
+            panel = panel.child(label(text::DISAPPEARED, p.warning))
         }
         if self.has_connection_history() {
             panel = panel.child(
                 p.button("socket-history", true)
                     .child(icon(I::ChartSpline, 14.))
                     .child(if self.connections.lookup.is_some() {
-                        "正在匹配应用…"
+                        text::MATCHING
                     } else if c.key.remote.is_some() {
-                        "查看应用与远端历史"
+                        text::HISTORY_PEER
                     } else {
-                        "查看应用协议历史"
+                        text::HISTORY_PROTOCOL
                     })
-                    .tooltip(|w, cx| {
-                        Tooltip::new("按应用身份和协议查看最近 1 小时；有远端时同时限定地址和端口")
-                            .build(w, cx)
-                    })
+                    .tooltip(|w, cx| Tooltip::new(text::HISTORY_HINT).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.open_connection_history(w, cx))),
             );
         }
         for (name, value) in [
-            ("状态", format!("{} · PID {}", c.status(), c.key.pid)),
-            ("本地端点", local),
-            ("远端", peer),
             (
-                "进程启动",
+                common::STATUS,
+                format!("{} · PID {}", c.status(), c.key.pid),
+            ),
+            (text::LOCAL_ENDPOINT, local),
+            (text::PEER, peer),
+            (
+                text::STARTED,
                 c.key
                     .started_at()
                     .map(stamp)
-                    .unwrap_or_else(|| "无法确认".into()),
+                    .unwrap_or_else(|| text::UNKNOWN_START.into()),
             ),
             (
-                "路径",
+                text::PATH,
                 if c.app.path.is_empty() {
-                    "不可用".into()
+                    common::UNAVAILABLE.into()
                 } else {
                     c.app.path.clone()
                 },
@@ -524,9 +502,9 @@ impl Desktop {
             .when(width > 830., |s| {
                 s.child(label(
                     if m.fault.is_some() {
-                        "未更新".to_owned()
+                        text::NOT_UPDATED.to_owned()
                     } else if m.updated == 0 {
-                        "正在读取…".to_owned()
+                        common::READING.to_owned()
                     } else {
                         time(m.updated, "%H:%M:%S")
                     },
@@ -534,12 +512,12 @@ impl Desktop {
                 ))
             })
             .child(
-                p.glyph("refresh-sockets", I::RefreshCw, "立即刷新", false)
+                p.glyph("refresh-sockets", I::RefreshCw, text::REFRESH_NOW, false)
                     .on_click(cx.listener(|s, _, _, cx| s.refresh_connections(true, cx))),
             )
             .child(
                 p.button("pause-sockets", m.paused)
-                    .child(if m.paused { "继续" } else { "暂停" })
+                    .child(if m.paused { text::RESUME } else { text::PAUSE })
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.focus.focus(w, cx);
                         s.pause_connections(cx)
@@ -573,21 +551,21 @@ impl Desktop {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("连接  {}", count(m.visible() as i64)))
+                    .child(text::connections(count(m.visible() as i64)))
                     .mr(px(8.)),
             );
         #[cfg(target_os = "macos")]
         {
             let title = if width > 740. {
-                format!("进程  {}", m.process_count())
+                crate::strings::macos::processes(m.process_count())
             } else {
-                "进程".to_owned()
+                crate::strings::macos::PROCESS.to_owned()
             };
             toolbar = toolbar.child(p.button("processes", false).child(title).on_click(
                 cx.listener(|desktop, _, window, cx| desktop.show_processes(window, cx)),
             ));
         }
-        for (i, name) in ["全部", "TCP", "UDP", "监听", "已建立"]
+        for (i, name) in [common::ALL, "TCP", "UDP", text::LISTEN, text::ESTABLISHED]
             .into_iter()
             .enumerate()
         {
@@ -615,7 +593,7 @@ impl Desktop {
                 p.glyph(
                     "unowned-sockets",
                     I::EyeOff,
-                    "隐藏无进程归属的连接",
+                    text::HIDE_UNOWNED,
                     m.options.hide_unowned,
                 )
                 .on_click(cx.listener(|s, _, w, cx| {
@@ -628,21 +606,12 @@ impl Desktop {
             );
         toolbar = self.refresh_controls(toolbar, p, width, cx);
         let mut header = p.table_head().h(px(30.)).px(px(11.));
-        let mut cols = connection_columns(work, None);
-        cols.insert(0, ("应用".into(), 0.));
-        for (i, (title, w)) in cols.into_iter().enumerate() {
-            let index = match title.as_str() {
-                "PID" => 1,
-                "本地端点" => 2,
-                "远程端点" => 3,
-                "状态" => 4,
-                "速率" => 5,
-                "协议" => 6,
-                _ => 0,
-            };
+        let cols = std::iter::once((Column::App, 0.)).chain(connection_columns(work));
+        for (index, w) in cols {
+            let title = index.title();
             header = header.child(
                 row()
-                    .id(("connection-label", i))
+                    .id(("connection-label", index as usize))
                     .h_full()
                     .px(px(6.))
                     .gap(px(4.))
@@ -678,9 +647,9 @@ impl Desktop {
                     .gap(px(8.))
                     .child(label(
                         m.fault.unwrap_or(if m.loading && m.updated == 0 {
-                            "正在读取连接表…"
+                            text::LOADING_TABLE
                         } else {
-                            "没有匹配的连接"
+                            text::EMPTY
                         }),
                         p.muted,
                     )),
@@ -723,25 +692,25 @@ impl Desktop {
         }
         #[cfg(windows)]
         let note = if m.table.missing > 0 {
-            "部分系统连接表暂不可用"
+            crate::strings::windows::WINDOWS_INCOMPLETE
         } else if !m.rates {
-            "IP Helper 快照 · 暂无逐连接速率，UDP 只显示本地绑定"
+            crate::strings::windows::WINDOWS_NO_RATES
         } else {
-            "仅对能匹配进程实例和套接字的流量显示速率，未知不记为零"
+            crate::strings::windows::WINDOWS_RATES
         };
         #[cfg(target_os = "macos")]
         let note = if m.fault.is_some() {
-            "已停止显示旧数据，下一次有效读数将重建基线"
+            crate::strings::macos::STALE
         } else if m.paused && self.monitor.record.active() {
-            "快照显示已暂停 · 本机仍在记录"
+            crate::strings::macos::PAUSED_WHILE_RECORDING
         } else if m.paused {
-            "当前为暂停时的快照"
+            crate::strings::macos::FROZEN
         } else if self.monitor.record.active() {
-            "正在记录可比的 nettop 差值 · 短连接可能遗漏"
+            crate::strings::macos::RECORDING
         } else if !m.rates {
-            "nettop · 相邻读数不足，未知速率不计为零"
+            crate::strings::macos::WAITING_INTERVALS
         } else {
-            "nettop 差值 · 短连接可能遗漏，不写入历史"
+            crate::strings::macos::UNRECORDED
         };
         #[cfg(target_os = "macos")]
         let toolbar =
@@ -754,17 +723,19 @@ impl Desktop {
                             .px(px(12.))
                             .pb(px(6.))
                             .gap(px(8.))
-                            .child(p.button("all-processes", true).child("‹ 进程").on_click(
-                                cx.listener(|desktop, _, window, cx| {
-                                    desktop.show_processes(window, cx)
-                                }),
-                            ))
+                            .child(
+                                p.button("all-processes", true)
+                                    .child(crate::strings::macos::BACK_TO_PROCESSES)
+                                    .on_click(cx.listener(|desktop, _, window, cx| {
+                                        desktop.show_processes(window, cx)
+                                    })),
+                            )
                             .child(label(format!("{}  ·  PID {}", scope.name, scope.pid), p.fg))
                             .when(
                                 !m.mac.processes.iter().any(|item| {
                                     item.app.pid == scope.pid && item.app.created == scope.created
                                 }),
-                                |line| line.child(label("该进程已不在快照中", p.warning)),
+                                |line| line.child(label(crate::strings::macos::GONE, p.warning)),
                             ),
                     )
                 });
@@ -787,9 +758,9 @@ impl Desktop {
                     .when(width > 820., |s| {
                         s.child(label(
                             if m.options.grouped {
-                                "← → 折叠或展开 · Enter 查看"
+                                text::GROUPING_HINT
                             } else {
-                                "搜索格式  pid:1234  :443  tcp"
+                                text::FILTER_HINT
                             },
                             p.muted,
                         ))
@@ -798,7 +769,7 @@ impl Desktop {
     }
 }
 pub fn search_input(w: &mut Window, cx: &mut Context<Desktop>) -> Entity<InputState> {
-    let field = cx.new(|cx| InputState::new(w, cx).placeholder("搜索进程、IP、PID 或 :端口"));
+    let field = cx.new(|cx| InputState::new(w, cx).placeholder(text::PLACEHOLDER));
     cx.subscribe(&field, |s, v, e: &gpui_component::input::InputEvent, cx| {
         if matches!(e, gpui_component::input::InputEvent::Change) {
             s.connections.search(&v.read(cx).value());
@@ -811,44 +782,102 @@ pub fn search_input(w: &mut Window, cx: &mut Context<Desktop>) -> Entity<InputSt
     field
 }
 
-fn connection_columns(width: f32, c: Option<&Connection>) -> Vec<(String, f32)> {
-    let mut columns = Vec::new();
-    let mut add = |title: &str, w: f32, item: fn(&Connection) -> String| {
-        columns.push((c.map_or_else(|| title.to_string(), item), w))
-    };
-    if width > 715. {
-        add("PID", 67., |r| r.key.pid.to_string());
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Column {
+    #[default]
+    App,
+    Pid,
+    Protocol,
+    Local,
+    Remote,
+    Status,
+    Rate,
+}
+
+impl Column {
+    fn title(self) -> &'static str {
+        match self {
+            Self::App => common::APPS,
+            Self::Pid => "PID",
+            Self::Protocol => text::PROTOCOL,
+            Self::Local => text::LOCAL_ENDPOINT,
+            Self::Remote => text::REMOTE_ENDPOINT,
+            Self::Status => common::STATUS,
+            Self::Rate => text::RATE,
+        }
     }
-    add("协议", 63., |_| "$proto".into());
-    add(
-        "本地端点",
-        if width > 890. { 196. } else { 134. },
-        |r| r.key.local.to_string(),
-    );
-    add(
-        "远程端点",
-        if width > 890. { 203. } else { 145. },
-        |r| {
-            r.key
+
+    fn value(self, row: &Connection) -> String {
+        match self {
+            Self::App => row.app_name().to_owned(),
+            Self::Pid => row.key.pid.to_string(),
+            Self::Protocol => match (row.key.protocol, row.key.local.is_ipv6()) {
+                (6, false) => "TCP".into(),
+                (6, true) => "TCP6".into(),
+                (17, false) => "UDP".into(),
+                (17, true) => "UDP6".into(),
+                (id, _) => format!("#{id}"),
+            },
+            Self::Local => row.key.local.to_string(),
+            Self::Remote => row
+                .key
                 .remote
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "无远端".into())
-        },
-    );
-    add("状态", 98., |r| r.status().to_owned());
-    if width > 980. {
-        add("速率", 113., |r| {
-            r.bytes
-                .map_or_else(|| "未知".into(), |b| rate(b.total() as f64))
-        });
+                .map_or_else(|| common::NO_PEER.into(), |peer| peer.to_string()),
+            Self::Status => row.status().to_owned(),
+            Self::Rate => row.bytes.map_or_else(
+                || common::UNKNOWN.into(),
+                |bytes| rate(bytes.total() as f64),
+            ),
+        }
     }
-    columns
+}
+
+fn connection_columns(width: f32) -> impl Iterator<Item = (Column, f32)> {
+    [
+        (Column::Pid, 67., width > 715.),
+        (Column::Protocol, 63., true),
+        (Column::Local, if width > 890. { 196. } else { 134. }, true),
+        (Column::Remote, if width > 890. { 203. } else { 145. }, true),
+        (Column::Status, 98., true),
+        (Column::Rate, 113., width > 980.),
+    ]
+    .into_iter()
+    .filter_map(|(column, size, visible)| visible.then_some((column, size)))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Connections;
+    use super::{Column, Connections, connection_columns};
     use rustwire_collector::connections::{Connection, Snapshot, SocketKey};
+
+    #[test]
+    fn visible_columns_keep_their_sort_identity_across_widths() {
+        let columns = |width| {
+            connection_columns(width)
+                .map(|(c, _)| c)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            columns(640.),
+            [
+                Column::Protocol,
+                Column::Local,
+                Column::Remote,
+                Column::Status
+            ]
+        );
+        assert_eq!(
+            columns(1200.),
+            [
+                Column::Pid,
+                Column::Protocol,
+                Column::Local,
+                Column::Remote,
+                Column::Status,
+                Column::Rate
+            ]
+        );
+    }
     #[test]
     fn stale_selection_is_not_rebound_to_a_reused_pid() {
         let key = SocketKey {

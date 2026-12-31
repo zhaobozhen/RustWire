@@ -1,4 +1,5 @@
 use crate::call;
+use crate::strings::{common, monitor as text};
 use crate::{
     format::*,
     library::Batch,
@@ -31,13 +32,9 @@ impl Origin {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Archive(_) => "GlassWire",
-            Self::Native { .. } => "本机",
+            Self::Native { .. } => common::LOCAL,
             #[cfg(target_os = "macos")]
-            Self::Observed(_, kind) => match kind {
-                rustwire_core::observation::TrafficKind::External => "本机 · 外部",
-                rustwire_core::observation::TrafficKind::Loopback => "本机 · 回环",
-                rustwire_core::observation::TrafficKind::Unknown => "本机 · 未知",
-            },
+            Self::Observed(_, kind) => crate::strings::macos::source(*kind),
         }
     }
     pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
@@ -48,7 +45,7 @@ impl Origin {
             Self::Native { legacy: true } => crate::legacy::query(f, stop),
             Self::Native { legacy: false } => match call(Request::History(f.clone()))? {
                 Reply::History(v) => Ok(v),
-                _ => bail!("服务返回了不匹配的查询结果"),
+                _ => bail!(text::INVALID_HISTORY),
             },
         }
     }
@@ -69,7 +66,7 @@ impl Origin {
                         Ok(v)
                     }
                 }
-                _ => bail!("服务返回了不匹配的明细"),
+                _ => bail!(text::INVALID_DETAIL),
             },
         }
     }
@@ -77,7 +74,7 @@ impl Origin {
         let check = || -> Result<()> {
             anyhow::ensure!(
                 !stop.load(std::sync::atomic::Ordering::Relaxed),
-                "查询已过期"
+                common::QUERY_OUTDATED
             );
             Ok(())
         };
@@ -99,7 +96,7 @@ impl Origin {
             )),
             Self::Native { .. } if detailed => match call(Request::Overview)? {
                 Reply::Overview(v) => Ok((v.points, Some(v.runs))),
-                _ => bail!("服务返回的概览无效"),
+                _ => bail!(text::INVALID_OVERVIEW),
             },
             Self::Native { .. } => {
                 let history = self.data(
@@ -126,7 +123,7 @@ impl Origin {
                         let matches = runs.iter().map(|s| s.2).sum::<i64>() == history.covered;
                         Ok((history.points, matches.then_some(runs)))
                     }
-                    _ => bail!("服务返回的时间范围无效"),
+                    _ => bail!(text::INVALID_COVERAGE),
                 }
             }
         }
@@ -157,20 +154,20 @@ impl Monitor {
     }
     pub fn state(&self) -> String {
         if self.status.store_error {
-            "存储异常".into()
+            text::STORE_ERROR.into()
         } else if self.stopped {
-            "实时观测已停止".into()
+            common::MONITOR_OFF.into()
         } else if !self.fault.is_empty() {
             self.fault.clone()
         } else if cfg!(target_os = "macos") && !self.available {
             if !self.started && self.status.interfaces.is_empty() {
-                "正在读取网卡…".into()
+                text::READING_ADAPTERS.into()
             } else if self.status.interfaces.is_empty() {
-                "没有可用网卡".into()
+                text::NO_ADAPTERS.into()
             } else if self.status.interfaces.iter().any(|nic| nic.valid) {
-                "网卡采样中".into()
+                text::SAMPLING.into()
             } else {
-                "等待下一次网卡读数".into()
+                text::NEXT_READING.into()
             }
         } else {
             self.status.state.description()
@@ -186,21 +183,21 @@ impl Monitor {
 }
 fn adapter_label(nic: &rustwire_core::Interface) -> &'static str {
     match nic.name.as_str() {
-        "lo0" => "回环",
+        "lo0" => text::LOOPBACK_NAME,
         name if name.starts_with("utun")
             || name.starts_with("ipsec")
             || name.starts_with("ppp") =>
         {
-            "隧道"
+            text::TUNNEL
         }
-        _ if nic.physical => "网络接口",
+        _ if nic.physical => text::ADAPTER,
         name if name.starts_with("bridge")
             || name.starts_with("vmenet")
             || name.starts_with("vlan") =>
         {
-            "虚拟接口"
+            text::VIRTUAL_ADAPTER
         }
-        _ => "其他接口",
+        _ => text::OTHER_ADAPTER,
     }
 }
 fn following(bounds: (i64, i64), current: (i64, i64), preset: i64) -> Option<(i64, i64)> {
@@ -225,9 +222,9 @@ fn sample(_after: u64, local: &mut AdapterMonitor) -> (Status, String) {
         Ok(interfaces) => (interfaces, String::new()),
         Err(error) => {
             let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
-                "网卡统计权限受限"
+                crate::strings::macos::DENIED
             } else {
-                "网卡读数不可用，正在重试"
+                crate::strings::macos::RETRY
             };
             (Vec::new(), reason.to_owned())
         }
@@ -246,17 +243,17 @@ fn sample(_after: u64, local: &mut AdapterMonitor) -> (Status, String) {
 fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     let msg = match call(Request::Subscribe { after }) {
         Ok(Reply::Status(s)) => return (s, String::new()),
-        Ok(_) => "协议不兼容",
+        Ok(_) => common::PROTOCOL_INCOMPATIBLE,
         Err(e) => {
             if let Some(os) = e.downcast_ref::<std::io::Error>() {
                 match os.raw_os_error() {
-                    Some(1060) => "服务未安装",
-                    Some(5) => "服务访问受限",
-                    Some(1062) => "服务已停止",
-                    _ => "服务未连接",
+                    Some(1060) => common::NOT_INSTALLED,
+                    Some(5) => common::RESTRICTED,
+                    Some(1062) => common::SERVICE_STOPPED,
+                    _ => common::SERVICE_DISCONNECTED,
                 }
             } else {
-                "服务协议不兼容"
+                common::SERVICE_INCOMPATIBLE
             }
         }
     };
@@ -536,7 +533,7 @@ impl Desktop {
             return;
         } else {
             self.change_page(Page::Settings, w, cx);
-            self.toast("本机监控暂无可用历史", cx);
+            self.toast(text::NO_HISTORY, cx);
             return;
         }
         self.save(cx);
@@ -559,14 +556,14 @@ impl Desktop {
         let mut top = row()
             .gap(px(8.))
             .child(icon(I::Activity, 17.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("本机监控"))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::TITLE))
             .child(sq(if monitor.ok() { p.teal } else { p.warning }))
             .child(div().min_w_0().truncate().child(monitor.state()))
             .child(
                 p.button("health-toggle", monitor.diagnostics)
                     .h(px(25.))
                     .text_size(px(12.))
-                    .child("诊断")
+                    .child(common::DIAGNOSTICS)
                     .child(icon(
                         if monitor.diagnostics {
                             I::ChevronUp
@@ -584,17 +581,16 @@ impl Desktop {
         if monitor.available {
             if width > 755. {
                 top = top.child(label(
-                    format!(
-                        "服务 {} · {}",
-                        state.version,
-                        duration((state.at - state.service_started).max(0))
+                    text::service(
+                        &state.version,
+                        duration((state.at - state.service_started).max(0)),
                     ),
                     p.muted,
                 ));
             }
             top = top.child(
                 p.button("monitor-now", true)
-                    .child("查看监控")
+                    .child(text::VIEW)
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.live(w, cx);
                         s.save(cx)
@@ -602,36 +598,33 @@ impl Desktop {
             );
             body = body.child(top).child(label(
                 if cfg!(windows) {
-                    format!(
-                        "累计写入 {} 条 · ETW 丢失 {} · 溢出 {} 批 · 回环另计",
-                        count(state.stored_rows as i64),
-                        state.lost,
-                        state.dropped
-                    )
+                    text::windows_stats(count(state.stored_rows as i64), state.lost, state.dropped)
                 } else {
-                    format!("累计写入 {} 条 · 本机服务", count(state.stored_rows as i64))
+                    text::service_stats(count(state.stored_rows as i64))
                 },
                 p.muted,
             ));
             if let Some(n) = state.unsaved.filter(|n| *n > 0) {
-                body = body.child(label(
-                    format!("本次服务运行有 {} 批未写入，恢复后会在时间轴显示缺测。", n),
-                    p.warning,
-                ));
+                body = body.child(label(text::unsaved(n), p.warning));
             }
             if monitor.legacy() {
-                body = body.child(div().text_color(p.warning).text_size(px(12.)).child("旧版服务不提供可靠的 TCP 接收端点。未归因的下载只计入总量，不归给具体远端。升级后可记录新连接的远端。"));
+                body = body.child(
+                    div()
+                        .text_color(p.warning)
+                        .text_size(px(12.))
+                        .child(text::LEGACY_WARNING),
+                );
             }
         } else {
-            body = body.child(top).child(
-                div().text_color(p.muted).text_size(px(12.)).child(
+            body = body
+                .child(top)
+                .child(div().text_color(p.muted).text_size(px(12.)).child(
                     if cfg!(target_os = "macos") {
-                        "离线查看模式：无需系统扩展或采集权限。可导入 GlassWire 静态备份并管理本地批次。"
+                        text::OFFLINE
                     } else {
-                        "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。"
+                        text::INSTALL_HINT
                     },
-                ),
-            );
+                ));
         }
         body.when(monitor.diagnostics, |v| {
             v.child(self.diagnostic_panel(p, cx))
@@ -678,12 +671,11 @@ impl Desktop {
                         .child(nic.name.clone()),
                 )
                 .child(fill_space())
-                .child(self.smoothing_button(p, cx))
                 .child(label(
                     if nic.valid {
                         format!("↓ {}", rate(nic.bytes.rx as f64))
                     } else {
-                        "下载未知".into()
+                        text::UNKNOWN_DOWNLOAD.into()
                     },
                     p.down_text,
                 ))
@@ -691,7 +683,7 @@ impl Desktop {
                     if nic.valid {
                         format!("↑ {}", rate(nic.bytes.tx as f64))
                     } else {
-                        "上传未知".into()
+                        text::UNKNOWN_UPLOAD.into()
                     },
                     p.up_text,
                 ));
@@ -746,7 +738,7 @@ impl Desktop {
                 .child(
                     row()
                         .justify_between()
-                        .child(label("最近 60 秒 · 网卡计数与应用流量分开统计", p.muted))
+                        .child(label(text::ADAPTER_HINT, p.muted))
                         .child(label(self.monitor.state(), p.muted)),
                 );
             body = body.child(panel);
@@ -771,9 +763,9 @@ impl Desktop {
                             if cfg!(target_os = "macos") {
                                 adapter_label(nic)
                             } else if nic.physical {
-                                "物理"
+                                text::PHYSICAL
                             } else {
-                                "虚拟 / 隧道"
+                                text::VIRTUAL_OR_TUNNEL
                             },
                             p.muted,
                         )
@@ -784,7 +776,7 @@ impl Desktop {
                             if nic.valid {
                                 rate(nic.bytes.rx as f64)
                             } else {
-                                "未知".into()
+                                common::UNKNOWN.into()
                             },
                             p.down_text,
                         )
@@ -796,7 +788,7 @@ impl Desktop {
                             if nic.valid {
                                 rate(nic.bytes.tx as f64)
                             } else {
-                                "未知".into()
+                                common::UNKNOWN.into()
                             },
                             p.up_text,
                         )
@@ -813,13 +805,13 @@ impl Desktop {
             .table_head()
             .px(px(13.))
             .h(px(34.))
-            .child(format!("网络接口  {}", status.interfaces.len()))
+            .child(text::interfaces(status.interfaces.len()))
             .child(fill_space())
             .when(width > 720., |s| {
-                s.child(label("单击接口切换图表", p.muted).mr(px(12.)))
+                s.child(label(text::SWITCH_ADAPTER, p.muted).mr(px(12.)))
             })
-            .child(label("下载速率", p.muted).w(px(115.)).text_right())
-            .child(label("上传速率", p.muted).w(px(115.)).text_right());
+            .child(label(text::DOWNLOAD_RATE, p.muted).w(px(115.)).text_right())
+            .child(label(text::UPLOAD_RATE, p.muted).w(px(115.)).text_right());
         body.child(
             p.panel()
                 .flex()

@@ -1,5 +1,6 @@
 //! Resolve a connection into the database identity for its source.
 //! A matching executable name is only a search accelerator, never identity.
+use crate::strings::connections as text;
 use crate::{
     monitor::Origin,
     state::{Desktop, Page},
@@ -82,7 +83,7 @@ fn resolve(
         f.protocol = Some(c.key.protocol.into());
     }
     loop {
-        ensure!(!stop.load(Ordering::Relaxed), "已取消定位");
+        ensure!(!stop.load(Ordering::Relaxed), text::LOOKUP_CANCELLED);
         let result = origin.data(&f, stop)?;
         if let Some(entry) = result
             .rows
@@ -95,7 +96,7 @@ fn resolve(
             return Ok(None);
         }
         f.page += 1;
-        ensure!(f.page < 64, "候选过多");
+        ensure!(f.page < 64, text::TOO_MANY_CANDIDATES);
     }
 }
 
@@ -122,12 +123,12 @@ impl Desktop {
             .bounds
             .filter(|_| self.monitor.available)
         else {
-            self.toast("应用历史需要后台服务", cx);
+            self.toast(crate::strings::windows::SERVICE_REQUIRED, cx);
             return;
         };
         #[cfg(target_os = "macos")]
         let Some(bounds) = self.monitor.record.latest.bounds else {
-            self.toast("请先在设置中开启本机记录", cx);
+            self.toast(crate::strings::macos::ENABLE_RECORDING, cx);
             return;
         };
         let known = match c.key.source {
@@ -137,7 +138,7 @@ impl Desktop {
             SnapshotSource::WindowsIpHelper => !c.app.path.is_empty() || c.app.pid == 4,
         };
         if !known {
-            self.toast("缺少应用身份，不能仅凭 PID 匹配历史", cx);
+            self.toast(text::MISSING_IDENTITY, cx);
             return;
         }
         #[cfg(windows)]
@@ -188,17 +189,17 @@ impl Desktop {
                     || s.monitor.status.service_started != session
                     || s.monitor.status.bounds.is_none()
                 {
-                    s.toast("服务状态已发生变化，请重新定位", cx);
+                    s.toast(text::SESSION_CHANGED, cx);
                     return;
                 }
                 let entry = match result {
                     Ok(Some(v)) => v,
                     Ok(None) => {
-                        s.toast("最近一小时没有匹配的应用流量", cx);
+                        s.toast(text::NO_RECENT_TRAFFIC, cx);
                         return;
                     }
                     Err(_) => {
-                        s.toast("无法查询应用历史，请稍后重试", cx);
+                        s.toast(text::LOOKUP_FAILED, cx);
                         return;
                     }
                 };

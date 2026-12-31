@@ -1,3 +1,4 @@
+use crate::strings::{common, shell as text};
 use crate::{
     format::*,
     library::{self, Batch, Library, Settings},
@@ -149,10 +150,9 @@ impl Desktop {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索应用、主机，或输入 :端口"));
-        let from = cx.new(|cx| InputState::new(window, cx).placeholder("起始时间"));
-        let to = cx.new(|cx| InputState::new(window, cx).placeholder("结束时间"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(text::SEARCH));
+        let from = cx.new(|cx| InputState::new(window, cx).placeholder(common::START_TIME));
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder(common::END_TIME));
         cx.subscribe_in(&search, window, |s, field, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 s.search_for(field.read(cx).value().as_ref(), cx)
@@ -291,7 +291,7 @@ impl Desktop {
             if task.await.is_err() {
                 let _ = this.update(cx, |s, cx| {
                     if s.save_generation == gen_id {
-                        s.accent_note = "设置未保存，目录不可写".into();
+                        s.accent_note = text::PREFERENCES_ERROR.into();
                         cx.notify()
                     }
                 });
@@ -325,7 +325,7 @@ impl Desktop {
                             s.connections.options = s.prefs.connections.clone();
                             if s.prefs.layout.topmost && !crate::tray::topmost(w, true) {
                                 s.prefs.layout.topmost = false;
-                                s.toast("置顶失败，请重试", cx);
+                                s.toast(text::TOPMOST_ERROR, cx);
                             }
                             s.apply_theme(w, cx);
                         }
@@ -359,7 +359,7 @@ impl Desktop {
                     }
                     Err(e) => {
                         s.page = Page::Settings;
-                        s.transfer = Transfer::Problem(format!("无法打开数据目录：{e}"))
+                        s.transfer = Transfer::Problem(text::directory_error(e))
                     }
                 }
                 #[cfg(target_os = "macos")]
@@ -446,7 +446,7 @@ impl Desktop {
             // changes before consuming a pipe slot or scanning an archive.
             executor.timer(Duration::from_millis(100)).await;
             let (overview, intervals) = path.overview(detailed, &stop)?;
-            anyhow::ensure!(!stop.load(Ordering::Relaxed), "查询已过期");
+            anyhow::ensure!(!stop.load(Ordering::Relaxed), common::QUERY_OUTDATED);
             let coverage =
                 intervals.and_then(|runs| crate::calendar::DayCoverage::from_runs(&runs));
             Ok::<_, anyhow::Error>((overview, coverage))
@@ -661,7 +661,7 @@ impl Desktop {
                             eprintln!("QA: query failed native={} os={os:?}", s.is_native());
                         }
                         s.probe.clear();
-                        s.error = format!("无法查询：{e}");
+                        s.error = text::query_error(e);
                         s.view = Arc::default()
                     }
                 }
@@ -897,7 +897,7 @@ impl Desktop {
         if let Some(b) = &self.current {
             let anchored = self.is_native() && self.calendar.through_latest;
             if anchored && !self.monitor.ok() {
-                self.date_error = "本机服务未连接，无法跟随最新记录。".into();
+                self.date_error = text::FOLLOW_OFFLINE.into();
                 cx.notify();
                 return;
             }

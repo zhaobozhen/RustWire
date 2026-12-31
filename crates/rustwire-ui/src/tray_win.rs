@@ -1,3 +1,4 @@
+use crate::strings::windows as text;
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ptr::null;
@@ -55,9 +56,9 @@ unsafe extern "system" fn procedure(
                     GetCursorPos(&mut pos);
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
-                        AppendMenuW(menu, MF_STRING, 1, w!("显示 RustWire"));
+                        AppendMenuW(menu, MF_STRING, 1, text::SHOW_APP);
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                        AppendMenuW(menu, MF_STRING, 2, w!("退出桌面端（不停止服务）"));
+                        AppendMenuW(menu, MF_STRING, 2, text::QUIT_DESKTOP);
                         SetForegroundWindow(hwnd);
                         let choice = TrackPopupMenu(
                             menu,
@@ -152,11 +153,7 @@ impl Tray {
         for (a, b) in info.szInfoTitle.iter_mut().zip("RustWire".encode_utf16()) {
             *a = b
         }
-        for (a, b) in info
-            .szInfo
-            .iter_mut()
-            .zip("检测到新的网络事件，打开事件页查看。".encode_utf16())
-        {
+        for (a, b) in info.szInfo.iter_mut().zip(text::NEW_EVENTS.encode_utf16()) {
             *a = b
         }
         unsafe {
@@ -164,7 +161,7 @@ impl Tray {
         }
     }
     pub fn hide(&self) {
-        if self.update("RustWire · 单击恢复窗口") {
+        if self.update(text::RESTORE_WINDOW) {
             unsafe {
                 ShowWindowAsync(self.0, SW_HIDE);
             }

@@ -2,6 +2,7 @@
 //! Its TCP inbound IP and port describe this machine, not the peer. Never
 //! infer the missing peer or subtract one peak rate from a different peak.
 use crate::call;
+use crate::strings::legacy as text;
 use anyhow::{Result, bail, ensure};
 use rustwire_core::{Detail, Entry, Filter, PAGE, Port, Reply, Request, View};
 use rustwire_glasswire::Cancel;
@@ -10,7 +11,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 fn history(f: &Filter) -> Result<View> {
     match call(Request::History(f.clone()))? {
         Reply::History(v) => Ok(v),
-        _ => bail!("服务查询版本不匹配"),
+        _ => bail!(text::INCOMPATIBLE),
     }
 }
 fn all(f: &Filter, stop: &Cancel) -> Result<View> {
@@ -21,21 +22,18 @@ fn all(f: &Filter, stop: &Cancel) -> Result<View> {
     (filter.start, filter.end) = out.range;
     filter.width = 1;
     while out.more {
-        ensure!(!stop.load(Ordering::Relaxed), "查询已取消");
+        ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
         filter.page += 1;
-        ensure!(
-            filter.page <= 80,
-            "旧服务端点过多，请缩小时间范围或升级服务"
-        );
+        ensure!(filter.page <= 80, text::TOO_MANY_ENDPOINTS);
         let mut page = history(&filter)?;
         ensure!(
             (out.rx, out.tx, out.matches) == (page.rx, page.tx, page.matches),
-            "流量仍在写入，请稍后重试"
+            text::WRITING
         );
         out.rows.append(&mut page.rows);
         out.more = page.more;
     }
-    ensure!(out.rows.len() == out.matches, "不完整的服务页");
+    ensure!(out.rows.len() == out.matches, text::MISSING_PAGE);
     Ok(out)
 }
 
@@ -52,11 +50,11 @@ fn project(mut total: View, udp: View, f: &Filter) -> Result<View> {
             .get(&(row.app, row.host.clone()))
             .copied()
             .unwrap_or(0);
-        ensure!(rx <= row.rx, "接收统计已更新，请重试");
+        ensure!(rx <= row.rx, text::RX_CHANGED);
         unknown += row.rx - rx;
         row.rx = rx;
     }
-    ensure!(unknown == total.rx - udp.rx, "接收分项暂未对齐，请重试");
+    ensure!(unknown == total.rx - udp.rx, text::RETRY_RX);
     total.rows.retain(|r| r.rx > 0 || r.tx > 0);
     if restricted {
         total.rx = udp.rx;
@@ -68,7 +66,7 @@ fn project(mut total: View, udp: View, f: &Filter) -> Result<View> {
         } else {
             ensure!(
                 total.range == udp.range && total.points.len() == udp.points.len(),
-                "时间范围变化"
+                text::CHANGED_RANGE
             );
             for (p, u) in total.points.iter_mut().zip(udp.points) {
                 p.rx = u.rx;
@@ -77,8 +75,8 @@ fn project(mut total: View, udp: View, f: &Filter) -> Result<View> {
         }
     } else if unknown > 0 {
         total.rows.push(Entry {
-            name: "未归因的 TCP 接收".into(),
-            detail: "旧服务记录 · 不推断远端".into(),
+            name: text::UNASSIGNED_RX.into(),
+            detail: text::NO_INFERRED_PEER.into(),
             rx: unknown,
             ..Default::default()
         });

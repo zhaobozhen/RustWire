@@ -1,3 +1,4 @@
+use crate::strings::library as text;
 use anyhow::{Context, Result, ensure};
 use rustwire_glasswire::query;
 use std::{
@@ -40,26 +41,23 @@ pub struct Library {
 }
 fn default_path() -> Result<PathBuf> {
     let exe = env::current_exe()?;
-    let neighbor = exe
-        .parent()
-        .context("无法定位程序所在目录")?
-        .join("Library");
+    let neighbor = exe.parent().context(text::EXE_MISSING)?.join("Library");
     if neighbor.is_dir() {
         return Ok(neighbor);
     }
     #[cfg(windows)]
-    let local = PathBuf::from(env::var_os("LOCALAPPDATA").context("找不到本地应用数据目录")?);
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").context(text::DATA_DIR_MISSING)?);
     #[cfg(target_os = "macos")]
     let local = env::var_os("HOME")
         .map(PathBuf::from)
-        .context("找不到用户主目录")?
+        .context(crate::strings::macos::HOME_MISSING)?
         .join("Library")
         .join("Application Support");
     #[cfg(not(any(windows, target_os = "macos")))]
     let local = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .context("找不到本地应用数据目录")?;
+        .context(text::DATA_DIR_MISSING)?;
     Ok(local.join("RustWire").join("Library"))
 }
 
@@ -167,7 +165,7 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
 pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     fs::create_dir_all(root)?;
     let path = root.join("rustwire.ini");
-    ensure!(!path.is_symlink(), "设置文件不可为链接");
+    ensure!(!path.is_symlink(), text::SETTINGS_LINK);
     let text = format!(
         "appearance={}\nraw_curve={}\nobservation_off={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\narchive={}\nsource={}\nnotify={}\npolicy={}\n",
         prefs.theme,
@@ -197,7 +195,7 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
 /// Withdraw without removing any records. Only a file owned by this library is eligible.
 pub fn toggle(batch: &Batch) -> Result<()> {
     let crate::monitor::Origin::Archive(path) = &batch.origin else {
-        anyhow::bail!("不能撤销服务数据")
+        anyhow::bail!(text::SERVICE_BATCH)
     };
     let new = path.with_extension(if batch.withdrawn {
         "sqlite"
@@ -206,14 +204,14 @@ pub fn toggle(batch: &Batch) -> Result<()> {
     });
     ensure!(
         path.is_file() && !path.is_symlink() && valid_key(&batch.key),
-        "批次已不可用"
+        text::INVALID
     );
-    ensure!(!new.try_exists()?, "已有同名批次");
+    ensure!(!new.try_exists()?, text::DUPLICATE);
     ensure!(
         query::identity(path)? == (batch.key.clone(), batch.bounds),
-        "批次已发生变化，请先重新载入"
+        text::CHANGED
     );
-    fs::rename(path, new).context("无法切换批次，请先关闭其他占用该历史库的程序")?;
+    fs::rename(path, new).context(text::IN_USE)?;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! Administrative operations are only reachable from the installer's explicit
 //! two-step UI. The service never executes client requests as commands.
+use crate::strings::{common, windows as text};
 use crate::{skin::*, state::Desktop};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{prelude::*, *};
@@ -41,15 +42,9 @@ impl Action {
     }
     fn description(self) -> &'static str {
         match self {
-            Self::Update => {
-                "将安装或更新 RustWire 系统服务，启用开机采集。升级前会备份服务数据，重启服务时有短暂停录。"
-            }
-            Self::Rollback => {
-                "将恢复上版程序与它最后使用的历史。当前记录另存快照，不会合并；旧版可能无法查看新快照。缺少匹配的回退点时不会切换。"
-            }
-            Self::Remove => {
-                "将停止并移除系统服务，停止新的应用采集。已采集的历史、备份和桌面端均保留。"
-            }
+            Self::Update => text::INSTALL_WARNING,
+            Self::Rollback => text::ROLLBACK_WARNING,
+            Self::Remove => text::UNINSTALL_WARNING,
         }
     }
 }
@@ -63,7 +58,7 @@ pub struct Maintenance {
 fn verify_binary(path: &Path, digest: &str) -> Result<fs::File> {
     ensure!(
         digest.len() == 64 && path.is_file() && !path.is_symlink(),
-        "请使用包含匹配服务程序的完整发行包"
+        text::USE_BUNDLE
     );
     let mut f = fs::File::options()
         .read(true)
@@ -73,14 +68,13 @@ fn verify_binary(path: &Path, digest: &str) -> Result<fs::File> {
     io::copy(&mut f, &mut hash)?;
     ensure!(
         format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest),
-        "服务程序校验失败，已取消操作"
+        text::INVALID_SERVICE
     );
     Ok(f)
 }
 
 fn launch(action: Action) -> Result<()> {
-    let expected =
-        option_env!("RUSTWIRE_VERIFIED_SERVICE").context("开发构建请使用命令行手动管理")?;
+    let expected = option_env!("RUSTWIRE_VERIFIED_SERVICE").context(text::DEV_CLI)?;
     let exe = std::env::current_exe()?;
     let service = exe.with_file_name("RustWire-Service.exe");
     let _guard = verify_binary(&service, expected)?;
@@ -93,7 +87,7 @@ fn launch(action: Action) -> Result<()> {
             std::ptr::null(),
             (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
         );
-        ensure!(init >= 0, "无法初始化系统请求");
+        ensure!(init >= 0, text::REQUEST_FAILED);
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -109,18 +103,18 @@ fn launch(action: Action) -> Result<()> {
         if ok == 0 {
             return Err(err.into());
         }
-        ensure!(!info.hProcess.is_null(), "系统没有返回安装进程");
+        ensure!(!info.hProcess.is_null(), text::NO_PROCESS);
         OwnedHandle::from_raw_handle(info.hProcess)
     };
     let mut code = 0;
     unsafe {
         ensure!(
             WaitForSingleObject(process.as_raw_handle(), 300_000) == WAIT_OBJECT_0,
-            "操作仍在进行，请稍后检查服务状态"
+            text::STILL_RUNNING
         );
         ensure!(
             GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0 && code == 0,
-            "操作未成功，请检查服务权限、版本与可用空间"
+            text::OPERATION_FAILED
         );
     }
     Ok(())
@@ -141,14 +135,14 @@ impl Desktop {
             // for a background MTA by the graphics executor.
             std::thread::spawn(move || launch(action))
                 .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("未能执行服务操作")))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!(text::NOT_EXECUTED)))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.service.pending = false;
                 s.service.message = match result {
-                    Ok(()) => "服务操作已完成，状态会自动刷新。".into(),
+                    Ok(()) => text::COMPLETED.into(),
                     Err(e) => e.to_string(),
                 };
                 cx.notify()
@@ -160,7 +154,7 @@ impl Desktop {
     pub fn service_actions(&self, p: Skin, cx: &mut Context<Self>) -> Div {
         let mut body = col().gap(px(7.));
         if self.service.pending {
-            return body.child(label("等待 Windows 确认或服务完成操作…", p.muted));
+            return body.child(label(text::WAITING, p.muted));
         }
         if let Some(action) = self.service.confirm {
             return body
@@ -170,19 +164,21 @@ impl Desktop {
                         .gap(px(6.))
                         .child(
                             p.primary("allow-service")
-                                .child("继续，打开系统确认")
+                                .child(text::CONTINUE_CONFIRM)
                                 .on_click(
                                     cx.listener(move |s, _, _, cx| {
                                         s.run_service_action(action, cx)
                                     }),
                                 ),
                         )
-                        .child(p.button("cancel-service", false).child("取消").on_click(
-                            cx.listener(|s, _, _, cx| {
-                                s.service.confirm = None;
-                                cx.notify()
-                            }),
-                        )),
+                        .child(
+                            p.button("cancel-service", false)
+                                .child(common::CANCEL)
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.service.confirm = None;
+                                    cx.notify()
+                                })),
+                        ),
                 );
         }
         let mut buttons = row().gap(px(6.));
@@ -190,14 +186,10 @@ impl Desktop {
         for (i, (action, text)) in [
             (
                 Action::Update,
-                if current {
-                    "更新后台服务"
-                } else {
-                    "安装 / 修复服务"
-                },
+                if current { text::UPDATE } else { text::REPAIR },
             ),
-            (Action::Rollback, "回退版本"),
-            (Action::Remove, "卸载服务"),
+            (Action::Rollback, text::ROLLBACK),
+            (Action::Remove, text::UNINSTALL),
         ]
         .into_iter()
         .enumerate()
@@ -205,7 +197,7 @@ impl Desktop {
             if (!current && action == Action::Rollback)
                 || (action == Action::Remove
                     && !current
-                    && (!self.monitor.started || self.monitor.fault == "服务未安装"))
+                    && (!self.monitor.started || self.monitor.fault == common::NOT_INSTALLED))
             {
                 continue;
             }
@@ -223,10 +215,10 @@ impl Desktop {
             body = body.child(
                 buttons
                     .child(fill_space())
-                    .child(label("需管理员确认", p.muted)),
+                    .child(label(text::ADMIN_REQUIRED, p.muted)),
             );
         } else {
-            body = body.child(label("开发构建 · 服务安装和升级请使用命令行。", p.muted));
+            body = body.child(label(text::DEV_INSTRUCTIONS, p.muted));
         }
         if !self.service.message.is_empty() {
             body = body.child(

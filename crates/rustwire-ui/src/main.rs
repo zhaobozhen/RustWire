@@ -27,9 +27,13 @@ mod settings;
 mod shell;
 mod skin;
 mod state;
+mod strings;
 mod table;
 mod tray;
 
+use crate::strings::app as text;
+#[cfg(target_os = "macos")]
+use crate::strings::{common, menu};
 use gpui::{prelude::*, *};
 use gpui_component::{Root, ThemeMode, TitleBar};
 use state::Desktop;
@@ -41,36 +45,31 @@ pub(crate) const SHORTCUT_HINT_F: &str = if cfg!(target_os = "macos") {
     "Ctrl+F"
 };
 pub(crate) const TIP_PANEL: &str = if cfg!(target_os = "macos") {
-    "详情面板   ⌘I"
+    text::MAC_PANEL
 } else {
-    "详情面板   Ctrl+I"
+    text::WIN_PANEL
 };
 pub(crate) const TIP_NAV: &str = if cfg!(target_os = "macos") {
-    "切换导航位置   ⌘B"
+    text::MAC_NAVIGATION
 } else {
-    "切换导航位置   Ctrl+B"
-};
-pub(crate) const TIP_IMPORT: &str = if cfg!(target_os = "macos") {
-    "从 GlassWire 备份导入   ⌘O"
-} else {
-    "从 GlassWire 备份导入   Ctrl+O"
+    text::WIN_NAVIGATION
 };
 pub(crate) const TIP_GROUP: &str = if cfg!(target_os = "macos") {
-    "按应用分组   ⌘G"
+    text::MAC_GROUP
 } else {
-    "按应用分组   Ctrl+G"
+    text::WIN_GROUP
 };
 pub(crate) const SHORTCUT_HELP: &str = if cfg!(target_os = "macos") {
-    "⌘F 搜索 · ⌘O 导入 · ⌘I 详情 · ⌘B 导航 · ⌘L 聚焦图表 · Esc 返回"
+    text::MAC_HELP
 } else {
-    "Ctrl+F 搜索 · Ctrl+O 导入 · Ctrl+I 详情 · Ctrl+B 导航 · Ctrl+L 聚焦图表 · Esc 返回"
+    text::WIN_HELP
 };
 pub(crate) fn topmost_tooltip(enabled: bool) -> &'static str {
     match (cfg!(target_os = "macos"), enabled) {
-        (true, false) => "取消置顶   ⌘⇧T",
-        (true, true) => "置顶显示   ⌘⇧T",
-        (false, false) => "取消置顶   Ctrl+Shift+T",
-        (false, true) => "置顶显示   Ctrl+Shift+T",
+        (true, false) => text::MAC_UNPIN,
+        (true, true) => text::MAC_PIN,
+        (false, false) => text::WIN_UNPIN,
+        (false, true) => text::WIN_PIN,
     }
 }
 
@@ -113,40 +112,40 @@ fn install_macos_menus(cx: &mut App) {
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("RustWire").items([
-            MenuItem::action("设置…", Preferences),
+            MenuItem::action(menu::PREFERENCES, Preferences),
             MenuItem::separator(),
-            MenuItem::action("隐藏 RustWire", HideApp),
+            MenuItem::action(menu::HIDE, HideApp),
             MenuItem::separator(),
-            MenuItem::action("退出 RustWire", QuitApp),
+            MenuItem::action(menu::QUIT, QuitApp),
         ]),
-        Menu::new("文件").items([
-            MenuItem::action("导入 GlassWire 备份…", LoadBackup),
+        Menu::new(menu::FILE).items([
+            MenuItem::action(menu::IMPORT_BACKUP, LoadBackup),
             MenuItem::separator(),
-            MenuItem::action("关闭窗口", CloseWindow),
+            MenuItem::action(menu::CLOSE_WINDOW, CloseWindow),
         ]),
-        Menu::new("显示").items([
-            MenuItem::action("历史", ShowHistory),
-            MenuItem::action("应用", ShowApps),
-            MenuItem::action("主机", ShowHosts),
-            MenuItem::action("连接", ShowConnections),
-            MenuItem::action("网卡", ShowAdapters),
-            MenuItem::action("事件", ShowEvents),
+        Menu::new(menu::VIEW).items([
+            MenuItem::action(common::HISTORY, ShowHistory),
+            MenuItem::action(common::APPS, ShowApps),
+            MenuItem::action(common::HOSTS, ShowHosts),
+            MenuItem::action(common::CONNECTIONS, ShowConnections),
+            MenuItem::action(common::ADAPTERS, ShowAdapters),
+            MenuItem::action(common::EVENTS, ShowEvents),
             MenuItem::separator(),
-            MenuItem::action("详情面板", TogglePanel),
-            MenuItem::action("切换导航位置", ToggleNavigation),
+            MenuItem::action(menu::DETAILS, TogglePanel),
+            MenuItem::action(menu::TOGGLE_NAV, ToggleNavigation),
         ]),
-        Menu::new("编辑").items([
-            MenuItem::os_action("撤销", Undo, OsAction::Undo),
-            MenuItem::os_action("重做", Redo, OsAction::Redo),
+        Menu::new(menu::EDIT).items([
+            MenuItem::os_action(menu::UNDO, Undo, OsAction::Undo),
+            MenuItem::os_action(menu::REDO, Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action("剪切", Cut, OsAction::Cut),
-            MenuItem::os_action("拷贝", Copy, OsAction::Copy),
-            MenuItem::os_action("粘贴", Paste, OsAction::Paste),
-            MenuItem::os_action("全选", SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(menu::CUT, Cut, OsAction::Cut),
+            MenuItem::os_action(menu::COPY, Copy, OsAction::Copy),
+            MenuItem::os_action(menu::PASTE, Paste, OsAction::Paste),
+            MenuItem::os_action(menu::SELECT_ALL, SelectAll, OsAction::SelectAll),
         ]),
-        Menu::new("窗口").items([
-            MenuItem::action("最小化", MinimizeWindow),
-            MenuItem::action("缩放", ZoomWindow),
+        Menu::new(menu::WINDOW).items([
+            MenuItem::action(menu::MINIMIZE, MinimizeWindow),
+            MenuItem::action(menu::ZOOM, ZoomWindow),
         ]),
     ]);
 }
@@ -169,7 +168,7 @@ impl Launch {
                 let path = args
                     .next()
                     .filter(|path| !path.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("--library 需要目录"))?;
+                    .ok_or_else(|| anyhow::anyhow!(text::LIBRARY_ARGUMENT))?;
                 launch.library = Some(path.into());
             }
             #[cfg(target_os = "macos")]
@@ -226,7 +225,7 @@ fn open_main_window(cx: &mut App, launch: Launch) {
     });
     cx.spawn(async move |cx| {
         if let Err(e) = result.await {
-            eprintln!("无法打开 RustWire 窗口：{e}");
+            eprintln!("{}", text::open_failed(e));
             cx.update(|cx| cx.quit());
         }
     })

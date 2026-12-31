@@ -1,4 +1,5 @@
 use crate::call;
+use crate::strings::{alerts as text, common};
 use crate::{
     format::*,
     skin::*,
@@ -45,7 +46,7 @@ fn read_feed(before: i64, kind: Option<Kind>) -> anyhow::Result<Feed> {
     if let Reply::Events(feed) = call(Request::Alerts { before, kind })? {
         Ok(feed)
     } else {
-        anyhow::bail!("服务不支持事件查询")
+        anyhow::bail!(text::NOT_SUPPORTED)
     }
 }
 fn read_since(
@@ -191,7 +192,14 @@ impl Desktop {
         let bytes = status.totals.total();
         if p.spike && bytes >= p.bytes_per_second && status.at >= session.spike_until {
             session.spike_until = status.at + 600;
-            session.push(status.at, Kind::Spike, None, "本机合计".into(), None, bytes)
+            session.push(
+                status.at,
+                Kind::Spike,
+                None,
+                text::LOCAL_TOTAL.into(),
+                None,
+                bytes,
+            )
         }
         if session.legacy_busy || status.bounds.is_none() {
             return;
@@ -247,7 +255,14 @@ impl Desktop {
                         && bytes >= p.monthly_bytes
                     {
                         session.quota_month = month;
-                        session.push(at, Kind::Quota, None, "本月合计".into(), None, bytes);
+                        session.push(
+                            at,
+                            Kind::Quota,
+                            None,
+                            text::MONTHLY_TOTAL.into(),
+                            None,
+                            bytes,
+                        );
                     }
                     a.last_refresh = at;
                 }
@@ -278,7 +293,7 @@ impl Desktop {
                             end - 1,
                             Kind::Host,
                             None,
-                            "本机".into(),
+                            common::LOCAL.into(),
                             Some(row.name),
                             row.rx as u64 + row.tx as u64,
                         )
@@ -312,7 +327,7 @@ impl Desktop {
             self.alerts.editing = false;
             self.alerts.error.clear();
             self.save(cx);
-            self.toast("本次桌面事件规则已保存", cx);
+            self.toast(text::SESSION_SAVED, cx);
             return;
         }
         if self.alerts.busy {
@@ -328,9 +343,9 @@ impl Desktop {
                     s.alerts.feed.policy = p;
                     s.alerts.editing = false;
                     s.alerts.error.clear();
-                    s.toast("服务已保存事件规则", cx);
+                    s.toast(text::SERVICE_SAVED, cx);
                 } else {
-                    s.alerts.error = "规则未保存，请确认服务可用后重试".into();
+                    s.alerts.error = text::SAVE_FAILED.into();
                     cx.notify()
                 }
             });
@@ -380,7 +395,7 @@ impl Desktop {
             self.search
                 .update(cx, |v, cx| v.set_value(event.title.clone(), w, cx));
             self.filter.search = event.title.clone();
-            self.toast("此旧事件仅可按名称筛选列表", cx);
+            self.toast(text::LEGACY_SEARCH_ONLY, cx);
         }
         self.span(fit(event.at - 30, 60, bounds), true, cx);
     }
@@ -398,29 +413,21 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("事件规则"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text::RULES))
                     .child(label(
                         if self.modern_service() {
-                            "本机服务持续记录"
+                            text::ACTIVE_SERVICE
                         } else {
-                            "桌面端运行期间记录"
+                            text::ACTIVE_DESKTOP
                         },
                         p.muted,
                     )),
             );
         for (i, (name, description, enabled)) in [
-            ("首次联网", "每个应用只记录一次", settings.first),
-            ("新主机", "首次观察到的远端 IP", settings.hosts),
-            (
-                "流量突增",
-                "收发速率超过阈值后，10 分钟内不重复提示",
-                settings.spike,
-            ),
-            (
-                "月度配额",
-                "按本地自然月累计应用用量，不等同于运营商账单",
-                settings.quota,
-            ),
+            (text::FIRST_CONNECTION, text::ONCE_PER_APP, settings.first),
+            (text::NEW_HOST, text::FIRST_REMOTE_IP, settings.hosts),
+            (text::SPIKE, text::SPIKE_HINT, settings.spike),
+            (text::QUOTA, text::QUOTA_HINT, settings.quota),
         ]
         .into_iter()
         .enumerate()
@@ -438,7 +445,11 @@ impl Desktop {
                     )
                     .child(
                         p.button(("policy", i), enabled)
-                            .child(if enabled { "已开启" } else { "已关闭" })
+                            .child(if enabled {
+                                common::ENABLED
+                            } else {
+                                common::DISABLED
+                            })
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let p = &mut s.alerts.draft;
                                 let field = match i {
@@ -459,9 +470,17 @@ impl Desktop {
                 } else {
                     [5, 20, 50, 100, 500, 1000]
                 };
-                let mut controls = row()
-                    .gap(px(3.))
-                    .child(label(if rate { "阈值 MB/s" } else { "套餐 GB" }, p.muted).w(px(87.)));
+                let mut controls = row().gap(px(3.)).child(
+                    label(
+                        if rate {
+                            text::THRESHOLD
+                        } else {
+                            text::PACKAGE_SIZE
+                        },
+                        p.muted,
+                    )
+                    .w(px(87.)),
+                );
                 for n in labels {
                     let val = n * if rate { 1_000_000 } else { 1_000_000_000 };
                     let selected = if rate {
@@ -485,47 +504,48 @@ impl Desktop {
                 stack = stack.child(controls);
             }
         }
-        stack =
-            stack
-                .child(p.line())
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .child("托盘提醒")
-                        .child(label("仅通知新事件，不在通知中显示地址或路径", p.muted))
-                        .child(fill_space())
-                        .child(
-                            p.button("alerts-notifications", self.prefs.notifications)
-                                .child(if self.prefs.notifications {
-                                    "已开启"
-                                } else {
-                                    "已关闭"
-                                })
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.prefs.notifications = !s.prefs.notifications;
-                                    s.save(cx);
-                                    cx.notify()
-                                })),
-                        ),
-                )
-                .when(!a.error.is_empty(), |s| {
-                    s.child(label(a.error.clone(), p.warning))
-                })
-                .child(
-                    row()
-                        .gap(px(10.))
-                        .child(
-                            p.primary("save-policy")
-                                .child("保存规则")
-                                .on_click(cx.listener(|s, _, _, cx| s.save_policy(cx))),
-                        )
-                        .child(p.button("cancel-policy", false).child("返回").on_click(
-                            cx.listener(|s, _, _, cx| {
+        stack = stack
+            .child(p.line())
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(text::TRAY_NOTIFICATIONS)
+                    .child(label(text::PRIVACY, p.muted))
+                    .child(fill_space())
+                    .child(
+                        p.button("alerts-notifications", self.prefs.notifications)
+                            .child(if self.prefs.notifications {
+                                common::ENABLED
+                            } else {
+                                common::DISABLED
+                            })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.prefs.notifications = !s.prefs.notifications;
+                                s.save(cx);
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .when(!a.error.is_empty(), |s| {
+                s.child(label(a.error.clone(), p.warning))
+            })
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        p.primary("save-policy")
+                            .child(text::SAVE_RULES)
+                            .on_click(cx.listener(|s, _, _, cx| s.save_policy(cx))),
+                    )
+                    .child(
+                        p.button("cancel-policy", false)
+                            .child(common::BACK)
+                            .on_click(cx.listener(|s, _, _, cx| {
                                 s.alerts.editing = false;
                                 cx.notify()
-                            }),
-                        )),
-                );
+                            })),
+                    ),
+            );
         col()
             .id("event-prefs")
             .items_center()
@@ -551,12 +571,12 @@ impl Desktop {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("本机事件尚未启用"),
+                                .child(text::UNAVAILABLE),
                         )
-                        .child(label("连接快照和导入历史不会触发突增或配额提醒。", p.muted))
+                        .child(label(text::NO_SNAPSHOT_ALERTS, p.muted))
                         .child(
                             p.button("events-observation", true)
-                                .child("查看实时观测设置")
+                                .child(text::OPEN_SETTINGS)
                                 .on_click(cx.listener(|desktop, _, window, cx| {
                                     desktop.change_page(Page::Settings, window, cx)
                                 })),
@@ -591,7 +611,7 @@ impl Desktop {
         {
             tools = tools.child(
                 p.button(("event-filter", i), kind == a.filter)
-                    .child(kind.map_or("全部", Kind::title))
+                    .child(kind.map_or(common::ALL, Kind::title))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.alerts.filter = kind;
                         s.alerts.before = 0;
@@ -605,7 +625,7 @@ impl Desktop {
             .child(fill_space())
             .when(!a.history.is_empty(), |s| {
                 s.child(
-                    p.glyph("events-prev", I::ChevronLeft, "上一页", false)
+                    p.glyph("events-prev", I::ChevronLeft, common::PREVIOUS_PAGE, false)
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.alerts.before = s.alerts.history.pop().unwrap_or(0);
                             s.refresh_alerts(cx)
@@ -614,7 +634,7 @@ impl Desktop {
             })
             .when(feed.more, |s| {
                 s.child(
-                    p.glyph("events-next", I::ChevronRight, "下一页", false)
+                    p.glyph("events-next", I::ChevronRight, common::NEXT_PAGE, false)
                         .on_click(cx.listener(|s, _, _, cx| {
                             if let Some(item) = s.alerts.feed.items.last() {
                                 s.alerts.history.push(s.alerts.before);
@@ -625,7 +645,7 @@ impl Desktop {
                 )
             })
             .child(
-                p.glyph("refresh-alerts", I::RefreshCw, "刷新", false)
+                p.glyph("refresh-alerts", I::RefreshCw, common::REFRESH, false)
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.alerts.history.clear();
                         s.alerts.before = 0;
@@ -645,11 +665,11 @@ impl Desktop {
             let message = if !a.error.is_empty() {
                 a.error.as_str()
             } else if a.busy {
-                "正在读取…"
+                common::READING
             } else if !self.monitor.ok() {
-                "启动本机采集服务后查看事件"
+                text::START_SERVICE
             } else {
-                "暂无此类事件"
+                text::EMPTY
             };
             content = content.child(
                 row()
@@ -671,7 +691,7 @@ impl Desktop {
                                 Kind::Quota => (I::Gauge, p.warning),
                             };
                             let title = if ev.title.is_empty() {
-                                "月度累计".into()
+                                text::MONTH_TO_DATE.into()
                             } else {
                                 ev.title.clone()
                             };
@@ -727,13 +747,13 @@ impl Desktop {
             )
         }
         let msg = if !self.monitor.available {
-            "只记录本机采集产生的事件，不回放导入历史。"
+            text::NO_REPLAY
         } else if self.modern_service() {
-            "服务记录 · 单击事件回到发生时段，导入数据不会触发通知。"
+            text::SERVICE_FEED
         } else if self.monitor.legacy() {
-            "兼容模式 · 仅本次桌面会话；旧服务的新主机只统计 UDP。"
+            text::LEGACY_UDP_ONLY
         } else {
-            "兼容模式 · 仅本次桌面会话，升级服务后可持续记录。"
+            text::LEGACY_SESSION
         };
         col()
             .flex_1()
@@ -750,7 +770,7 @@ impl Desktop {
                         row()
                             .gap(px(11.))
                             .child(icon(I::Gauge, 19.).text_color(p.accent))
-                            .child("本月用量")
+                            .child(text::MONTH_USAGE)
                             .child(
                                 div()
                                     .text_size(px(19.))
@@ -768,7 +788,7 @@ impl Desktop {
                                 ))
                             })
                             .when(!feed.policy.quota && width > 730., |s| {
-                                s.child(label("配额提醒已关闭", p.muted))
+                                s.child(label(text::QUOTA_DISABLED, p.muted))
                             })
                             .child(fill_space())
                             .child(
@@ -776,7 +796,7 @@ impl Desktop {
                                     .bg(p.raised)
                                     .border_color(p.stroke)
                                     .child(icon(I::Settings, 15.))
-                                    .child("事件规则")
+                                    .child(text::RULES)
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.alerts.draft = s.alerts.feed.policy.clone();
                                         s.alerts.editing = true;

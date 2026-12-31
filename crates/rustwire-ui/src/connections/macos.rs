@@ -1,4 +1,5 @@
 use super::{Connections, Snapshot};
+use crate::strings::{common, macos as text};
 use crate::{
     format::*,
     skin::*,
@@ -157,12 +158,12 @@ impl Connections {
                 self.replace(Snapshot::default(), false);
                 self.updated = 0;
                 self.fault = Some(match error.kind() {
-                    io::ErrorKind::InvalidData => "nettop 输出格式异常",
-                    io::ErrorKind::PermissionDenied => "连接统计权限受限",
-                    io::ErrorKind::NotFound => "系统缺少 nettop",
-                    io::ErrorKind::TimedOut => "连接快照超时，正在重试",
-                    io::ErrorKind::FileTooLarge => "连接快照超出读取上限",
-                    _ => "连接快照中断，正在重试",
+                    io::ErrorKind::InvalidData => text::NETTOP_INVALID,
+                    io::ErrorKind::PermissionDenied => text::NETTOP_DENIED,
+                    io::ErrorKind::NotFound => text::NETTOP_MISSING,
+                    io::ErrorKind::TimedOut => text::NETTOP_TIMEOUT,
+                    io::ErrorKind::FileTooLarge => text::NETTOP_TOO_LARGE,
+                    _ => text::NETTOP_RETRY,
                 });
             }
         }
@@ -240,7 +241,7 @@ impl Desktop {
                     self.refresh_live_icons(cx);
                 }
             } else if recording.problem.is_some() {
-                model.apply_snapshot(Err(io::Error::other("观测中断")));
+                model.apply_snapshot(Err(io::Error::other(text::INTERRUPTED)));
             }
             cx.notify();
             return;
@@ -294,7 +295,7 @@ impl Desktop {
         let model = &mut self.connections;
         if let Some(selected) = &scope {
             if selected.created == 0 {
-                self.toast("无法确认进程启动时间，不能按 PID 关联连接", cx);
+                self.toast(text::UNKNOWN_START, cx);
                 return;
             }
             model.mac.selected = Some(selected.clone());
@@ -352,7 +353,7 @@ impl Desktop {
                     palette
                         .secondary("sockets")
                         .child(icon(I::ChevronLeft, 14.))
-                        .child("连接")
+                        .child(common::CONNECTIONS)
                         .on_click(cx.listener(|desktop, _, window, cx| {
                             desktop.open_sockets(None, window, cx)
                         })),
@@ -361,16 +362,16 @@ impl Desktop {
                     div()
                         .ml(px(8.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("进程  {}", count(view.order.len() as i64))),
+                        .child(text::processes(count(view.order.len() as i64))),
                 );
         let mut header = palette.table_head().h(px(30.)).px(px(12.));
         for (index, title, size) in [
-            (5, "进程名称", 0.),
+            (5, text::PROCESS_NAME, 0.),
             (1, "PID", 70.),
-            (2, "连接", 65.),
-            (3, "下载", 104.),
-            (4, "上传", 104.),
-            (0, "合计", 105.),
+            (2, common::CONNECTIONS, 65.),
+            (3, common::DOWNLOAD, 104.),
+            (4, common::UPLOAD, 104.),
+            (0, common::TOTAL, 105.),
         ] {
             header = header.child(
                 row()
@@ -415,9 +416,9 @@ impl Desktop {
             let msg = model
                 .fault
                 .unwrap_or(if model.loading && model.updated == 0 {
-                    "正在读取进程…"
+                    text::LOADING_PROCESSES
                 } else {
-                    "没有匹配的进程"
+                    text::NO_PROCESSES
                 });
             list = list
                 .flex()
@@ -452,10 +453,13 @@ impl Desktop {
             .child(header)
             .child(list)
             .child(palette.line())
-            .child(row().px(px(14.)).h(px(30.)).flex_shrink_0().child(label(
-                "进程速率来自 nettop 汇总 · 单击查看该进程的连接",
-                palette.muted,
-            )))
+            .child(
+                row()
+                    .px(px(14.))
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .child(label(text::PROCESS_HINT, palette.muted)),
+            )
     }
 
     fn process_row(
@@ -470,7 +474,7 @@ impl Desktop {
         let scope = Scope::from_sample(sample);
         let selected = scope.created != 0 && view.selected.as_ref() == Some(&scope);
         let hint = if sample.app.path.is_empty() {
-            "路径不可用".to_owned()
+            text::PATH_MISSING.to_owned()
         } else {
             sample.app.path.clone()
         };
@@ -526,7 +530,7 @@ impl Desktop {
         ] {
             line = line.child(
                 label(
-                    value.map_or_else(|| "未知".into(), |speed| rate(speed as f64)),
+                    value.map_or_else(|| common::UNKNOWN.into(), |speed| rate(speed as f64)),
                     if value.is_some() { ink } else { palette.muted },
                 )
                 .w(px(width))

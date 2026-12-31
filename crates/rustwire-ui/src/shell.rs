@@ -1,3 +1,4 @@
+use crate::strings::{common, shell as text};
 use crate::{
     format::*,
     skin::*,
@@ -44,13 +45,7 @@ impl Desktop {
                             .cleanable(true)
                             .prefix(icon(I::Search, 15.).text_color(p.muted))
                             .when(width > 950., |i| {
-                                i.suffix(
-                                    label(crate::SHORTCUT_HINT_F, p.muted)
-                                        .px(px(4.))
-                                        .rounded(px(3.))
-                                        .border_1()
-                                        .border_color(p.stroke),
-                                )
+                                i.suffix(label(crate::SHORTCUT_HINT_F, p.muted).pr(px(3.)))
                             }),
                         ),
                     )
@@ -78,6 +73,14 @@ impl Desktop {
             self.page,
             Page::Settings | Page::Events | Page::Adapters | Page::Connections
         ) && self.current.is_some();
+        #[cfg(target_os = "macos")]
+        let show_follow = self.monitor.record.active()
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|batch| self.filter.end < batch.bounds.1);
+        #[cfg(windows)]
+        let show_follow = true;
         let compact = width < 840. || (self.scope.is_some() && width < 1010.);
         row()
             .h(px(40.))
@@ -97,7 +100,7 @@ impl Desktop {
                     .connection_scope
                     .map(|c| c.caption(&e.name, &self.filter))
                     .unwrap_or_else(|| e.name.clone());
-                let title = format!("{name} · 取消筛选");
+                let title = text::clear_scope(&name);
                 bar.child(p.sep()).child(
                     p.button("clear-scope", true)
                         .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
@@ -119,7 +122,7 @@ impl Desktop {
                 )
             })
             .child(fill_space())
-            .when(reading && self.is_native(), |bar| {
+            .when(reading && self.is_native() && show_follow, |bar| {
                 let live = self.monitor.follow
                     && self.pinned.is_none()
                     && self.monitor.ok()
@@ -128,19 +131,21 @@ impl Desktop {
                     p.button("follow", live)
                         .child(sq(if live { p.teal } else { p.warning }))
                         .child(if live {
-                            "实时"
+                            text::LIVE
                         } else if cfg!(target_os = "macos") && !self.monitor.ok() {
-                            "已暂停"
+                            if self.monitor.follow {
+                                text::WAITING
+                            } else {
+                                text::LATEST
+                            }
                         } else if !self.monitor.ok() {
-                            "断开"
+                            text::DISCONNECTED
                         } else if self.monitor.delayed {
-                            "重试"
+                            text::RETRY
                         } else {
-                            "回到最新"
+                            text::LATEST
                         })
-                        .tooltip(|w, cx| {
-                            Tooltip::new("暂停跟随 / 回到最新，后台采集不受影响").build(w, cx)
-                        })
+                        .tooltip(|w, cx| Tooltip::new(text::FOLLOW_HINT).build(w, cx))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if live {
                                 s.monitor.follow = false;
@@ -152,6 +157,14 @@ impl Desktop {
                 )
             })
             .when(reading, |bar| {
+                let hint = match self.current.as_ref().map(|batch| &batch.origin) {
+                    #[cfg(target_os = "macos")]
+                    Some(crate::monitor::Origin::Observed(_, kind)) => {
+                        crate::strings::macos::source_hint(*kind)
+                    }
+                    _ if cfg!(target_os = "macos") => text::MAC_SOURCE_HINT,
+                    _ => text::WIN_SOURCE_HINT,
+                };
                 bar.child(
                     p.button("source", false)
                         .child(icon(I::Database, 15.))
@@ -160,17 +173,10 @@ impl Desktop {
                             b.child(
                                 self.current
                                     .as_ref()
-                                    .map_or("数据来源", |batch| batch.origin.label()),
+                                    .map_or(text::SOURCE, |batch| batch.origin.label()),
                             )
                         })
-                        .tooltip(|w, cx| {
-                            Tooltip::new(if cfg!(target_os = "macos") {
-                                "选择本机记录或导入批次"
-                            } else {
-                                "切换本机监控和导入历史"
-                            })
-                            .build(w, cx)
-                        })
+                        .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
                 )
             })
@@ -190,7 +196,7 @@ impl Desktop {
                 self.monitor.tray.is_some() && (self.scope.is_none() || width > 714.),
                 |s| {
                     s.child(
-                        p.glyph("tray", I::ArrowDownToLine, "收起到系统托盘", false)
+                        p.glyph("tray", I::ArrowDownToLine, text::MINIMIZE_TRAY, false)
                             .on_click(cx.listener(|s, _, _, _| {
                                 if let Some(tray) = &s.monitor.tray {
                                     tray.hide()
@@ -203,7 +209,7 @@ impl Desktop {
                 p.glyph(
                     "appearance",
                     if p.dark { I::Sun } else { I::Moon },
-                    "切换浅色与深色",
+                    text::TOGGLE_THEME,
                     false,
                 )
                 .on_click(
@@ -212,15 +218,6 @@ impl Desktop {
                     }),
                 ),
             )
-            .when(reading, |bar| {
-                bar.child(p.sep()).child(
-                    p.secondary("open-import")
-                        .child(icon(I::FolderOpen, 16.))
-                        .when(!compact, |s| s.child("导入"))
-                        .tooltip(|w, cx| Tooltip::new(crate::TIP_IMPORT).build(w, cx))
-                        .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
-                )
-            })
     }
 
     fn metrics(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
@@ -259,8 +256,8 @@ impl Desktop {
         };
         let missing = self.is_native() && v.covered == 0;
         for (idx, (title, ink, amount, active)) in [
-            ("下载", p.blue, v.rx, self.show_down),
-            ("上传", p.teal, v.tx, self.show_up),
+            (common::DOWNLOAD, p.blue, v.rx, self.show_down),
+            (common::UPLOAD, p.teal, v.tx, self.show_up),
         ]
         .into_iter()
         .enumerate()
@@ -295,11 +292,11 @@ impl Desktop {
                     )
                     .tooltip(move |w, cx| {
                         let summary = if missing {
-                            "暂无观测数据".into()
+                            text::NO_OBSERVATION.into()
                         } else {
-                            format!("{} 字节", count(amount))
+                            text::bytes(count(amount))
                         };
-                        Tooltip::new(format!("{summary} · 点击切换曲线")).build(w, cx)
+                        Tooltip::new(text::toggle_curve(summary)).build(w, cx)
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if idx == 0 {
@@ -323,7 +320,7 @@ impl Desktop {
                 row()
                     .gap(px(9.))
                     .px(px(8.))
-                    .child(label("区间合计", p.muted))
+                    .child(label(common::RANGE_TOTAL, p.muted))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -337,15 +334,15 @@ impl Desktop {
             )
             .child(fill_space())
             .when(width > 990., |s| {
-                s.child(label(format!("有记录 {}", duration(v.covered)), p.muted).mr(px(12.)))
+                s.child(label(common::recorded(duration(v.covered)), p.muted).mr(px(12.)))
             })
             .when(width > 850., |s| s.child(p.sep()))
             .when(width > 790., |s| {
                 let (a, z) = self.range();
                 let range = if date(a) == date(z) {
-                    format!("{} 至 {}", stamp(a), wall_clock(z))
+                    common::range(stamp(a), wall_clock(z))
                 } else {
-                    format!("{} 至 {}", date(a), date(z))
+                    common::range(date(a), date(z))
                 };
                 s.child(
                     p.button("range-top", false)
@@ -368,9 +365,9 @@ impl Desktop {
             .child(concat!("v", env!("CARGO_PKG_VERSION")))
             .child(p.sep());
         if self.loading {
-            line = line.child("正在读取历史库…")
+            line = line.child(text::LOADING_LIBRARY)
         } else if self.transfer.working() {
-            line = line.child("正在处理备份…")
+            line = line.child(text::PROCESSING_BACKUP)
         } else if self.is_native() || matches!(self.page, Page::Adapters | Page::Connections) {
             let m = &self.monitor;
             let (health, ink) = if cfg!(target_os = "macos") && !m.available {
@@ -410,11 +407,11 @@ impl Desktop {
                     .hover(move |s| s.bg(p.hover))
                     .child(sq(ink))
                     .child(health)
-                    .tooltip(|w, cx| Tooltip::new("查看本机监控诊断").build(w, cx))
+                    .tooltip(|w, cx| Tooltip::new(text::HEALTH).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.show_health(w, cx))),
             );
             if m.delayed && self.is_native() {
-                line = line.child(label("刷新受阻 · 保留上次结果", p.warning));
+                line = line.child(label(text::DELAYED, p.warning));
             }
             if !self.view.gaps.is_empty()
                 && self.is_native()
@@ -422,33 +419,26 @@ impl Desktop {
                     || width >= 820.
                         && matches!(self.page, Page::History | Page::Apps | Page::Hosts))
             {
-                line = line.child(label(
-                    format!("当前缺测 {} 段", self.view.gaps.len()),
-                    p.warning,
-                ));
+                line = line.child(label(text::gaps(self.view.gaps.len()), p.warning));
             }
             if m.available {
                 if width > 840. {
-                    line = line.child(p.sep()).child(format!(
-                        "运行 {}",
-                        duration((m.status.at - m.status.service_started).max(0))
-                    ))
+                    line = line.child(p.sep()).child(text::uptime(duration(
+                        (m.status.at - m.status.service_started).max(0),
+                    )))
                 }
                 if width > 940. {
-                    line = line.child(format!("写入 {}", count(m.status.stored_rows as i64)))
+                    line = line.child(text::written(count(m.status.stored_rows as i64)))
                 }
                 if let Some(n) = m.status.unsaved.filter(|n| *n > 0) {
-                    line = line.child(label(format!("未写入 {n} 批"), p.warning));
+                    line = line.child(label(text::unsaved(n), p.warning));
                 }
                 if let Some(n) = m.status.pending.filter(|n| *n > 1) {
-                    line = line.child(label(format!("待写 {n} 批"), p.warning));
+                    line = line.child(label(text::queued(n), p.warning));
                 }
                 if (m.status.lost > 0 || m.status.dropped > 0) && width > 755. {
                     line = line.child(label(
-                        format!(
-                            "服务累计丢失 {} 事件 / {} 批",
-                            m.status.lost, m.status.dropped
-                        ),
+                        text::dropped(m.status.lost, m.status.dropped),
                         p.warning,
                     ));
                 }
@@ -457,42 +447,40 @@ impl Desktop {
                         || self.filter.host.is_some()
                         || self.filter.port.is_some())
                 {
-                    line = line.child(label("旧版 TCP 接收未归因", p.warning))
+                    line = line.child(label(text::LEGACY_RX, p.warning))
                 }
             }
         } else if self.busy {
-            line = line.child("正在查询…")
+            line = line.child(text::QUERYING)
         } else if let Some(b) = &self.current {
-            line = line.child("GlassWire").child(format!(
-                "{} 至 {}",
-                date(b.bounds.0),
-                date(b.bounds.1)
-            ));
+            line = line
+                .child("GlassWire")
+                .child(common::range(date(b.bounds.0), date(b.bounds.1)));
             if width > 920. && self.page != Page::Settings {
                 line = line.child(p.sep()).child(if self.view.max_step == 0 {
-                    "所选区间无记录".into()
+                    common::NO_SELECTION_DATA.into()
                 } else {
-                    format!("最粗粒度 {} 秒", self.view.max_step)
+                    text::resolution(self.view.max_step)
                 })
             }
             if self.page != Page::Settings
                 && self.view.range != (self.filter.start, self.filter.end)
                 && self.view.covered > 0
             {
-                line = line.child(label("已对齐到原始时间桶", p.warning));
+                line = line.child(label(text::ALIGNED, p.warning));
             }
         } else {
-            line = line.child("未载入历史库")
+            line = line.child(text::NO_LIBRARY)
         }
         line.child(fill_space())
             .when(!self.accent_note.is_empty(), |s| {
                 s.child(label(self.accent_note.clone(), p.warning))
             })
             .when(width > 730., |s| {
-                s.child(label("本地时间", p.muted)).child(p.sep())
+                s.child(label(text::LOCAL_TIME, p.muted)).child(p.sep())
             })
             .child(icon(I::HardDrive, 14.))
-            .child("仅本机")
+            .child(text::LOCAL_ONLY)
     }
 
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
@@ -606,10 +594,10 @@ impl Render for Desktop {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child("实时观测已停止")
+                    .child(common::MONITOR_OFF)
                     .child(
                         p.button("observe-settings", true)
-                            .child("打开观测设置")
+                            .child(text::OBSERVATION_SETTINGS)
                             .on_click(cx.listener(|desktop, _, window, cx| {
                                 desktop.change_page(Page::Settings, window, cx)
                             })),
@@ -638,7 +626,7 @@ impl Render for Desktop {
                 .child(self.split_bar(p, cx))
                 .child(self.ranking(p, work, cx));
         } else {
-            main = main.child(row().flex_1().justify_center().child("正在读取本机历史…"))
+            main = main.child(row().flex_1().justify_center().child(text::LOADING_HISTORY))
         }
         col()
             .size_full()
@@ -667,9 +655,7 @@ impl Render for Desktop {
                 if let [source] = paths.paths() {
                     s.choose_data(source.clone(), w, cx);
                 } else {
-                    s.transfer = crate::state::Transfer::Problem(
-                        "一次请选择一个 GlassWire 备份目录或数据库文件。".into(),
-                    );
+                    s.transfer = crate::state::Transfer::Problem(text::SINGLE_DROP.into());
                     cx.notify();
                 }
             }))

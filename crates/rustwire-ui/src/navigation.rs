@@ -1,5 +1,6 @@
 //! Keep page selection, shortcuts and resize behavior identical for the three
 //! navigation presentations. The minimum window still exposes source switching.
+use crate::strings::{app as text, common};
 use crate::{
     skin::*,
     state::{Desktop, Page},
@@ -9,13 +10,13 @@ use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName as I;
 
 const TABS: [(Page, &str, I); 7] = [
-    (Page::History, "历史", I::ChartSpline),
-    (Page::Apps, "应用", I::AppWindow),
-    (Page::Hosts, "主机", I::Globe),
-    (Page::Connections, "连接", I::ArrowLeftRight),
-    (Page::Adapters, "网卡", I::Network),
-    (Page::Events, "事件", I::Bell),
-    (Page::Settings, "设置", I::Settings),
+    (Page::History, common::HISTORY, I::ChartSpline),
+    (Page::Apps, common::APPS, I::AppWindow),
+    (Page::Hosts, common::HOSTS, I::Globe),
+    (Page::Connections, common::CONNECTIONS, I::ArrowLeftRight),
+    (Page::Adapters, common::ADAPTERS, I::Network),
+    (Page::Events, common::EVENTS, I::Bell),
+    (Page::Settings, common::SETTINGS, I::Settings),
 ];
 
 fn tab_shortcut(index: usize) -> &'static str {
@@ -71,7 +72,7 @@ impl Layout {
 impl Desktop {
     pub fn page_name(&self, page: Page) -> &'static str {
         if page == Page::History && self.is_native() {
-            "流量"
+            common::TRAFFIC
         } else {
             TABS.iter().find(|v| v.0 == page).expect("listed page").1
         }
@@ -83,7 +84,7 @@ impl Desktop {
             self.save(cx);
             cx.notify()
         } else {
-            self.toast("没有更改窗口置顶状态", cx)
+            self.toast(text::PIN_FAILED, cx)
         }
     }
     pub fn layout_changed(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -116,9 +117,9 @@ impl Desktop {
                         "expand-nav",
                         I::Menu,
                         if compact {
-                            "展开侧栏"
+                            text::EXPAND_SIDEBAR
                         } else {
-                            "收起侧栏"
+                            text::COLLAPSE_SIDEBAR
                         },
                         false,
                     )
@@ -210,9 +211,9 @@ impl Desktop {
                 .tooltip(move |w, cx| {
                     Tooltip::new(if disabled {
                         if cfg!(target_os = "macos") {
-                            format!("{name} · 请先开始记录或导入历史")
+                            text::mac_no_history(name)
                         } else {
-                            format!("{name} · 请先连接服务或导入历史")
+                            text::win_no_history(name)
                         }
                     } else {
                         format!("{name}   {shortcut}")
@@ -242,7 +243,7 @@ impl Desktop {
             .when(self.side_drag.is_some(), |d| d.bg(p.soft))
             .hover(move |d| d.bg(p.hover))
             .focus_visible(move |d| d.bg(p.soft))
-            .tooltip(|w, cx| Tooltip::new("拖动调宽 · 双击重置 · ← → 调整").build(w, cx))
+            .tooltip(|w, cx| Tooltip::new(text::RESIZE_HINT).build(w, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {

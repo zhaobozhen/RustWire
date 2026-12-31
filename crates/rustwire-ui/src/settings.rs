@@ -1,3 +1,4 @@
+use crate::strings::{common, settings as text};
 use crate::{
     format::*,
     library::{self, Batch},
@@ -49,9 +50,9 @@ impl Desktop {
             directories: directory,
             multiple: false,
             prompt: Some(if directory {
-                "选择 GlassWire 备份目录".into()
+                text::CHOOSE_DIRECTORY.into()
             } else {
-                "选择 GlassWire 数据库".into()
+                text::CHOOSE_DATABASE.into()
             }),
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -63,9 +64,7 @@ impl Desktop {
                             s.choose_data(path, w, cx)
                         }
                     }
-                    Ok(Err(e)) => {
-                        s.transfer = Transfer::Problem(format!("无法打开文件选择器：{e}"))
-                    }
+                    Ok(Err(e)) => s.transfer = Transfer::Problem(text::picker_failed(e)),
                     _ => (),
                 }
                 cx.notify()
@@ -111,7 +110,7 @@ impl Desktop {
             return;
         }
         self.settings_scroll.set_offset(Point::default());
-        let task = self.progress("正在核对文件和流量分片", cx);
+        let task = self.progress(text::CHECKING, cx);
         let stop = task.stop.clone();
         let cancelled = stop.clone();
         let work =
@@ -124,7 +123,7 @@ impl Desktop {
                 } else {
                     match result {
                         Ok(v) => Transfer::Ready(Box::new(v)),
-                        Err(e) => Transfer::Problem(format!("预检未通过：{e:#}")),
+                        Err(e) => Transfer::Problem(text::preflight_failed(e)),
                     }
                 };
                 cx.notify()
@@ -146,18 +145,17 @@ impl Desktop {
             .iter()
             .any(|b| b.key == key && b.withdrawn)
         {
-            self.transfer =
-                Transfer::Problem("这批记录已撤销，请在下方的历史库中选择恢复。".into());
+            self.transfer = Transfer::Problem(text::WITHDRAWN.into());
             cx.notify();
             return;
         }
         let root = self.library.root.clone();
         let output = library::batch_path(&root, &key);
-        let task = self.progress("正在写入历史库并核对字节数", cx);
+        let task = self.progress(text::WRITING, cx);
         let stop = task.stop.clone();
         let cancelled = stop.clone();
         let work = cx.background_spawn(async move {
-            anyhow::ensure!(!root.as_os_str().is_empty(), "无法访问数据目录");
+            anyhow::ensure!(!root.as_os_str().is_empty(), text::UNAVAILABLE);
             std::fs::create_dir_all(&root)?;
             preview.publish(&output, &stop, |n, t| task.report(n, t))
         });
@@ -167,14 +165,14 @@ impl Desktop {
                 match result {
                     Ok(report) => {
                         s.transfer = Transfer::Complete(report);
-                        s.toast("已核对流量", cx);
+                        s.toast(text::VERIFIED, cx);
                         s.load_library(Some(s.library.root.clone()), Some(key), w, cx)
                     }
                     Err(e) => {
                         s.transfer = Transfer::Problem(if cancelled.load(Ordering::Relaxed) {
-                            "导入已暂停，未发布不完整的记录。重新选择同一备份即可续传。".into()
+                            text::PAUSED.into()
                         } else {
-                            format!("没有发布历史库：{e:#}")
+                            text::publish_failed(e)
                         })
                     }
                 }
@@ -200,9 +198,9 @@ impl Desktop {
                     Ok(()) => {
                         s.transfer = Transfer::Complete(
                             if restore {
-                                "已恢复当前批次。"
+                                text::RESTORED
                             } else {
-                                "已撤销当前批次，文件保留在本地，可随时恢复。"
+                                text::WITHDRAWN_DONE
                             }
                             .into(),
                         );
@@ -223,55 +221,35 @@ impl Desktop {
             row()
                 .gap(px(8.))
                 .child(icon(I::Database, 16.).text_color(p.accent))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("导入预览")),
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(text::PREVIEW)),
         );
         let estimated = (r.rows as f64 * 150. + preview.source_bytes() as f64 * 0.1).max(256000.);
         for (label, v) in [
+            (text::RANGE, common::range(stamp(r.start), stamp(r.end))),
             (
-                "时间范围",
-                format!("{} 至 {}", stamp(r.start), stamp(r.end)),
+                text::SHARDS,
+                text::shard_count(r.shards[0], r.shards[1], r.shards[2]),
             ),
             (
-                "统计分片",
-                format!(
-                    "秒级 {} 个，30 秒级 {} 个，10 分钟级 {} 个",
-                    r.shards[0], r.shards[1], r.shards[2]
-                ),
+                text::DEDUPLICATED,
+                text::dedup_totals(count(r.rows), size_label(r.received), size_label(r.sent)),
             ),
             (
-                "去重后",
-                format!(
-                    "{} 条，下载 {}，上传 {}",
-                    count(r.rows),
-                    size_label(r.received),
-                    size_label(r.sent)
-                ),
+                text::OVERLAP,
+                text::overlap_totals(count(r.matched), count(r.finer_wins), count(r.coarser_wins)),
             ),
             (
-                "重叠窗口",
-                format!(
-                    "{} 个一致，{} 个选细，{} 个选粗",
-                    count(r.matched),
-                    count(r.finer_wins),
-                    count(r.coarser_wins)
-                ),
-            ),
-            (
-                "文件检查",
-                format!(
-                    "{}，跳过 {} 个孤立伴随文件",
+                text::FILES,
+                text::file_totals(
                     if r.verified_files > 0 {
-                        format!("清单 {} 项一致", r.verified_files)
+                        text::manifest(r.verified_files)
                     } else {
-                        "无校验清单".into()
+                        text::NO_MANIFEST.to_owned()
                     },
-                    r.orphan_files
+                    r.orphan_files,
                 ),
             ),
-            (
-                "空间估算",
-                format!("约 {}，请为索引和临时文件另留空间", amount(estimated)),
-            ),
+            (text::SPACE, text::estimate(amount(estimated))),
         ] {
             panel = panel.child(
                 row()
@@ -280,7 +258,7 @@ impl Desktop {
             );
         }
         if !preview.has_metadata() {
-            panel = panel.child(label("单个统计分片不含应用名称或域名映射。", p.warning))
+            panel = panel.child(label(text::SINGLE_PART, p.warning))
         }
         let exists = self
             .library
@@ -293,15 +271,15 @@ impl Desktop {
                 .child(
                     p.primary("commit-import")
                         .child(if exists {
-                            "校验并打开"
+                            text::VERIFY_OPEN
                         } else {
-                            "确认导入"
+                            text::CONFIRM_IMPORT
                         })
                         .on_click(cx.listener(|s, _, w, cx| s.publish(w, cx))),
                 )
                 .child(
                     p.button("cancel-preview", false)
-                        .child("取消")
+                        .child(common::CANCEL)
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.clear_job(cx);
                             cx.notify()
@@ -332,9 +310,9 @@ impl Desktop {
                             .child(
                                 p.button("pause", false)
                                     .child(if cancelled {
-                                        "正在停止…"
+                                        text::STOPPING
                                     } else {
-                                        "取消"
+                                        common::CANCEL
                                     })
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.transfer.stop();
@@ -381,37 +359,34 @@ impl Desktop {
                                 .text_size(px(13.))
                                 .child(text.clone()),
                         )
-                        .child(
-                            p.glyph("dismiss", I::X, "关闭提示", false)
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.clear_job(cx);
-                                    cx.notify()
-                                })),
-                        ),
+                        .child(p.glyph("dismiss", I::X, text::DISMISS, false).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                s.clear_job(cx);
+                                cx.notify()
+                            }),
+                        )),
                 );
             }
             Transfer::Confirm(b) => {
                 let batch = b.clone();
                 body = body
-                    .child(div().child(format!(
-                        "撤销 {} 至 {} 的导入？该批次会从统计中移除，文件仍可恢复。",
-                        date(b.bounds.0),
-                        date(b.bounds.1)
-                    )))
+                    .child(div().child(text::withdraw_prompt(date(b.bounds.0), date(b.bounds.1))))
                     .child(
                         row()
                             .gap(px(8.))
-                            .child(p.button("withdraw", true).child("确认撤销").on_click(
-                                cx.listener(move |s, _, w, cx| {
-                                    s.toggle_batch(batch.clone(), w, cx)
-                                }),
-                            ))
-                            .child(p.button("leave", false).child("保留").on_click(cx.listener(
-                                |s, _, _, cx| {
+                            .child(
+                                p.button("withdraw", true)
+                                    .child(text::CONFIRM_WITHDRAW)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.toggle_batch(batch.clone(), w, cx)
+                                    })),
+                            )
+                            .child(p.button("leave", false).child(text::KEEP).on_click(
+                                cx.listener(|s, _, _, cx| {
                                     s.clear_job(cx);
                                     cx.notify()
-                                },
-                            ))),
+                                }),
+                            )),
                     );
             }
         }
@@ -427,7 +402,7 @@ impl Desktop {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15.))
-                    .child("GlassWire 历史数据"),
+                    .child(text::GLASSWIRE),
             );
         let actions = row()
             .gap(px(10.))
@@ -435,20 +410,15 @@ impl Desktop {
             .child(
                 p.primary("pick-dir")
                     .child(icon(I::FolderOpen, 16.))
-                    .child("选择备份目录")
+                    .child(text::CHOOSE_FOLDER)
                     .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
             )
             .child(
                 p.secondary("pick-file")
-                    .child("选择数据库文件")
+                    .child(text::CHOOSE_FILE)
                     .on_click(cx.listener(|s, _, w, cx| s.choose(false, w, cx))),
             )
-            .when(width > 770., |s| {
-                s.child(label(
-                    "支持拖入目录、统计分片或 RustWire .sqlite 副本",
-                    p.muted,
-                ))
-            });
+            .when(width > 770., |s| s.child(label(text::DROP_HINT, p.muted)));
         let mut source = p
             .panel()
             .flex()
@@ -462,9 +432,7 @@ impl Desktop {
         ) {
             source = source
                 .child(title)
-                .child(div().text_color(p.muted).child(
-                    "选择或拖入含 glasswire.db 和 stats 的静态备份。原件只读，导入后可离线查看。",
-                ))
+                .child(div().text_color(p.muted).child(text::SOURCE_HINT))
                 .child(actions);
         }
         if !matches!(self.transfer, Transfer::Idle) {
@@ -485,11 +453,11 @@ impl Desktop {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.))
-                            .child("本机历史库"),
+                            .child(text::LOCAL_LIBRARY),
                     )
                     .child(fill_space())
                     .child(
-                        p.glyph("refresh", I::RefreshCw, "刷新批次", false)
+                        p.glyph("refresh", I::RefreshCw, text::RELOAD_BATCHES, false)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 if !s.transfer.working() {
                                     s.load_library(
@@ -504,7 +472,7 @@ impl Desktop {
                     ),
             );
         if self.library.batches.is_empty() {
-            list = list.child(label("暂无已导入的记录", p.muted))
+            list = list.child(label(text::EMPTY_LIBRARY, p.muted))
         }
         for (i, b) in self.library.batches.iter().enumerate() {
             let selected = self.current.as_ref().is_some_and(|a| a.key == b.key);
@@ -514,31 +482,26 @@ impl Desktop {
                 row()
                     .gap(px(8.))
                     .child(sq(if selected { p.teal } else { p.muted }))
-                    .child(format!("{} 至 {}", date(b.bounds.0), date(b.bounds.1)))
+                    .child(common::range(date(b.bounds.0), date(b.bounds.1)))
                     .child(label(amount(b.size as f64), p.muted))
                     .when(width > 850., |s| {
-                        s.child(label(format!("批次 {}", &b.key[..8]), p.muted))
+                        s.child(label(text::batch(&b.key[..8]), p.muted))
                     })
                     .child(fill_space())
                     .when(!b.withdrawn, |s| {
                         let s = if let crate::monitor::Origin::Archive(file) = b.origin.clone() {
                             s.child(
-                                p.glyph(
-                                    ("copy-archive", i),
-                                    I::Download,
-                                    "保存独立历史副本",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |s, _, _, cx| s.export_archive(file.clone(), cx),
-                                )),
+                                p.glyph(("copy-archive", i), I::Download, text::SAVE_COPY, false)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.export_archive(file.clone(), cx)
+                                    })),
                             )
                         } else {
                             s
                         };
                         s.child(
                             p.button(("use", i), selected)
-                                .child(if selected { "查看" } else { "打开" })
+                                .child(if selected { text::VIEW } else { text::OPEN })
                                 .on_click(cx.listener(move |s, _, w, cx| {
                                     if !busy {
                                         s.activate(open.clone(), w, cx);
@@ -550,7 +513,11 @@ impl Desktop {
                     })
                     .child(
                         p.button(("toggle", i), false)
-                            .child(if b.withdrawn { "恢复" } else { "撤销" })
+                            .child(if b.withdrawn {
+                                common::RESTORE
+                            } else {
+                                common::WITHDRAW
+                            })
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 if busy {
                                     return;
@@ -567,13 +534,7 @@ impl Desktop {
             );
         }
         if self.library.skipped > 0 {
-            list = list.child(label(
-                format!(
-                    "{} 个文件格式不兼容或已损坏，未载入。",
-                    self.library.skipped
-                ),
-                p.warning,
-            ))
+            list = list.child(label(text::invalid_files(self.library.skipped), p.warning))
         }
         let path = self.library.root.to_string_lossy().into_owned();
         list = list.child(
@@ -581,10 +542,10 @@ impl Desktop {
                 .gap(px(6.))
                 .child(label(path.clone(), p.muted).truncate().flex_1())
                 .child(
-                    p.glyph("copy-location", I::Copy, "复制数据目录", false)
+                    p.glyph("copy-location", I::Copy, text::COPY_DIRECTORY, false)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            s.toast("已复制", cx);
+                            s.toast(common::COPIED, cx);
                             cx.notify()
                         })),
                 ),
@@ -596,44 +557,73 @@ impl Desktop {
                 div()
                     .pl(px(6.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child("外观"),
+                    .child(text::APPEARANCE),
             )
             .child(fill_space());
-        for (i, title) in ["跟随系统", "浅色", "深色"].into_iter().enumerate() {
+        for (i, title) in [text::SYSTEM, text::LIGHT, text::DARK]
+            .into_iter()
+            .enumerate()
+        {
             appearance = appearance.child(
                 p.button(("theme", i), self.prefs.theme == i)
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| s.update_theme(i, w, cx))),
             );
         }
-        let display = p
-            .panel()
-            .flex()
-            .flex_col()
-            .p(px(18.))
-            .gap(px(10.))
-            .flex_shrink_0()
-            .child(appearance)
-            .child(p.line())
-            .child(
-                row()
-                    .gap(px(4.))
-                    .child(icon(I::PanelLeft, 18.).text_color(p.accent))
-                    .child(div().pl(px(6.)).child("导航位置"))
-                    .when(width <= 826., |s| {
-                        s.child(label("窗口宽度 ≤ 850 时使用顶部", p.muted))
-                    })
-                    .child(fill_space())
-                    .children(["顶部", "侧边"].into_iter().enumerate().map(|(i, name)| {
-                        p.button(("nav-place", i), self.prefs.side == (i == 1))
-                            .child(name)
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                if s.prefs.side != (i == 1) {
-                                    s.toggle_side(w, cx)
-                                }
-                            }))
-                    })),
-            );
+        let display =
+            p.panel()
+                .flex()
+                .flex_col()
+                .p(px(18.))
+                .gap(px(10.))
+                .flex_shrink_0()
+                .child(appearance)
+                .child(p.line())
+                .child({
+                    use crate::strings::chart;
+                    row()
+                        .gap(px(4.))
+                        .child(icon(I::ChartSpline, 18.).text_color(p.accent))
+                        .child(div().pl(px(6.)).child(chart::STYLE))
+                        .when(width > 800., |line| {
+                            line.child(label(chart::SMOOTHING_HINT, p.muted).ml(px(8.)))
+                        })
+                        .child(fill_space())
+                        .children([chart::SMOOTH, chart::RAW].into_iter().enumerate().map(
+                            |(i, title)| {
+                                let raw = i == 1;
+                                p.button(("curve-style", i), self.prefs.raw_curve == raw)
+                                    .child(title)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if s.prefs.raw_curve != raw {
+                                            s.prefs.raw_curve = raw;
+                                            s.save(cx);
+                                            cx.notify();
+                                        }
+                                    }))
+                            },
+                        ))
+                })
+                .child(p.line())
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(icon(I::PanelLeft, 18.).text_color(p.accent))
+                        .child(div().pl(px(6.)).child(text::NAVIGATION))
+                        .when(width <= 826., |s| s.child(label(text::NARROW, p.muted)))
+                        .child(fill_space())
+                        .children([text::TOP, text::SIDE].into_iter().enumerate().map(
+                            |(i, name)| {
+                                p.button(("nav-place", i), self.prefs.side == (i == 1))
+                                    .child(name)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        if s.prefs.side != (i == 1) {
+                                            s.toggle_side(w, cx)
+                                        }
+                                    }))
+                            },
+                        )),
+                );
         let heading = row()
             .gap(px(10.))
             .child(
@@ -642,9 +632,9 @@ impl Desktop {
                     .line_height(px(32.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if empty {
-                        "开始使用 RustWire"
+                        text::WELCOME
                     } else {
-                        "设置"
+                        common::SETTINGS
                     }),
             )
             .child(fill_space())
@@ -652,7 +642,7 @@ impl Desktop {
                 s.child(
                     p.button("return-history", false)
                         .child(icon(I::ArrowLeft, 15.))
-                        .child("返回历史")
+                        .child(text::BACK_TO_HISTORY)
                         .on_click(cx.listener(|s, _, w, cx| s.change_page(Page::History, w, cx))),
                 )
             });

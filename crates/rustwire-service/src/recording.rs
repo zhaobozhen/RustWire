@@ -10,13 +10,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    ReadHistory,
+    Start,
+    WorkerStopped,
+    OpenHistory,
+    TooShort,
+    ClockRollback,
+    Write,
+    Gap,
+    Permission,
+    InvalidFormat,
+    Timeout,
+    Interrupted,
+}
+
 #[derive(Clone, Default)]
 pub struct State {
     pub generation: u64,
     pub bounds: Option<(i64, i64)>,
     pub observation: Option<Arc<Observation>>,
     pub committed: Option<Progress>,
-    pub problem: Option<&'static str>,
+    pub problem: Option<Problem>,
     pub writes: u64,
     pub interrupted: u64,
     pub finished: bool,
@@ -52,7 +68,7 @@ impl Recorder {
             .clone();
         if self.worker.is_finished() && !state.finished {
             state.finished = true;
-            state.problem = Some("观测线程已停止");
+            state.problem = Some(Problem::WorkerStopped);
             state.committed = None;
             state.observation = None;
         }
@@ -73,7 +89,7 @@ fn record(history: History, shared: &Mutex<State>, cancelled: &AtomicBool) {
         Err(_) => {
             let mut state = shared.lock().unwrap_or_else(|error| error.into_inner());
             state.finished = true;
-            state.problem = Some("无法独占观测库，请检查其他记录窗口和目录权限");
+            state.problem = Some(Problem::OpenHistory);
             return;
         }
     };
@@ -92,12 +108,12 @@ fn record(history: History, shared: &Mutex<State>, cancelled: &AtomicBool) {
             Ok(mut sample) => {
                 if let Some(interval) = sample.measured.take() {
                     if interval.end_us / 1_000_000 <= interval.start_us / 1_000_000 {
-                        state.problem = Some("观测间隔过短，等待下次采样");
+                        state.problem = Some(Problem::TooShort);
                     } else if state
                         .bounds
                         .is_some_and(|(_, end)| interval.start_us / 1_000_000 < end)
                     {
-                        state.problem = Some("时钟回拨，正在等待新的观测区间");
+                        state.problem = Some(Problem::ClockRollback);
                     } else {
                         match writer.append(&interval, sample.table.missing > 0, cancelled) {
                             Ok(progress) => {
@@ -106,22 +122,22 @@ fn record(history: History, shared: &Mutex<State>, cancelled: &AtomicBool) {
                                 state.writes += 1;
                             }
                             Err(_) => {
-                                state.problem = Some("写入失败，请检查磁盘空间和观测库状态");
+                                state.problem = Some(Problem::Write);
                                 state.finished = true;
                             }
                         }
                     }
                 } else if state.generation > 1 {
-                    state.problem = Some("采样间断，正在重新建立基线");
+                    state.problem = Some(Problem::Gap);
                 }
                 state.observation = Some(Arc::new(sample));
             }
             Err(error) => {
                 state.problem = Some(match error.kind() {
-                    io::ErrorKind::PermissionDenied => "连接统计权限受限",
-                    io::ErrorKind::InvalidData => "连接统计格式异常",
-                    io::ErrorKind::TimedOut => "连接统计超时，正在重试",
-                    _ => "连接统计中断，正在重试",
+                    io::ErrorKind::PermissionDenied => Problem::Permission,
+                    io::ErrorKind::InvalidData => Problem::InvalidFormat,
+                    io::ErrorKind::TimedOut => Problem::Timeout,
+                    _ => Problem::Interrupted,
                 });
             }
         }

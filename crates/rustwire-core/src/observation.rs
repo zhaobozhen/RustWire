@@ -12,14 +12,6 @@ pub enum TrafficKind {
 impl TrafficKind {
     pub const ALL: [Self; 3] = [Self::External, Self::Loopback, Self::Unknown];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::External => "外部连接",
-            Self::Loopback => "本机回环",
-            Self::Unknown => "远端未知",
-        }
-    }
-
     pub fn identify(local: SocketAddr, remote: Option<SocketAddr>) -> Self {
         if local.ip().to_canonical().is_loopback()
             || remote.is_some_and(|peer| peer.ip().to_canonical().is_loopback())

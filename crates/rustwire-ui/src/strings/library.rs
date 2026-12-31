@@ -1,0 +1,9 @@
+pub const EXE_MISSING: &str = "无法定位程序所在目录";
+#[cfg(not(target_os = "macos"))]
+pub const DATA_DIR_MISSING: &str = "找不到本地应用数据目录";
+pub const SETTINGS_LINK: &str = "设置文件不可为链接";
+pub const SERVICE_BATCH: &str = "不能撤销服务数据";
+pub const INVALID: &str = "批次已不可用";
+pub const DUPLICATE: &str = "已有同名批次";
+pub const CHANGED: &str = "批次已发生变化，请先重新载入";
+pub const IN_USE: &str = "无法切换批次，请先关闭其他占用该历史库的程序";

@@ -1,3 +1,4 @@
+use crate::strings::{chart as text, common};
 mod curve;
 use crate::{
     format::*,
@@ -12,13 +13,13 @@ use rustwire_glasswire::query::Sample;
 use std::sync::Arc;
 
 const RANGES: [(i64, &str); 7] = [
-    (300, "5 分钟"),
-    (3600, "1 小时"),
-    (86400, "1 天"),
-    (604800, "7 天"),
-    (2592000, "30 天"),
-    (0, "全部"),
-    (-1, "自定义"),
+    (300, text::FIVE_MINUTES),
+    (3600, text::HOUR),
+    (86400, text::DAY),
+    (604800, text::WEEK),
+    (2592000, text::THIRTY_DAYS),
+    (0, common::ALL),
+    (-1, text::CUSTOM),
 ];
 
 pub(crate) fn scale(points: &[Sample], down: bool, up: bool) -> f64 {
@@ -54,17 +55,9 @@ fn point_caption(point: Option<Sample>, t: i64) -> String {
         return stamp(t);
     };
     if date(v.time) == date(v.end) {
-        format!(
-            "{} 至 {}",
-            time(v.time, "%m-%d %H:%M:%S"),
-            time(v.end, "%H:%M:%S")
-        )
+        common::range(time(v.time, "%m-%d %H:%M:%S"), time(v.end, "%H:%M:%S"))
     } else {
-        format!(
-            "{} 至 {}",
-            time(v.time, "%m-%d %H:%M"),
-            time(v.end, "%m-%d %H:%M")
-        )
+        common::range(time(v.time, "%m-%d %H:%M"), time(v.end, "%m-%d %H:%M"))
     }
 }
 
@@ -344,11 +337,11 @@ impl Desktop {
             .child(plot)
             .when(self.plot().covered == 0 && !self.busy, |s| {
                 s.child(
-                    row()
-                        .absolute()
-                        .inset_0()
-                        .justify_center()
-                        .child(label("所选区间无记录", p.muted).bg(p.panel).px(px(10.))),
+                    row().absolute().inset_0().justify_center().child(
+                        label(common::NO_SELECTION_DATA, p.muted)
+                            .bg(p.panel)
+                            .px(px(10.)),
+                    ),
                 )
             })
             .when_some(cursor.filter(|_| height > 90. && drag.is_none()), |s, x| {
@@ -387,20 +380,20 @@ impl Desktop {
                         tip = tip.child(
                             row()
                                 .justify_between()
-                                .child(label(format!("有记录 {}", duration(v.observed)), p.muted))
+                                .child(label(common::recorded(duration(v.observed)), p.muted))
                                 .child(label(
                                     if merged {
-                                        "平均 / 峰值"
+                                        text::AVERAGE_PEAK
                                     } else {
-                                        "桶平均"
+                                        text::BUCKET_AVERAGE
                                     },
                                     p.muted,
                                 )),
                         );
                     }
                     for (ink, name, val, sum) in [
-                        (p.blue, "下载", v.rx, v.bytes_in),
-                        (p.teal, "上传", v.tx, v.bytes_out),
+                        (p.blue, common::DOWNLOAD, v.rx, v.bytes_in),
+                        (p.teal, common::UPLOAD, v.tx, v.bytes_out),
                     ] {
                         let value = if merged {
                             format!("{} / {}", rate(sum as f64 / v.observed as f64), rate(val))
@@ -417,21 +410,21 @@ impl Desktop {
                         )
                     }
                 } else {
-                    tip = tip.child(label("无记录", p.muted))
+                    tip = tip.child(label(common::NO_RECORDS, p.muted))
                 }
                 if let Some(gap) = gap {
                     tip = tip.child(label(gap.reason.clone(), p.warning));
                 }
                 if with_leaders {
                     let heading = if self.filter.app.is_some() {
-                        "主要主机"
+                        text::TOP_HOSTS
                     } else {
-                        "主要应用"
+                        text::TOP_APPS
                     };
                     let measure = match (down, up) {
-                        (true, false) => "下载量",
-                        (false, true) => "上传量",
-                        _ => "收发合计",
+                        (true, false) => text::DOWNLOAD_BYTES,
+                        (false, true) => text::UPLOAD_BYTES,
+                        _ => text::COMBINED,
                     };
                     tip = tip.child(
                         row()
@@ -584,25 +577,6 @@ impl Desktop {
             }))
             .child(graph)
     }
-    pub(crate) fn smoothing_button(&self, palette: Skin, cx: &mut Context<Self>) -> Stateful<Div> {
-        let smooth = !self.prefs.raw_curve;
-        palette
-            .button("smooth-curve", smooth)
-            .h(px(24.))
-            .px(px(7.))
-            .text_size(px(12.))
-            .child(if smooth { "平滑" } else { "原始" })
-            .tooltip(|window, cx| {
-                gpui_component::tooltip::Tooltip::new("切换平滑与原始曲线，悬停始终显示原始读数")
-                    .build(window, cx)
-            })
-            .on_click(cx.listener(|desktop, _, _, cx| {
-                desktop.prefs.raw_curve = !desktop.prefs.raw_curve;
-                desktop.save(cx);
-                cx.notify();
-            }))
-    }
-
     pub fn graph(
         &self,
         p: Skin,
@@ -616,7 +590,7 @@ impl Desktop {
             .gap(px(9.))
             .flex_shrink_0()
             .child(icon(I::Activity, 16.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("传输速率"));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::RATE));
         if self.pinned.is_some() {
             let (a, b) = self.range();
             tools = tools
@@ -624,19 +598,19 @@ impl Desktop {
                     if width < 770. {
                         duration(b - a)
                     } else if date(a) == date(b) {
-                        format!("{} 至 {}", stamp(a), wall_clock(b))
+                        common::range(stamp(a), wall_clock(b))
                     } else {
-                        format!("{} 至 {}", date(a), date(b))
+                        common::range(date(a), date(b))
                     },
                     p.accent,
                 ))
                 .child(
                     p.button("zoom-pin", true)
-                        .child("放大到所选")
+                        .child(text::ZOOM_SELECTION)
                         .on_click(cx.listener(|s, _, _, cx| s.span(s.range(), true, cx))),
                 )
                 .child(
-                    p.glyph("unpin", I::X, "清除选区   Esc", false)
+                    p.glyph("unpin", I::X, text::CLEAR_SELECTION, false)
                         .on_click(cx.listener(|s, _, _, cx| s.unpin(cx))),
                 );
         } else if let Some(x) = self.hover {
@@ -644,34 +618,31 @@ impl Desktop {
             let point = self.hover_sample();
             tools = tools.child(label(point_caption(point, t), p.muted));
             let origin = match point {
-                None => "无记录",
-                Some(v) if v.intervals > 1 => "各方向峰值",
-                Some(v) if v.end - v.time > 1 => "时间桶平均",
-                Some(_) => "每秒速率",
+                None => common::NO_RECORDS,
+                Some(v) if v.intervals > 1 => text::DIRECTION_PEAKS,
+                Some(v) if v.end - v.time > 1 => text::MEAN_RATE,
+                Some(_) => text::INSTANT_RATE,
             };
             tools = tools.child(label(origin, p.accent));
         } else if width > 812. {
-            tools = tools.child(label("滚轮缩放 · 拖选区间 · Shift 拖动平移", p.muted));
+            tools = tools.child(label(text::GESTURE_HINT, p.muted));
         }
         tools = tools
             .child(fill_space())
-            .when(width > 750. || self.pinned.is_none(), |line| {
-                line.child(self.smoothing_button(p, cx))
-            })
             .child(
-                p.glyph("pan-prev", I::ChevronLeft, "上一段", false)
+                p.glyph("pan-prev", I::ChevronLeft, text::PREVIOUS_RANGE, false)
                     .on_click(cx.listener(|s, _, _, cx| s.pan(-1., cx))),
             )
             .child(
-                p.glyph("pan-next", I::ChevronRight, "下一段", false)
+                p.glyph("pan-next", I::ChevronRight, text::NEXT_RANGE, false)
                     .on_click(cx.listener(|s, _, _, cx| s.pan(1., cx))),
             )
             .child(
-                p.glyph("zoom-out", I::ZoomOut, "缩小", false)
+                p.glyph("zoom-out", I::ZoomOut, text::ZOOM_OUT, false)
                     .on_click(cx.listener(|s, _, _, cx| s.zoom_step(2., cx))),
             )
             .child(
-                p.glyph("zoom-in", I::ZoomIn, "放大", false)
+                p.glyph("zoom-in", I::ZoomIn, text::ZOOM_IN, false)
                     .on_click(cx.listener(|s, _, _, cx| s.zoom_step(0.5, cx))),
             );
         let mut ranges = row()

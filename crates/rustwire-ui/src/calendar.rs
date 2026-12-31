@@ -1,5 +1,6 @@
 //! Coverage-aware date picker. A generic calendar cannot distinguish an idle day
 //! from a day outside the history, or display the amount of observed time.
+use crate::strings::{calendar as text, common};
 use crate::{format::*, skin::*, state::Desktop};
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use gpui::{prelude::*, *};
@@ -158,10 +159,18 @@ impl Desktop {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_center()
                 .h(px(24.))
-                .child(first.format("%Y 年 %m 月").to_string()),
+                .child(first.format(text::MONTH_FORMAT).to_string()),
         );
         let mut week = row().h(px(20.));
-        for c in ["一", "二", "三", "四", "五", "六", "日"] {
+        for c in [
+            text::MONDAY,
+            text::TUESDAY,
+            text::WEDNESDAY,
+            text::THURSDAY,
+            text::FRIDAY,
+            text::SATURDAY,
+            text::SUNDAY,
+        ] {
             week = week.child(label(c, p.muted).text_center().flex_1())
         }
         grid = grid.child(week);
@@ -214,17 +223,13 @@ impl Desktop {
                     .child(day.day().to_string());
                 if enabled {
                     let tip = if info.is_none() {
-                        format!("{day} · 覆盖信息暂不可用")
+                        text::unknown_coverage(day)
                     } else if uncertain {
-                        format!(
-                            "{} · 至少记录 {}（跨日粗桶无法细分）",
-                            day,
-                            duration(seconds)
-                        )
+                        text::partial_coverage(day, duration(seconds))
                     } else if seconds > 0 {
-                        format!("{} · 有记录 {}", day, duration(seconds))
+                        text::covered(day, duration(seconds))
                     } else {
-                        format!("{} · 无记录", day)
+                        text::uncovered(day)
                     };
                     cell = cell
                         .cursor_pointer()
@@ -283,9 +288,13 @@ impl Desktop {
             .h(px(35.))
             .flex_shrink_0()
             .child(icon(I::CalendarDays, 17.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("自定义范围"))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text::CUSTOM_RANGE),
+            )
             .when(width > 780., |s| {
-                s.child(label(format!("{} 至 {}", lo, hi), p.muted))
+                s.child(label(common::range(lo, hi), p.muted))
             })
             .child(fill_space())
             .when(self.is_native(), |s| {
@@ -295,14 +304,11 @@ impl Desktop {
                         .h(px(27.))
                         .child(icon(I::Activity, 14.))
                         .child(if on {
-                            "跟随最新记录"
+                            text::FOLLOW_LATEST
                         } else {
-                            "固定结束时间"
+                            text::FIXED_END
                         })
-                        .tooltip(|w, cx| {
-                            Tooltip::new("切换结束时间：固定时刻或持续跟随最新记录，起点不变")
-                                .build(w, cx)
-                        })
+                        .tooltip(|w, cx| Tooltip::new(text::END_HINT).build(w, cx))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.calendar.through_latest = !on;
                             s.date_error.clear();
@@ -312,10 +318,10 @@ impl Desktop {
                 )
             });
         for (i, (delta, name, tip)) in [
-            (-12, I::ChevronsLeft, "上一年"),
-            (-1, I::ChevronLeft, "上个月"),
-            (1, I::ChevronRight, "下个月"),
-            (12, I::ChevronsRight, "下一年"),
+            (-12, I::ChevronsLeft, text::PREVIOUS_YEAR),
+            (-1, I::ChevronLeft, text::PREVIOUS_MONTH),
+            (1, I::ChevronRight, text::NEXT_MONTH),
+            (12, I::ChevronsRight, text::NEXT_YEAR),
         ]
         .into_iter()
         .enumerate()
@@ -331,7 +337,7 @@ impl Desktop {
             )
         }
         tools = tools.child(
-            p.glyph("close-picker", I::X, "返回图表", false)
+            p.glyph("close-picker", I::X, text::BACK_TO_CHART, false)
                 .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
         );
         let mut grid = row()
@@ -339,12 +345,12 @@ impl Desktop {
             .gap(px(if width > 900. { 24. } else { 10. }));
         let mut quick = col().w(px(106.)).gap(px(3.)).flex_shrink_0();
         for (i, (duration, title)) in [
-            (300, "最近 5 分钟"),
-            (3600, "最近 1 小时"),
-            (86400, "最近 1 天"),
-            (7 * 86400, "最近 7 天"),
-            (30 * 86400, "最近 30 天"),
-            (0, "全部记录"),
+            (300, text::LAST_5_MINUTES),
+            (3600, text::LAST_HOUR),
+            (86400, text::LAST_DAY),
+            (7 * 86400, text::LAST_WEEK),
+            (30 * 86400, text::LAST_30_DAYS),
+            (0, text::ALL_RECORDS),
         ]
         .into_iter()
         .enumerate()
@@ -361,7 +367,7 @@ impl Desktop {
             )
         }
         let today = Local::now().date_naive();
-        for (i, title) in ["今天", "昨天"].into_iter().enumerate() {
+        for (i, title) in [text::TODAY, text::YESTERDAY].into_iter().enumerate() {
             let day = today - chrono::Duration::days(i as i64);
             let available = (lo..=hi).contains(&day);
             quick = quick.child(
@@ -383,14 +389,14 @@ impl Desktop {
             .gap(px(7.))
             .h(px(37.))
             .flex_shrink_0()
-            .child(label("从", p.muted))
+            .child(label(text::FROM, p.muted))
             .child(div().w(px(176.)).child(Input::new(&self.from).small()))
-            .child(label("至", p.muted))
+            .child(label(text::TO, p.muted))
             .child(
                 div()
                     .w(px(176.))
                     .when(self.calendar.through_latest, |s| {
-                        s.child(label("最新记录", p.accent).pl(px(9.)))
+                        s.child(label(text::LATEST, p.accent).pl(px(9.)))
                     })
                     .when(!self.calendar.through_latest, |s| {
                         s.child(Input::new(&self.to).small())
@@ -398,21 +404,21 @@ impl Desktop {
             )
             .child(
                 p.primary("confirm-time")
-                    .child("应用")
+                    .child(text::APPLY)
                     .on_click(cx.listener(|s, _, w, cx| s.apply_custom(w, cx))),
             )
             .child(
                 p.button("cancel-time", false)
-                    .child("取消")
+                    .child(common::CANCEL)
                     .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
             );
         let caption = if self.date_error.is_empty() {
             if self.calendar.through_latest {
-                "应用后固定起点，终点跟随本机记录。跨度超过 6 小时后每分钟更新。"
+                text::FOLLOW_HINT
             } else if self.calendar.anchor.is_some() {
-                "请选择结束日期，或直接应用单日范围。"
+                text::CHOOSE_END
             } else {
-                "单击两天选择区间，双击查看整天。日期下方的色条表示有记录的时长。"
+                text::DAY_HINT
             }
         } else {
             &self.date_error
@@ -455,10 +461,8 @@ impl Desktop {
             .child(p.line())
             .child(grid)
             .when(!compact, |s| {
-                s.child(p.line()).child(label(
-                    "使用本地时间。只输入日期会包含整天；填写时刻时不含结束时刻。",
-                    p.muted,
-                ))
+                s.child(p.line())
+                    .child(label(text::LOCAL_TIME_HINT, p.muted))
             })
     }
 }
