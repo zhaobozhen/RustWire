@@ -142,6 +142,7 @@ fn travel(phase: f32, upload: bool) -> f32 {
 }
 
 pub(super) struct Scene {
+    pub ink: Ink,
     pub land: Option<Arc<RenderImage>>,
     pub sky: Option<Arc<RenderImage>>,
     pub origin: Option<Location>,
@@ -157,11 +158,11 @@ impl Scene {
             return;
         }
         w.with_content_mask(Some(ContentMask { bounds: rect }), |w| {
-            w.paint_quad(fill(rect, Ink::night()));
+            w.paint_quad(fill(rect, self.ink.halo));
             for layer in [&self.sky, &self.land].into_iter().flatten() {
                 let _ = w.paint_image(rect, rect, Default::default(), layer.clone(), 0, false);
             }
-            let grid = Ink::quiet().opacity(0.065);
+            let grid = self.ink.quiet.opacity(0.065);
             for i in 1..12 {
                 let at = rect.origin + point(rect.size.width * (i as f32 / 12.), px(0.));
                 w.paint_quad(fill(bounds(at, size(px(0.7), rect.size.height)), grid));
@@ -191,7 +192,7 @@ impl Scene {
                 ArcLine::new(rect, from, to, 0.).stroke(
                     w,
                     if selected { 1.45 } else { 0.85 },
-                    Ink::quiet().opacity(if selected {
+                    self.ink.quiet.opacity(if selected {
                         0.87
                     } else if faded {
                         0.085
@@ -204,9 +205,10 @@ impl Scene {
             let both = route.rx > 0 && route.tx > 0;
             let code = route.country.code.as_bytes();
             let seed = (u32::from(code[0]) * 41 + u32::from(code[1]) * 17) % 97;
-            for (upload, speed, ink) in
-                [(true, route.tx, Ink::up()), (false, route.rx, Ink::down())]
-            {
+            for (upload, speed, ink) in [
+                (true, route.tx, self.ink.up),
+                (false, route.rx, self.ink.down),
+            ] {
                 if speed == 0 {
                     continue;
                 }
@@ -251,11 +253,11 @@ impl Scene {
             let selected = self.focus == Some(route.country.code);
             let live = self.current && route.moving();
             let ink = if !live {
-                Ink::quiet()
+                self.ink.quiet
             } else if route.rx >= route.tx {
-                Ink::down()
+                self.ink.down
             } else {
-                Ink::up()
+                self.ink.up
             };
             let r = if selected {
                 5.
@@ -272,14 +274,14 @@ impl Scene {
                     ink.opacity(if selected { 0.32 } else { 0.15 }),
                 );
             }
-            dot(w, pos, r + 1.4, Ink::night().opacity(0.92));
+            dot(w, pos, r + 1.4, self.ink.halo.opacity(0.92));
             dot(w, pos, r, ink);
         }
         if let Some(pos) = home {
-            dot(w, pos, 13., Ink::origin().opacity(0.18));
-            dot(w, pos, 8., Ink::night());
-            dot(w, pos, 6.3, Ink::origin());
-            dot(w, pos, 3., Ink::night());
+            dot(w, pos, 13., self.ink.origin.opacity(0.18));
+            dot(w, pos, 8., self.ink.halo);
+            dot(w, pos, 6.3, self.ink.origin);
+            dot(w, pos, 3., self.ink.halo);
         }
         let mut label = |at: Pos, text: SharedString, ink: Hsla| {
             let mut run = w.text_style().to_run(text.len());
@@ -335,7 +337,7 @@ impl Scene {
             }
             if let Some(area) = position {
                 occupied.push(area.dilate(px(3.)));
-                run.color = Ink::night().opacity(0.95);
+                run.color = self.ink.halo.opacity(0.95);
                 let shadow = w.text_system().shape_line(text, px(12.), &[run], None);
                 for offset in [
                     point(px(0.), px(1.)),
@@ -349,13 +351,13 @@ impl Scene {
             }
         };
         if let Some(pos) = home {
-            label(pos, common::LOCAL.into(), Ink::origin());
+            label(pos, common::LOCAL.into(), self.ink.origin);
         }
         if let Some(route) = self.focus.and_then(|code| self.data.route(code)) {
             label(
                 project(rect, route.at),
                 route.country.name.clone(),
-                Ink::label(),
+                self.ink.label,
             );
         }
         let limit = if rect.size.width > px(880.) { 12 } else { 6 };
@@ -365,9 +367,9 @@ impl Scene {
                     project(rect, route.at),
                     route.country.name.clone(),
                     if self.focus.is_some() {
-                        Ink::quiet()
+                        self.ink.quiet
                     } else {
-                        Ink::label()
+                        self.ink.label
                     },
                 );
             }

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 3600 1800">
 <!-- Natural Earth, 1:110m. Equirectangular projection, one unit per 0.1 degree. -->
-<g stroke="#bcd1f3" stroke-linejoin="round" stroke-linecap="round">
-<path fill="#a6bde7" fill-opacity=".15" fill-rule="evenodd" stroke-opacity=".21" stroke-width="1.6" d="
+<g stroke="var(--edge)" stroke-linejoin="round" stroke-linecap="round">
+<path fill="var(--coast)" fill-opacity=".15" fill-rule="evenodd" stroke-opacity=".21" stroke-width="1.6" d="
 M1204 1700 1201 1705 1198 1710 1177 1709 1155 1709 1143 1706 1143 1705 1137 1703 1160 1703 1181 1704 1189 1700 1194 1696 1204 1700Z
 M208 1695 189 1696 176 1693 170 1689 169 1689 163 1686 169 1682 188 1684 198 1687 205 1690 208 1695Z
 M1348 1680 1361 1685 1365 1691 1366 1695 1367 1700 1351 1703 1335 1706 1316 1708 1295 1710 1271 1710 1258 1706 1260 1702 1281 1699 1290 1696 1296 1692 1301 1688 1307 1685 1313 1680 1318 1680 1333 1678 1348 1680Z

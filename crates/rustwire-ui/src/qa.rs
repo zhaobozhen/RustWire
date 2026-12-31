@@ -383,7 +383,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.prefs.side = true;
                             s.prefs.layout.expanded = true;
                         }
-                        "world" | "world-paused" | "world-empty" | "world-fault" | "world-motion" | "world-static" | "world-keys" | "world-focus" => {
+                        "world" | "world-paused" | "world-empty" | "world-fault" | "world-motion" | "world-static" | "world-keys" | "world-focus" | "world-hover" | "world-popup" | "world-many" | "world-theme" => {
                             crate::connections::map::qa::fixtures(s, window, cx, &scene);
                         }
                         "hosts" => s.change_page(Page::Hosts, window, cx),

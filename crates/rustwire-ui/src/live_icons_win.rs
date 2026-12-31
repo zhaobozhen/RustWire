@@ -226,7 +226,10 @@ impl LiveIcons {
 
 impl Desktop {
     pub fn refresh_live_icons(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Connections && self.connections.in_map() {
+        if self.page == Page::Connections
+            && self.connections.in_map()
+            && self.connections.map.visible_members().next().is_none()
+        {
             return;
         }
         if self.live_icons.loading
@@ -254,7 +257,15 @@ impl Desktop {
                     .map(|r| r.detail.replace('/', "\\").to_lowercase()),
             );
         }
-        if self.page == Page::Connections {
+        if self.page == Page::Connections && self.connections.in_map() {
+            wanted.extend(
+                self.connections
+                    .map
+                    .visible_members()
+                    .filter(|r| !r.app.path.is_empty())
+                    .map(|r| r.app.identity()),
+            );
+        } else if self.page == Page::Connections {
             wanted.extend(
                 self.connections
                     .table

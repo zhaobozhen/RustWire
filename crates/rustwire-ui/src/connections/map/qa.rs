@@ -68,6 +68,17 @@ pub(crate) fn fixtures(s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop
             bytes: (i != 7 && i != 10).then_some(Bytes { rx, tx }),
         });
     }
+    if scene == "world-many" {
+        for n in 1..=35 {
+            let mut entry = table.rows[0].clone();
+            entry.key.local.set_port(50000 + n);
+            entry.key.remote.as_mut().unwrap().set_port(440 + n);
+            entry.app.path = format!("Catalog {n:02}");
+            entry.app.pid += n as u32;
+            entry.key.pid = entry.app.pid;
+            table.rows.push(entry);
+        }
+    }
     let model = &mut s.connections;
     #[cfg(target_os = "macos")]
     {
@@ -112,12 +123,12 @@ pub(crate) fn reconciles(s: &Desktop) -> bool {
             == m.data
                 .routes
                 .iter()
-                .map(|route| route.sockets)
+                .map(|route| route.sockets())
                 .sum::<usize>()
         && m.data
             .routes
             .iter()
-            .all(|route| route.measured <= route.sockets && route.sockets != 0)
+            .all(|route| route.measured <= route.sockets() && route.sockets() != 0)
 }
 
 async fn wait(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
@@ -157,7 +168,17 @@ pub(crate) async fn exercise(
             bounds.size.width > w.viewport_size().width * 0.88
                 && bounds.size.height > w.viewport_size().height * 0.50,
         );
+        check(
+            &mut report,
+            "map and controls share theme",
+            m.dark == Some(s.prefs.theme == 2),
+        );
         match scene {
+            "world-many" => check(
+                &mut report,
+                "all rows in long region",
+                m.data.route("US").is_some_and(|r| r.sockets() == 37),
+            ),
             "world-fault" => check(
                 &mut report,
                 "failed source has no routes",
@@ -183,7 +204,7 @@ pub(crate) async fn exercise(
                     &mut report,
                     "per-country counts and partial speeds",
                     m.data.route("US").is_some_and(|r| {
-                        r.sockets == 2 && r.measured == 1 && r.rx == 1762402 && r.tx == 310415
+                        r.sockets() == 2 && r.measured == 1 && r.rx == 1762402 && r.tx == 310415
                     }),
                 );
                 check(
@@ -201,6 +222,12 @@ pub(crate) async fn exercise(
         }
     })
     .unwrap();
+    if matches!(
+        scene,
+        "world-hover" | "world-popup" | "world-many" | "world-theme"
+    ) {
+        popup_checks(cx, entity, scene, &mut report).await;
+    }
     if matches!(scene, "world-focus" | "world-keys") {
         cx.update(|w, app| {
             let rect = entity.read(app).connections.map.viewport.get();
@@ -209,6 +236,9 @@ pub(crate) async fn exercise(
         })
         .unwrap();
         settle(cx, entity).await;
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(175))
+            .await;
         check(
             &mut report,
             "mouse selects remote marker",
@@ -330,6 +360,152 @@ pub(crate) async fn exercise(
         frames(cx, entity, folder, &mut report).await;
     }
     report
+}
+
+async fn popup_checks(
+    cx: &mut AsyncWindowContext,
+    entity: &Entity<Desktop>,
+    scene: &str,
+    report: &mut String,
+) {
+    let code = if scene == "world-hover" { "JP" } else { "US" };
+    let (pos, rect) = cx
+        .update(|w, app| {
+            let m = &entity.read(app).connections.map;
+            let node = m.data.route(code).unwrap();
+            let pos = paint::project(m.viewport.get(), node.at);
+            let rect = m.popup_bounds(node);
+            w.simulate_mouse_move(pos, app);
+            (pos, rect)
+        })
+        .unwrap();
+    settle(cx, entity).await;
+    cx.background_executor()
+        .timer(std::time::Duration::from_millis(175))
+        .await;
+    let ready=cx.update(|_,app|{
+        let m=&entity.read(app).connections.map;
+        m.focused().is_some_and(|r|r.country.code==code) && m.selected.is_none()
+            && m.visible_members().all(|c|matches!(crate::regions::Region::locate(c.key.remote.unwrap().ip()), crate::regions::Region::Country(country) if country.code==code))
+    }).unwrap();
+    check(
+        report,
+        "hover reveals only the region's current sockets",
+        ready,
+    );
+    let first = rect.origin + point(px(65.), px(65.));
+    for i in 1..=10 {
+        let to = pos + (first - pos) * (i as f32 / 10.);
+        cx.update(|w, app| w.simulate_mouse_move(to, app)).unwrap();
+    }
+    settle(cx, entity).await;
+    check(
+        report,
+        "pointer can enter the floating connections list",
+        cx.update(|_, app| entity.read(app).connections.map.focus() == Some(code))
+            .unwrap(),
+    );
+    if scene == "world-hover" {
+        return;
+    }
+    if scene == "world-many" {
+        cx.update(|w, app| {
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: first,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-380.))),
+                    ..Default::default()
+                }),
+                app,
+            );
+        })
+        .unwrap();
+        settle(cx, entity).await;
+        check(
+            report,
+            "wheel scrolls popup independently",
+            cx.update(|_, app| {
+                let m = &entity.read(app).connections.map;
+                m.focus() == Some(code)
+                    && m.popup_scroll.0.borrow().base_handle.offset().y < px(-50.)
+            })
+            .unwrap(),
+        );
+        return;
+    }
+    if scene == "world-theme" {
+        let dark = cx
+            .update(|w, app| {
+                entity.update(app, |s, cx| {
+                    let dark = s.prefs.theme == 1;
+                    s.prefs.theme = if dark { 2 } else { 1 };
+                    s.apply_theme(w, cx);
+                    dark
+                })
+            })
+            .unwrap();
+        for _ in 0..75 {
+            settle(cx, entity).await;
+            if cx
+                .update(|_, app| entity.read(app).connections.map.dark == Some(dark))
+                .unwrap()
+            {
+                break;
+            }
+        }
+        check(
+            report,
+            "theme switches in place with open popup",
+            cx.update(|_, app| {
+                let m = &entity.read(app).connections.map;
+                m.dark == Some(dark)
+                    && m.focus() == Some(code)
+                    && m.sky.as_ref().is_some_and(|sky| {
+                        let data = sky.as_bytes(0).unwrap();
+                        if dark { data[0] < 100 } else { data[0] > 170 }
+                    })
+            })
+            .unwrap(),
+        );
+        return;
+    }
+    let pin = point(rect.right() - px(51.), rect.top() + px(20.));
+    cx.update(|w, app| left(w, app, pin, pin, 1)).unwrap();
+    settle(cx, entity).await;
+    cx.update(|w, app| w.simulate_mouse_move(pos + point(px(0.), px(140.)), app))
+        .unwrap();
+    check(
+        report,
+        "pin keeps the card open away from marker",
+        cx.update(|_, app| entity.read(app).connections.map.selected == Some(code))
+            .unwrap(),
+    );
+    let expected = cx
+        .update(|w, app| {
+            let key = entity
+                .read(app)
+                .connections
+                .map
+                .visible_members()
+                .next()
+                .map(|v| v.key.clone());
+            left(w, app, first, first, 1);
+            key
+        })
+        .unwrap();
+    settle(cx, entity).await;
+    check(
+        report,
+        "clicking a socket opens matching list details",
+        cx.update(|_, app| {
+            let c = &entity.read(app).connections;
+            !c.in_map()
+                && c.picked.as_ref().map(|c| &c.key) == expected.as_ref()
+                && expected.is_some()
+                && !c.stale
+        })
+        .unwrap(),
+    );
 }
 
 async fn frames(

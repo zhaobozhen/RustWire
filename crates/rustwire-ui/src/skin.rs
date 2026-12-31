@@ -39,30 +39,53 @@ pub struct Skin {
     pub up_text: Hsla,
     pub warning: Hsla,
 }
-/// The world has a consistent luminance scale in either app appearance.
-/// The surrounding controls continue to use the current desktop palette.
-pub struct WorldInk;
+/// Daylight pixels use RGB, while GPUI labels and arcs use semantic colors.
+#[derive(Clone, Copy)]
+pub struct WorldInk {
+    pub night: [u8; 3],
+    pub twilight: [u8; 3],
+    pub day: [u8; 3],
+    pub coast: &'static str,
+    pub edge: &'static str,
+    pub halo: Hsla,
+    pub label: Hsla,
+    pub quiet: Hsla,
+    pub origin: Hsla,
+    pub down: Hsla,
+    pub up: Hsla,
+}
+
 impl WorldInk {
-    pub const NIGHT: [u8; 3] = [9, 15, 30];
-    pub const TWILIGHT: [u8; 3] = [28, 38, 57];
-    pub const DAY: [u8; 3] = [52, 44, 34];
-    pub fn night() -> Hsla {
-        color(0x090f1e)
-    }
-    pub fn label() -> Hsla {
-        color(0xeff5ff)
-    }
-    pub fn quiet() -> Hsla {
-        color(0xb3c3dc)
-    }
-    pub fn origin() -> Hsla {
-        color(0xffbf61)
-    }
-    pub fn down() -> Hsla {
-        color(0x74baff)
-    }
-    pub fn up() -> Hsla {
-        color(0x54ead0)
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                night: [9, 15, 30],
+                twilight: [28, 38, 57],
+                day: [52, 44, 34],
+                coast: "#a6bde7",
+                edge: "#bcd1f3",
+                halo: color(0x090f1e),
+                label: color(0xeff5ff),
+                quiet: color(0xb3c3dc),
+                origin: color(0xffbf61),
+                down: color(0x74baff),
+                up: color(0x54ead0),
+            }
+        } else {
+            Self {
+                night: [211, 226, 247],
+                twilight: [232, 239, 249],
+                day: [255, 249, 235],
+                coast: "#385984",
+                edge: "#436489",
+                halo: color(0xfbfdff),
+                label: color(0x182e4c),
+                quiet: color(0x475e7c),
+                origin: color(0xb45309),
+                down: color(0x125cce),
+                up: color(0x008273),
+            }
+        }
     }
 }
 

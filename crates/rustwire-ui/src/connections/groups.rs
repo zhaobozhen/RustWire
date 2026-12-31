@@ -144,6 +144,24 @@ impl Connections {
         self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
     }
 
+    pub(super) fn pick_socket(&mut self, index: usize) {
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|g| !g.open && g.members.contains(&index))
+        {
+            group.open = true;
+            self.rebuild_rows();
+        }
+        if let Some(pos) = self
+            .visible
+            .iter()
+            .position(|item| matches!(item,Item::Socket(i,_) if *i==index))
+        {
+            self.select(pos);
+        }
+    }
+
     fn disclose(&mut self, key: &str, next: Option<bool>) -> bool {
         let Some(g) = self
             .groups

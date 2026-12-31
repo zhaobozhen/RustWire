@@ -1,3 +1,10 @@
+pub const PIN: &str = "固定或取消固定此地区";
+pub fn socket_detail(protocol: &str, remote: &str) -> String {
+    format!("{protocol} · {remote}")
+}
+pub fn socket_tip(name: &str, pid: u32, endpoint: &str, status: &str) -> String {
+    format!("{name} · PID {pid}\n{endpoint} · {status}")
+}
 pub const MAP: &str = "地图";
 pub const SHOW: &str = "在世界地图上查看当前筛选的连接";
 pub const ORIGIN: &str = "设置起点";

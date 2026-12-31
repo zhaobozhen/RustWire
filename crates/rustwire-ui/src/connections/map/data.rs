@@ -1,12 +1,11 @@
 use super::geo::{self, Location};
 use crate::regions::{Country, Region};
-use rustwire_collector::connections::{Connection, SocketState};
+use rustwire_collector::connections::{Connection, Snapshot, SocketState};
 use rustwire_core::Bytes;
-use std::{collections::HashMap, net::IpAddr};
+use std::{collections::HashMap, net::IpAddr, sync::Arc};
 
-/// A short-lived projection of matched sockets. No path, PID or endpoint
-/// details are retained by the map once this snapshot has been grouped.
-pub(super) struct Endpoint {
+/// Group only confirmed addresses with their measured rates.
+struct Endpoint {
     ip: Option<IpAddr>,
     rate: Option<Bytes>,
 }
@@ -28,7 +27,7 @@ impl From<&Connection> for Endpoint {
 pub(super) struct Route {
     pub country: &'static Country,
     pub at: Location,
-    pub sockets: usize,
+    pub members: Vec<usize>,
     pub measured: usize,
     // Sum up to an entire snapshot of u64 rates without wrapping.
     pub rx: u128,
@@ -36,6 +35,10 @@ pub(super) struct Route {
 }
 
 impl Route {
+    pub fn sockets(&self) -> usize {
+        self.members.len()
+    }
+
     pub fn moving(&self) -> bool {
         self.rx > 0 || self.tx > 0
     }
@@ -43,6 +46,9 @@ impl Route {
 
 #[derive(Default)]
 pub(super) struct Summary {
+    // Indices are always resolved against this same immutable snapshot.
+    // Never look up a popup row in a newer, possibly reordered table.
+    pub table: Arc<Snapshot>,
     pub routes: Vec<Route>,
     pub mapped: usize,
     pub lan: usize,
@@ -52,11 +58,39 @@ pub(super) struct Summary {
 }
 
 impl Summary {
-    pub fn aggregate(filtered: Vec<Endpoint>) -> Self {
+    pub fn from_rows(table: Arc<Snapshot>, matching: Vec<usize>) -> Self {
+        let mut summary = Self::group(
+            matching
+                .into_iter()
+                .map(|index| (index, Endpoint::from(&table.rows[index]))),
+        );
+        for route in &mut summary.routes {
+            route.members.sort_unstable_by(|&a, &b| {
+                let a = &table.rows[a];
+                let b = &table.rows[b];
+                // Keep order stable while counters fluctuate under the pointer.
+                a.app_name()
+                    .cmp(b.app_name())
+                    .then_with(|| a.key.remote.cmp(&b.key.remote))
+                    .then_with(|| a.key.pid.cmp(&b.key.pid))
+                    .then_with(|| a.key.protocol.cmp(&b.key.protocol))
+                    .then_with(|| a.key.local.cmp(&b.key.local))
+            });
+        }
+        summary.table = table;
+        summary
+    }
+
+    #[cfg(test)]
+    fn aggregate(filtered: Vec<Endpoint>) -> Self {
+        Self::group(filtered.into_iter().enumerate())
+    }
+
+    fn group(filtered: impl Iterator<Item = (usize, Endpoint)>) -> Self {
         let mut result = Summary::default();
         let mut regions = HashMap::new();
         let mut by_code = HashMap::new();
-        for Endpoint { ip, rate } in filtered {
+        for (index, Endpoint { ip, rate }) in filtered {
             let Some(ip) = ip else {
                 result.missing += 1;
                 continue;
@@ -70,12 +104,12 @@ impl Summary {
                     let route = by_code.entry(country.code).or_insert_with(|| Route {
                         country,
                         at,
-                        sockets: 0,
+                        members: Vec::new(),
                         measured: 0,
                         rx: 0,
                         tx: 0,
                     });
-                    route.sockets += 1;
+                    route.members.push(index);
                     if let Some(bytes) = rate {
                         route.measured += 1;
                         route.rx += u128::from(bytes.rx);
@@ -92,7 +126,7 @@ impl Summary {
         result.routes.sort_unstable_by(|a, b| {
             (b.rx + b.tx)
                 .cmp(&(a.rx + a.tx))
-                .then_with(|| b.sockets.cmp(&a.sockets))
+                .then_with(|| b.sockets().cmp(&a.sockets()))
                 .then_with(|| a.country.code.cmp(b.country.code))
         });
         result
@@ -142,7 +176,7 @@ mod tests {
             (8, 3, 1, 1, 2, 1)
         );
         let us = summary.route("US").unwrap();
-        assert_eq!((us.sockets, us.measured, us.rx, us.tx), (3, 2, 12, 90));
+        assert_eq!((us.sockets(), us.measured, us.rx, us.tx), (3, 2, 12, 90));
     }
 
     #[test]

@@ -625,7 +625,7 @@ impl Render for Desktop {
             main = main.child(self.event_page(p, work, cx));
         } else if self.page == Page::Connections {
             if self.connections.in_map() {
-                self.prepare_map(w, cx);
+                self.prepare_map(w, p.dark, cx);
             }
             main = main.child(self.connections_page(p, work, cx));
         } else if self.page == Page::Adapters {

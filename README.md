@@ -37,7 +37,7 @@ cargo build --release --locked -p rustwire-ui -p rustwire-glasswire
 
 - **网卡（⌘6）**每秒从系统 `IFMIB_IFALLDATA` 的 64 位收发计数器计算速率，分别列出物理网卡、回环、隧道和虚拟接口。第一次读取及计数器重置后显示未知。
 - **连接（⌘4）**在后台运行 `nettop -n` 获取 TCP、UDP 快照，禁用名称解析。切到「进程」看速率排行，单击进程或按 Enter 查看它当前的连接，Esc 返回。身份、套接字、计数或时间间隔无法核实时，速率显示未知。空格暂停画面刷新。
-- **连接 → 地图**将当前筛选后的公网连接按国家或地区汇总。蓝色箭头表示下载，青绿色箭头表示上传。无可核对速率或收发均为零时只画灰线。鼠标悬停、单击或按方向键查看某个地区的连接数与已知速率，空格暂停，Esc 取消选择或返回列表。也可用 `--map` 直接打开。
+- **连接 → 地图**将当前筛选后的公网连接按国家或地区汇总。蓝色箭头表示下载，青绿色箭头表示上传。无可核对速率或收发均为零时只画灰线。地图跟随浅深色外观。悬停地区标记预览连接，单击固定弹窗，滚动查看更多应用、远端 IP、端口、协议和已知速率。点连接行进入列表详情。方向键切换地区，空格暂停，Esc 取消选择或返回列表。也可用 `--map` 直接打开。
 - **地图位置与日照**以本机时区的参考坐标为起点，可点「设置起点」后在地图上手动指定，仅当前窗口有效。远端使用 DB-IP 估算和 [Natural Earth](https://www.naturalearthdata.com/) 标注点，不能据此确定设备位置或实际网络路径。地图的晨昏线按 UTC 每分钟更新。底部「已定位」可查看未绘制的局域网、回环、无远端等连接数。地图只展示最多 32 条主要地区路线及选中项，其他地区仍可通过标记和方向键查看。
 - **应用图标**从本机确认的可执行文件或外层 `.app` 读取。列表、详情、反查筛选栏和曲线悬停排行复用内存缓存。辅助进程可以共用主应用图标，流量仍按原始路径区分。缺少路径或图标时保留通用符号。导入的 GlassWire 记录仅使用备份里的图标。
 - **远端（⌘3）**按 IP 列出用量和国家或地区，公网地址附国旗。已有域名映射时，IP 下方显示一个候选，搜索时优先展示命中的域名。单击行可看其他候选。macOS 的 `nettop -n` 快照没有域名，保持单行显示。私有地址、链路本地地址和 IPv6 本地唯一地址显示「局域网」，回环、共享、特殊及未知地址单独标识。归属地由内置的 [DB-IP IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) 离线估算，使用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。不发送地址，不推断实际物理位置，不改写历史或导出。启动参数 `--hosts` 可直接打开远端页。
@@ -202,7 +202,7 @@ cat .local/qa-mac/tests.log
 用 `cargo run --release --locked -p rustwire-collector --example macos_observe -- 45` 在本机回环上核对双向 TCP、UDP 与网卡计数。请将这种受控传输与日常记录分开。界面回归另有以下模式。
 
 - `mac-processes`、`mac-sockets`、`mac-adapters` 和 `mac-fault` 使用合成数据，可检查布局、键盘和错误提示。
-- `world`、`world-focus`、`world-keys`、`world-empty`、`world-fault`、`world-static`、`world-paused` 和 `world-motion` 只在合成库上验证连接地图。最后一项设 `RUSTWIRE_QA_FRAMES=1` 可以导出 6 秒的定时回放。真实 `live-mac` 只检查筛选后的连接数和地图分类、暂停与返回，不截图。
+- `world`、`world-focus`、`world-keys`、`world-empty`、`world-fault`、`world-static`、`world-paused` 和 `world-motion` 只在合成库上验证连接地图。`world-hover`、`world-popup`、`world-theme` 与 `world-many` 覆盖浮窗、主题切换及长列表。`world-motion` 设 `RUSTWIRE_QA_FRAMES=1` 可以导出 6 秒的定时回放。真实 `live-mac` 只检查筛选后的连接数和地图分类、暂停与返回，不截图。
 - 在 `sample` 命令的输出目录后追加 `--regions`，用 `regions`、`region-detail` 和 `region-search` 核对不同地址、国旗、域名副标题、搜索命中、明细及收发量对账。地址只用作合成输入，不发起网络请求。
 - `motion` 在合成库中逐帧核对导航、图表高度、详情面板、日期选择器、反向切换和减弱动态效果。默认只保存代表帧，设 `RUSTWIRE_QA_FRAMES=1` 可导出 30 帧/秒的完整回放。使用固定时间点，不能当作实机帧率测试。
 - `readouts` 用同一合成窗口交替比较 120 组数字动效帧和静态帧的构建时间，覆盖相同读数、快速移动和关闭动画。仅计时 GPUI 帧构建，不含截图保存和显示器上屏。

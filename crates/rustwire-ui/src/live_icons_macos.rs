@@ -182,7 +182,10 @@ impl LiveIcons {
 
 impl Desktop {
     pub fn refresh_live_icons(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Connections && self.connections.in_map() {
+        if self.page == Page::Connections
+            && self.connections.in_map()
+            && self.connections.map.visible_members().next().is_none()
+        {
             return;
         }
         if self.live_icons.loading {
@@ -205,7 +208,16 @@ impl Desktop {
                 wanted.push(bundle.to_owned());
             }
         };
-        if self.page == Page::Connections {
+        if self.page == Page::Connections && self.connections.in_map() {
+            for socket in self
+                .connections
+                .map
+                .visible_members()
+                .filter(|row| row.app.created != 0)
+            {
+                request(&socket.app.path);
+            }
+        } else if self.page == Page::Connections {
             for path in self.connections.process_paths() {
                 request(path);
             }

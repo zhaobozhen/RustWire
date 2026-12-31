@@ -3,6 +3,7 @@
 mod data;
 mod geo;
 mod paint;
+mod popup;
 #[cfg(feature = "ui-qa")]
 pub(crate) mod qa;
 
@@ -13,7 +14,7 @@ use crate::{
     state::{Desktop, Page},
     strings::{common, connections as sockets, map as text},
 };
-use data::{Endpoint, Summary};
+use data::Summary;
 use geo::Location;
 use gpui::{prelude::*, *};
 use gpui_kit_assets::IconName as I;
@@ -31,7 +32,8 @@ const MAX_ARCS: usize = 32;
 #[derive(Default)]
 pub(crate) struct Map {
     pub shown: bool,
-    input: Option<Vec<Endpoint>>,
+    input: Option<Vec<usize>>,
+    popup_scroll: UniformListScrollHandle,
     aggregate: Option<Task<()>>,
     data: Arc<Summary>,
     sample: i64,
@@ -43,6 +45,7 @@ pub(crate) struct Map {
     world: Option<Arc<RenderImage>>,
     sky: Option<Arc<RenderImage>>,
     minute: Option<i64>,
+    dark: Option<bool>,
     loading: Option<Task<()>>,
     failure: bool,
     viewport: Rc<Cell<Bounds<Pixels>>>,
@@ -53,9 +56,9 @@ pub(crate) struct Map {
 }
 
 impl Map {
-    pub(super) fn collect<'a>(&mut self, entries: impl Iterator<Item = &'a Connection>) {
+    pub(super) fn collect(&mut self, entries: Vec<usize>) {
         self.aggregate = None;
-        self.input = Some(entries.map(Endpoint::from).collect());
+        self.input = Some(entries);
     }
 
     pub(super) fn invalidate_speed(&mut self) {
@@ -76,6 +79,7 @@ impl Map {
         self.aggregate = None;
         self.selected = None;
         self.hovered = None;
+        self.popup_scroll = UniformListScrollHandle::new();
         self.data = Arc::default();
         self.sample = 0;
     }
@@ -164,6 +168,8 @@ impl Map {
             (Some(i), false) => (i + n - 1) % n,
         };
         self.selected = Some(routes[idx].country.code);
+        self.hovered = None;
+        self.popup_scroll = UniformListScrollHandle::new();
     }
 }
 
@@ -230,26 +236,32 @@ impl Desktop {
             }
             _ => return,
         }
+        self.refresh_live_icons(cx);
         cx.notify();
     }
 
-    pub(crate) fn prepare_map(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_map(&mut self, window: &Window, dark: bool, cx: &mut Context<Self>) {
         let model = &mut self.connections;
         let map = &mut model.map;
         let minute = map.now().div_euclid(60);
-        if map.minute != Some(minute) && map.loading.is_none() && !map.failure {
+        if (map.minute != Some(minute) || map.dark != Some(dark))
+            && map.loading.is_none()
+            && !map.failure
+        {
             let renderer = cx.svg_renderer();
-            let initial = map.world.is_none();
+            let rebuild = map.world.is_none() || map.dark != Some(dark);
+            let ink = WorldInk::new(dark);
             let assets = cx.background_spawn(async move {
-                let coast = initial
+                let coast = rebuild
                     .then(|| {
-                        renderer
-                            .render_single_frame(include_bytes!("map/world.svg"), 1.)
-                            .ok()
+                        let svg = include_str!("map/world.svg")
+                            .replace("var(--edge)", ink.edge)
+                            .replace("var(--coast)", ink.coast);
+                        renderer.render_single_frame(svg.as_bytes(), 1.).ok()
                     })
                     .flatten();
                 let zone = geo::system_origin();
-                let sky = geo::daylight(minute * 60);
+                let sky = geo::daylight(minute * 60, &ink);
                 (coast, zone, sky)
             });
             map.loading = Some(cx.spawn(async move |this, cx| {
@@ -260,9 +272,12 @@ impl Desktop {
                         return;
                     }
                     map.loading = None;
-                    if initial {
+                    if rebuild {
                         map.failure = coast.is_none();
-                        map.world = coast;
+                        map.dark = Some(dark);
+                        if let Some(old) = std::mem::replace(&mut map.world, coast) {
+                            cx.drop_image(old, None);
+                        }
                     }
                     map.zone = zone;
                     map.minute = Some(minute);
@@ -277,7 +292,8 @@ impl Desktop {
             let sample = model.updated;
             #[cfg(feature = "ui-qa")]
             let sample = map.preview.map_or(sample, |(utc, _)| utc);
-            let task = cx.background_spawn(async move { Summary::aggregate(input) });
+            let snapshot = model.table.clone();
+            let task = cx.background_spawn(async move { Summary::from_rows(snapshot, input) });
             map.aggregate = Some(cx.spawn(async move |this, cx| {
                 let summary = task.await;
                 let _ = this.update(cx, |s, cx| {
@@ -290,6 +306,9 @@ impl Desktop {
                     map.selected = map.selected.filter(|code| summary.route(code).is_some());
                     map.hovered = map.hovered.filter(|code| summary.route(code).is_some());
                     map.data = Arc::new(summary);
+                    if map.focus().is_some() {
+                        s.refresh_live_icons(cx);
+                    }
                     cx.notify();
                 });
             }));
@@ -337,7 +356,9 @@ impl Desktop {
         let model = &self.connections;
         let map = &model.map;
         let data = &map.data;
+        let ink = WorldInk::new(map.dark.unwrap_or(p.dark));
         let scene = paint::Scene {
+            ink,
             land: map.world.clone(),
             sky: map.sky.clone(),
             origin: map.origin(),
@@ -383,7 +404,7 @@ impl Desktop {
             .flex_1()
             .min_h_0()
             .w_full()
-            .bg(WorldInk::night())
+            .bg(ink.halo)
             .cursor(if map.picking {
                 CursorStyle::Crosshair
             } else if map.hovered.is_some() {
@@ -393,14 +414,21 @@ impl Desktop {
             })
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 let m = &mut s.connections.map;
-                let code = m.nearest(e.position);
-                if m.hovered != code {
-                    m.hovered = code;
+                if m.hover(e.position) {
+                    s.refresh_live_icons(cx);
                     cx.notify();
                 }
             }))
-            .on_hover(cx.listener(|s, over: &bool, _, cx| {
-                if !over && s.connections.map.hovered.take().is_some() {
+            .on_hover(cx.listener(|s, over: &bool, w, cx| {
+                if !over
+                    && !s
+                        .connections
+                        .map
+                        .viewport
+                        .get()
+                        .contains(&w.mouse_position())
+                    && s.connections.map.hovered.take().is_some()
+                {
                     cx.notify();
                 }
             }))
@@ -415,13 +443,15 @@ impl Desktop {
                         }
                     } else {
                         let hit = m.nearest(e.position);
-                        m.selected = hit.filter(|v| Some(*v) != m.selected);
+                        m.pin(hit);
+                        s.refresh_live_icons(cx);
                     }
                     s.focus.focus(w, cx);
                     cx.notify();
                 }),
             )
             .child(chart)
+            .children(self.region_popup(p, cx))
             .when_some(message, |layer, message| {
                 layer.child(
                     row()
@@ -430,11 +460,11 @@ impl Desktop {
                         .w_full()
                         .justify_center()
                         .child(
-                            label(message, WorldInk::label())
+                            label(message, ink.label)
                                 .continuous(7.)
                                 .px(px(11.))
                                 .py(px(6.))
-                                .bg(WorldInk::night().opacity(0.92)),
+                                .bg(ink.halo.opacity(0.92)),
                         ),
                 )
             });
@@ -443,7 +473,7 @@ impl Desktop {
         if let Some(route) = map.focus().and_then(|code| data.route(code)) {
             bar = bar.child(
                 label(
-                    text::country_title(&route.country.name, route.sockets),
+                    text::country_title(&route.country.name, route.sockets()),
                     p.fg,
                 )
                 .font_weight(FontWeight::SEMIBOLD)
@@ -456,7 +486,7 @@ impl Desktop {
                 bar = bar
                     .child(label(format!("↓ {}", rate(route.rx as f64)), p.down_text))
                     .child(label(format!("↑ {}", rate(route.tx as f64)), p.up_text));
-                if route.measured < route.sockets {
+                if route.measured < route.sockets() {
                     bar = bar.child(label(text::PARTIAL, p.muted));
                 }
             }
@@ -534,7 +564,7 @@ impl Desktop {
                 .on_click(cx.listener(|s, _, w, cx| {
                     let map = &mut s.connections.map;
                     map.picking = !map.picking;
-                    map.selected = None;
+                    map.pin(None);
                     s.focus.focus(w, cx);
                     cx.notify();
                 })),

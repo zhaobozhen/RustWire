@@ -22,7 +22,7 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub struct Connections {
-    pub table: Snapshot,
+    pub table: std::sync::Arc<Snapshot>,
     pub(crate) map: map::Map,
     #[cfg(target_os = "macos")]
     mac: macos::Session,
@@ -136,7 +136,7 @@ impl Connections {
             self.matched = matches.len();
             self.visible.clear();
             self.groups.clear();
-            self.map.collect(matches.iter().map(|&i| &rows[i]));
+            self.map.collect(matches);
             return;
         }
         matches.sort_unstable_by(|&i, &j| {
@@ -191,7 +191,7 @@ impl Connections {
             }
         }
         self.fault = None;
-        self.table = table;
+        self.table = std::sync::Arc::new(table);
         self.updated = rustwire_core::now();
         self.rates = rates;
         self.filter()

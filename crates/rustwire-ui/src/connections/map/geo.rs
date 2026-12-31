@@ -75,16 +75,12 @@ fn smooth(value: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-fn color(sine: f32) -> [u8; 4] {
+fn color(sine: f32, ink: &WorldInk) -> [u8; 4] {
     // The visual twilight band is centered on the geometric horizon.
     let (a, b, t) = if sine < 0. {
-        (
-            WorldInk::NIGHT,
-            WorldInk::TWILIGHT,
-            smooth((sine + 0.22) / 0.22),
-        )
+        (ink.night, ink.twilight, smooth((sine + 0.22) / 0.22))
     } else {
-        (WorldInk::TWILIGHT, WorldInk::DAY, smooth(sine / 0.16))
+        (ink.twilight, ink.day, smooth(sine / 0.16))
     };
     let channel = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8;
     [channel(2), channel(1), channel(0), 255]
@@ -92,7 +88,7 @@ fn color(sine: f32) -> [u8; 4] {
 
 // A low-frequency layer, separate from the high-resolution coastlines.
 // Precompute the longitude term once per column, including at polar night.
-pub(super) fn daylight(utc: i64) -> Arc<RenderImage> {
+pub(super) fn daylight(utc: i64, ink: &WorldInk) -> Arc<RenderImage> {
     const WIDTH: u32 = 720;
     const HEIGHT: u32 = WIDTH / 2;
     let sun = sun(utc);
@@ -109,7 +105,7 @@ pub(super) fn daylight(utc: i64) -> Arc<RenderImage> {
         let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
         let base = sin_lat * sin_d;
         for &term in &columns {
-            pixels.extend_from_slice(&color(base + cos_lat * term));
+            pixels.extend_from_slice(&color(base + cos_lat * term, ink));
         }
     }
     let image = image::RgbaImage::from_raw(WIDTH, HEIGHT, pixels).unwrap();
@@ -156,12 +152,13 @@ mod tests {
 
     #[test]
     fn winter_polar_night_and_dateline_have_no_projection_seam() {
-        let frame = daylight(at("2026-12-21T12:00:00Z"));
+        let ink = WorldInk::new(true);
+        let frame = daylight(at("2026-12-21T12:00:00Z"), &ink);
         let data = frame.as_bytes(0).unwrap();
         let rows = data.as_chunks::<{ 720 * 4 }>().0;
         for x in [0, 128, 360, 719] {
-            assert_eq!(rows[0][4 * x..4 * x + 4], color(-1.));
-            assert_eq!(rows[359][4 * x..4 * x + 4], color(1.));
+            assert_eq!(rows[0][4 * x..4 * x + 4], color(-1., &ink));
+            assert_eq!(rows[359][4 * x..4 * x + 4], color(1., &ink));
         }
         for row in rows {
             assert!(
