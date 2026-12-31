@@ -103,6 +103,9 @@ fn main() {
         frames.extend(dib);
     }
     headers.extend(frames);
+    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
     let ico = dir.join("rustwire.ico");
     fs::write(&ico, headers).unwrap();
     let rc = dir.join("app.rc");
@@ -141,6 +144,7 @@ END"#,
         ico.display().to_string().replace('\\', "/")
     );
     fs::write(&rc, source).unwrap();
+    #[cfg(windows)]
     embed_resource::compile_for(rc, ["rustwire-desktop"], embed_resource::NONE)
         .manifest_required()
         .unwrap();

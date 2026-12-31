@@ -109,17 +109,7 @@ impl Session {
 
 impl Desktop {
     pub fn modern_service(&self) -> bool {
-        self.monitor.available
-            && self
-                .monitor
-                .status
-                .version
-                .split('.')
-                .take(2)
-                .map(|v| v.parse::<u32>().unwrap_or(0))
-                .collect::<Vec<_>>()
-                .as_slice()
-                >= [0, 4].as_slice()
+        self.monitor.available && self.monitor.status.recent_event.is_some()
     }
     pub fn refresh_alerts(&mut self, cx: &mut Context<Self>) {
         if !self.modern_service() {
@@ -162,10 +152,10 @@ impl Desktop {
             return;
         }
         let status = self.monitor.status.clone();
-        if self.modern_service() {
-            let changed = self.alerts.initialized && status.recent_event > self.alerts.cursor;
+        if let Some(cursor) = status.recent_event {
+            let changed = self.alerts.initialized && cursor > self.alerts.cursor;
             self.alerts.initialized = true;
-            self.alerts.cursor = status.recent_event;
+            self.alerts.cursor = cursor;
             if changed {
                 self.notify_event()
             }

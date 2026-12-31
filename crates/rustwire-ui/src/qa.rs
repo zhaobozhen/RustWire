@@ -134,6 +134,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.monitor.available = true;
                             s.monitor.started = true;
                             s.monitor.status.version = env!("CARGO_PKG_VERSION").into();
+                            s.monitor.status.recent_event = Some(0);
                             s.monitor.status.state = rustwire_core::CaptureState::Active;
                             s.monitor.status.at = rustwire_core::now();
                             s.monitor.status.service_started = s.monitor.status.at - 8392;
@@ -251,6 +252,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                     service_started: now - 2357,
                                     at: now - 59 + n,
                                     version: env!("CARGO_PKG_VERSION").into(),
+                                    recent_event: Some(0),
                                     stored_rows: 31245,
                                     totals: rustwire_core::Bytes {
                                         rx: 15526302,
@@ -285,6 +287,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 s.page = Page::Adapters
                             } else if matches!(scene.as_str(), "diagnostics" | "legacy-info") {
                                 let info = &mut s.monitor.status;
+                                info.recent_event = (scene != "legacy-info").then_some(0);
                                 info.version = if scene == "legacy-info" {
                                     "0.2.0"
                                 } else {

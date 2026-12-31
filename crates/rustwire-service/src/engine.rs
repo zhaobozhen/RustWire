@@ -42,6 +42,7 @@ impl Shared {
                 version: env!("CARGO_PKG_VERSION").into(),
                 service_started: now(),
                 unsaved: Some(0),
+                recent_event: Some(0),
                 detailed_overview: true,
                 pending: Some(0),
                 ..Default::default()
@@ -210,7 +211,7 @@ impl Shared {
         s.store_error = !result || recent.is_err() || bounds.is_err();
         s.stored_rows = store.count();
         if let Ok(id) = recent {
-            s.recent_event = id;
+            s.recent_event = Some(id);
         }
         if let Ok(bounds) = bounds {
             s.bounds = bounds

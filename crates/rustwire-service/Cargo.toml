@@ -4,16 +4,25 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "rustwire-service"
+path = "src/main.rs"
+
 [features]
 qa-backend = ["rustwire-ipc/test-link"]
 
 [dependencies]
+anyhow.workspace=true
 rustwire-core.workspace=true
 rustwire-collector.workspace=true
 rustwire-storage.workspace=true
-rustwire-ipc.workspace=true
-anyhow.workspace=true
+
+[dev-dependencies]
 tempfile.workspace=true
+
+[target.'cfg(windows)'.dependencies]
+tempfile.workspace=true
+rustwire-ipc.workspace=true
 windows-sys={ workspace=true,features=[
   "Win32_Security","Win32_Security_Authorization","Win32_System_Services",
   "Win32_UI_Shell","Win32_Storage_FileSystem","Win32_System_Com","Win32_System_Threading",

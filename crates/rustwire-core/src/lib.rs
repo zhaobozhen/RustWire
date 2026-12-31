@@ -107,8 +107,8 @@ pub struct Status {
     #[serde(default)]
     pub dns_available: bool,
     pub version: String,
-    #[serde(default)]
-    pub recent_event: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_event: Option<i64>,
     #[serde(default)]
     pub detailed_overview: bool,
     #[serde(default)]

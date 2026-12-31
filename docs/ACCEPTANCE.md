@@ -21,6 +21,15 @@ Start-Sleep -Seconds 5
 .\RustWire-Service.exe --status
 ```
 
+早期和当前构建都可能报告 `service=0.3.0`。核对注册位置后，用下列命令对比安装目录和待验收包的服务文件，只记录是否一致。若无读取权限或文件不匹配，不能仅凭版本号判定新版已部署。另需确认当前服务进程已重新启动、首批已提交，事件和快照可用。
+
+```powershell
+$installed = Join-Path $env:ProgramFiles 'RustWire\RustWire-Service.exe'
+$expected = Get-FileHash .\RustWire-Service.exe -Algorithm SHA256 -ErrorAction Stop
+$actual = Get-FileHash $installed -Algorithm SHA256 -ErrorAction Stop
+$actual.Hash -eq $expected.Hash
+```
+
 要求版本正确、`capture=Active`、`sequence` 递增、`store_error=false`。支持时核对 `committed_at` 递增；`lost`、`dropped`、`unsaved` 分别记录 ETW、入队和未写入的损失，不可相加解释为缺测秒数。若有持续积压、时钟回拨、重启或计数变化，记录间隔并查明原因。空闲时 `rows` 不一定增长，不能以此单独判定异常。
 
 在开发仓库中还可以使用只读对账工具。它不安装服务、不创建套接字、不读取受保护目录，也不会输出应用名或端点。只验证已有的秒级历史，避开最近 90 秒可能迟到的记录。

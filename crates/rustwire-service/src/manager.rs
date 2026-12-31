@@ -304,7 +304,7 @@ fn replace(path: &Path, staged: tempfile::NamedTempFile) -> Result<()> {
     Ok(())
 }
 fn healthy(s: &rustwire_core::Status, require_current: bool) -> bool {
-    let matches = s.version == env!("CARGO_PKG_VERSION");
+    let matches = s.version == env!("CARGO_PKG_VERSION") && s.recent_event.is_some();
     let wrote = if matches {
         s.committed_at.is_some_and(|at| at >= s.service_started)
     } else {
@@ -590,9 +590,11 @@ mod tests {
             generation: 10,
             service_started: 500,
             bounds: Some((1, 300)),
+            recent_event: Some(0),
             ..Default::default()
         };
         assert!(!healthy(&s, true));
+        assert!(!healthy(&s, false));
         s.committed_at = Some(499);
         assert!(!healthy(&s, true));
         s.committed_at = Some(501);
@@ -602,6 +604,10 @@ mod tests {
         s.version = "0.2.0".into();
         s.store_error = false;
         s.committed_at = None;
+        assert!(!healthy(&s, true));
+        assert!(healthy(&s, false));
+        s.version = env!("CARGO_PKG_VERSION").into();
+        s.recent_event = None;
         assert!(!healthy(&s, true));
         assert!(healthy(&s, false));
     }
