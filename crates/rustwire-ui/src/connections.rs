@@ -1,12 +1,12 @@
 mod groups;
+#[cfg(target_os = "macos")]
+mod macos;
 pub use groups::Options;
 use groups::{Group, Item};
 
-use crate::{
-    format::*,
-    skin::*,
-    state::{Desktop, Page},
-};
+#[cfg(windows)]
+use crate::state::Page;
+use crate::{format::*, skin::*, state::Desktop};
 use gpui::{prelude::*, *};
 use gpui_component::{input::InputState, scroll::Scrollbar, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
@@ -21,6 +21,9 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct Connections {
     pub table: Snapshot,
+    #[cfg(target_os = "macos")]
+    mac: macos::Session,
+    fault: Option<&'static str>,
     visible: Vec<Item>,
     groups: Vec<Group>,
     matched: usize,
@@ -52,6 +55,7 @@ fn matches_mode(c: &Connection, kind: usize) -> bool {
     }
 }
 
+#[cfg(windows)]
 pub(crate) fn wire_rates(table: &mut Snapshot) -> bool {
     let start = Instant::now();
     let mut rates = Vec::new();
@@ -83,6 +87,34 @@ pub(crate) fn wire_rates(table: &mut Snapshot) -> bool {
 }
 
 impl Connections {
+    pub fn indicator(&self, palette: Skin) -> (String, Hsla) {
+        if let Some(message) = self.fault {
+            return (message.into(), palette.warning);
+        }
+        if self.paused {
+            return ("快照已暂停".into(), palette.muted);
+        }
+        if self.updated == 0 {
+            return ("正在读取连接…".into(), palette.muted);
+        }
+        if self.table.missing > 0 {
+            return (
+                format!("快照不完整 · 跳过 {} 项", self.table.missing),
+                palette.warning,
+            );
+        }
+        ("连接快照".into(), palette.teal)
+    }
+
+    fn includes(&self, connection: &Connection) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(scope) = &self.mac.scope {
+            return scope.pid == connection.key.pid && scope.created == connection.key.birth;
+        }
+        let _ = connection;
+        true
+    }
+
     fn filter(&mut self) {
         let mut matches = self
             .table
@@ -91,6 +123,7 @@ impl Connections {
             .enumerate()
             .filter_map(|(i, c)| {
                 ((!self.options.hide_unowned || c.key.pid != 0)
+                    && self.includes(c)
                     && matches_mode(c, self.mode)
                     && c.matches(&self.query))
                 .then_some(i)
@@ -121,6 +154,8 @@ impl Connections {
                 .then_with(|| x.key.remote.cmp(&y.key.remote))
         });
         self.arrange(matches);
+        #[cfg(target_os = "macos")]
+        self.mac.filter(&self.query, &self.table);
     }
     pub fn search(&mut self, term: &str) {
         self.cancel_lookup();
@@ -142,8 +177,12 @@ impl Connections {
                 self.picked = Some(row.clone());
             } else {
                 self.stale = true;
+                if let Some(selected) = &mut self.picked {
+                    selected.bytes = None;
+                }
             }
         }
+        self.fault = None;
         self.table = table;
         self.updated = rustwire_core::now();
         self.rates = rates;
@@ -156,6 +195,8 @@ impl Connections {
     }
     pub fn cancel(&mut self) {
         self.cancel_lookup();
+        #[cfg(target_os = "macos")]
+        self.mac.cancel();
         self.seq += 1;
         self.loading = false
     }
@@ -164,6 +205,7 @@ impl Connections {
     }
 }
 impl Desktop {
+    #[cfg(windows)]
     pub fn refresh_connections(&mut self, force: bool, cx: &mut Context<Self>) {
         let conns = &mut self.connections;
         if conns.loading || (!force && conns.paused) {
@@ -215,6 +257,11 @@ impl Desktop {
     }
     pub fn connection_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.connections.cancel_lookup();
+        #[cfg(target_os = "macos")]
+        if self.connections.picked.is_none() && self.connections.mac.scope.is_some() {
+            self.show_processes(w, cx);
+            return;
+        }
         if self.connections.picked.take().is_none()
             && self.connections.active_group.take().is_none()
         {
@@ -226,6 +273,11 @@ impl Desktop {
         cx.notify()
     }
     pub fn connection_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.connections.mac.show && key != "space" {
+            self.process_key(key, w, cx);
+            return;
+        }
         if matches!(key, "left" | "right" | "enter") && self.group_key(key, cx) {
             return;
         }
@@ -241,7 +293,7 @@ impl Desktop {
                 conns.select(i);
             }
             "space" => self.pause_connections(cx),
-            "enter" => self.open_connection_history(w, cx),
+            "enter" if self.has_connection_history() => self.open_connection_history(w, cx),
             _ => return,
         }
         cx.notify()
@@ -249,8 +301,7 @@ impl Desktop {
     fn pause_connections(&mut self, cx: &mut Context<Self>) {
         self.connections.paused = !self.connections.paused;
         if self.connections.paused {
-            self.connections.seq += 1;
-            self.connections.loading = false;
+            self.connections.cancel();
         } else {
             self.refresh_connections(true, cx);
         }
@@ -295,7 +346,7 @@ impl Desktop {
                     model.picked = Some(item.clone());
                     model.stale = false
                 }
-                if e.click_count() == 2 {
+                if e.click_count() == 2 && s.has_connection_history() {
                     s.open_connection_history(w, cx)
                 }
                 cx.notify()
@@ -409,7 +460,7 @@ impl Desktop {
         if self.connections.stale {
             panel = panel.child(label("连接已消失或进程身份发生变化", p.warning))
         }
-        if self.monitor.available {
+        if self.has_connection_history() {
             panel = panel.child(
                 p.button("socket-history", true)
                     .child(icon(I::ChartSpline, 14.))
@@ -454,7 +505,9 @@ impl Desktop {
                     .child(div().text_size(px(13.)).child(value)),
             )
         }
-        if let Some(b) = c.bytes {
+        if !self.connections.stale
+            && let Some(b) = c.bytes
+        {
             panel = panel.child(
                 row()
                     .justify_between()
@@ -464,6 +517,36 @@ impl Desktop {
         }
         panel
     }
+    fn refresh_controls(&self, toolbar: Div, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+        let m = &self.connections;
+        toolbar
+            .child(fill_space())
+            .when(width > 830., |s| {
+                s.child(label(
+                    if m.fault.is_some() {
+                        "未更新".to_owned()
+                    } else if m.updated == 0 {
+                        "正在读取…".to_owned()
+                    } else {
+                        time(m.updated, "%H:%M:%S")
+                    },
+                    p.muted,
+                ))
+            })
+            .child(
+                p.glyph("refresh-sockets", I::RefreshCw, "立即刷新", false)
+                    .on_click(cx.listener(|s, _, _, cx| s.refresh_connections(true, cx))),
+            )
+            .child(
+                p.button("pause-sockets", m.paused)
+                    .child(if m.paused { "继续" } else { "暂停" })
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.focus.focus(w, cx);
+                        s.pause_connections(cx)
+                    })),
+            )
+    }
+
     pub fn connections_page(
         &self,
         p: Skin,
@@ -471,6 +554,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let m = &self.connections;
+        #[cfg(target_os = "macos")]
+        if m.mac.show {
+            return self.process_page(p, width, cx);
+        }
         let horizontal = width >= 990.;
         let work = width
             - if m.picked.is_some() && horizontal {
@@ -489,6 +576,17 @@ impl Desktop {
                     .child(format!("连接  {}", count(m.visible() as i64)))
                     .mr(px(8.)),
             );
+        #[cfg(target_os = "macos")]
+        {
+            let title = if width > 740. {
+                format!("进程  {}", m.process_count())
+            } else {
+                "进程".to_owned()
+            };
+            toolbar = toolbar.child(p.button("processes", false).child(title).on_click(
+                cx.listener(|desktop, _, window, cx| desktop.show_processes(window, cx)),
+            ));
+        }
         for (i, name) in ["全部", "TCP", "UDP", "监听", "已建立"]
             .into_iter()
             .enumerate()
@@ -508,7 +606,7 @@ impl Desktop {
                 p.glyph(
                     "group-sockets",
                     I::ListTree,
-                    "按应用分组   Ctrl+G",
+                    crate::TIP_GROUP,
                     m.options.grouped,
                 )
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_connection_groups(w, cx))),
@@ -517,7 +615,7 @@ impl Desktop {
                 p.glyph(
                     "unowned-sockets",
                     I::EyeOff,
-                    "隐藏无所属进程的连接（PID 0）",
+                    "隐藏无进程归属的连接",
                     m.options.hide_unowned,
                 )
                 .on_click(cx.listener(|s, _, w, cx| {
@@ -527,30 +625,8 @@ impl Desktop {
                     s.save(cx);
                     cx.notify()
                 })),
-            )
-            .child(fill_space())
-            .when(width > 830., |s| {
-                s.child(label(
-                    if m.updated == 0 {
-                        "正在读取…".to_owned()
-                    } else {
-                        time(m.updated, "%H:%M:%S")
-                    },
-                    p.muted,
-                ))
-            })
-            .child(
-                p.glyph("refresh-sockets", I::RefreshCw, "立即刷新", false)
-                    .on_click(cx.listener(|s, _, _, cx| s.refresh_connections(true, cx))),
-            )
-            .child(
-                p.button("pause-sockets", m.paused)
-                    .child(if m.paused { "继续" } else { "暂停" })
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.focus.focus(w, cx);
-                        s.pause_connections(cx)
-                    })),
             );
+        toolbar = self.refresh_controls(toolbar, p, width, cx);
         let mut header = row()
             .h(px(30.))
             .flex_shrink_0()
@@ -600,14 +676,21 @@ impl Desktop {
         let weak = cx.weak_entity();
         let mut table = col().flex_1().min_w_0().min_h_0().child(header);
         if m.visible.is_empty() {
-            table = table.child(row().flex_1().justify_center().child(label(
-                if m.loading {
-                    "正在读取连接表…"
-                } else {
-                    "没有匹配的连接"
-                },
-                p.muted,
-            )))
+            table = table.child(
+                col()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(label(
+                        m.fault.unwrap_or(if m.loading && m.updated == 0 {
+                            "正在读取连接表…"
+                        } else {
+                            "没有匹配的连接"
+                        }),
+                        p.muted,
+                    )),
+            )
         } else {
             table = table.child(
                 div()
@@ -620,6 +703,8 @@ impl Desktop {
                             m.visible.len(),
                             move |rows, _, cx| {
                                 weak.update(cx, |s, cx| {
+                                    #[cfg(target_os = "macos")]
+                                    s.connection_viewport(rows.clone(), cx);
                                     rows.filter(|&i| i < s.connections.visible.len())
                                         .map(|i| s.conn_row(i, p, work, cx))
                                         .collect::<Vec<_>>()
@@ -642,6 +727,7 @@ impl Desktop {
         if let Some(item) = &m.picked {
             main = main.child(self.connection_panel(item, p, horizontal, cx));
         }
+        #[cfg(windows)]
         let note = if m.table.missing > 0 {
             "部分系统连接表暂不可用"
         } else if !m.rates {
@@ -649,6 +735,45 @@ impl Desktop {
         } else {
             "仅对能匹配进程实例和套接字的流量显示速率，未知不记为零"
         };
+        #[cfg(target_os = "macos")]
+        let note = if m.fault.is_some() {
+            "已停止显示旧数据，下一次有效读数将重建基线"
+        } else if m.paused && self.monitor.record.active() {
+            "快照显示已暂停 · 本机仍在记录"
+        } else if m.paused {
+            "当前为暂停时的快照"
+        } else if self.monitor.record.active() {
+            "正在记录可比的 nettop 差值 · 短连接可能遗漏"
+        } else if !m.rates {
+            "nettop · 相邻读数不足，未知速率不计为零"
+        } else {
+            "nettop 差值 · 短连接可能遗漏，不写入历史"
+        };
+        #[cfg(target_os = "macos")]
+        let toolbar =
+            col()
+                .flex_shrink_0()
+                .child(toolbar)
+                .when_some(m.mac.scope.as_ref(), |panel, scope| {
+                    panel.child(
+                        row()
+                            .px(px(12.))
+                            .pb(px(6.))
+                            .gap(px(8.))
+                            .child(p.button("all-processes", true).child("‹ 进程").on_click(
+                                cx.listener(|desktop, _, window, cx| {
+                                    desktop.show_processes(window, cx)
+                                }),
+                            ))
+                            .child(label(format!("{}  ·  PID {}", scope.name, scope.pid), p.fg))
+                            .when(
+                                !m.mac.processes.iter().any(|item| {
+                                    item.app.pid == scope.pid && item.app.created == scope.created
+                                }),
+                                |line| line.child(label("该进程已不在快照中", p.warning)),
+                            ),
+                    )
+                });
         p.panel()
             .flex()
             .flex_col()
@@ -683,6 +808,8 @@ pub fn search_input(w: &mut Window, cx: &mut Context<Desktop>) -> Entity<InputSt
     cx.subscribe(&field, |s, v, e: &gpui_component::input::InputEvent, cx| {
         if matches!(e, gpui_component::input::InputEvent::Change) {
             s.connections.search(&v.read(cx).value());
+            #[cfg(target_os = "macos")]
+            s.refresh_live_icons(cx);
             cx.notify();
         }
     })

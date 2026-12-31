@@ -140,6 +140,7 @@ impl Drop for Desktop {
         self.overview_stop.store(true, Ordering::Relaxed);
         self.detail_stop.store(true, Ordering::Relaxed);
         self.probe.clear();
+        self.connections.cancel();
         self.transfer.stop()
     }
 }
@@ -251,6 +252,7 @@ impl Desktop {
         };
         s.filter.width = s.plot_width(window);
         s.load_library(root, None, window, cx);
+        #[cfg(windows)]
         s.watch(window, cx);
         s
     }
@@ -335,6 +337,8 @@ impl Desktop {
                             .or_else(|| lib.batches.iter().find(|b| !b.withdrawn))
                             .cloned();
                         s.library = lib;
+                        #[cfg(target_os = "macos")]
+                        let batch = s.preferred_history(batch, prefer.is_some());
                         if let Some(batch) = batch {
                             s.activate(batch, w, cx);
                             if prefer.is_some() {
@@ -343,7 +347,9 @@ impl Desktop {
                             }
                         } else {
                             s.current = None;
-                            s.page = Page::Settings;
+                            if !matches!(s.page, Page::Connections | Page::Adapters) {
+                                s.page = Page::Settings;
+                            }
                             s.view = Arc::default();
                             s.overview = Arc::default();
                             s.query_stop.store(true, Ordering::Relaxed);
@@ -356,6 +362,15 @@ impl Desktop {
                         s.transfer = Transfer::Problem(format!("无法打开数据目录：{e}"))
                     }
                 }
+                #[cfg(target_os = "macos")]
+                if id == 1 {
+                    let request = std::mem::take(&mut s.monitor.record.requested);
+                    s.monitor.stopped = s.prefs.observation_off && !request;
+                    if request {
+                        s.toggle_recording(w, cx);
+                    }
+                    s.watch(w, cx);
+                }
                 cx.notify()
             });
         })
@@ -366,6 +381,10 @@ impl Desktop {
     pub fn activate(&mut self, b: Batch, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_actions();
         if matches!(b.origin, crate::monitor::Origin::Archive(_)) {
+            #[cfg(target_os = "macos")]
+            {
+                self.monitor.record.pending = false;
+            }
             self.prefs.library_key = b.key.clone();
             if self.monitor.started {
                 self.prefs.archive = true
@@ -395,7 +414,7 @@ impl Desktop {
         let Some(batch) = &self.current else {
             return;
         };
-        let detailed = self.monitor.status.detailed_overview;
+        let detailed = self.monitor.status.detailed_overview || cfg!(target_os = "macos");
         let (a, z) = batch.bounds;
         if !force {
             if self.overview_pending || !self.is_native() {
@@ -701,6 +720,10 @@ impl Desktop {
         if page == Page::Apps || page == Page::Hosts {
             self.dimension(page == Page::Hosts, w, cx);
         }
+        #[cfg(target_os = "macos")]
+        if matches!(page, Page::Apps | Page::Hosts | Page::History) {
+            self.refresh_live_icons(cx);
+        }
         cx.notify()
     }
     pub fn dimension(&mut self, hosts: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -722,6 +745,10 @@ impl Desktop {
     pub fn preset(&mut self, seconds: i64, cx: &mut Context<Self>) {
         if let Some(b) = &self.current {
             self.monitor.follow = self.is_native() && seconds > 0 && seconds <= 21_600;
+            #[cfg(target_os = "macos")]
+            if !self.monitor.record.active() {
+                self.monitor.follow = false;
+            }
             self.preset = seconds;
             let (a, z) = b.bounds;
             self.span(

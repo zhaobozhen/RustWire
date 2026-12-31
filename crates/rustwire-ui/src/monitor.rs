@@ -16,13 +16,34 @@ use std::{collections::VecDeque, path::PathBuf, time::Duration};
 /// The origin is a type rather than a service-accessible file path.
 #[derive(Debug, Clone)]
 pub enum Origin {
+    #[cfg(target_os = "macos")]
+    Observed(
+        rustwire_service::recording::History,
+        rustwire_core::observation::TrafficKind,
+    ),
     Archive(PathBuf),
-    Native { legacy: bool },
+    Native {
+        legacy: bool,
+    },
 }
 type Overview = (Vec<Sample>, Option<Vec<rustwire_core::CoverageRun>>);
 impl Origin {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Archive(_) => "GlassWire",
+            Self::Native { .. } => "本机",
+            #[cfg(target_os = "macos")]
+            Self::Observed(_, kind) => match kind {
+                rustwire_core::observation::TrafficKind::External => "本机 · 外部",
+                rustwire_core::observation::TrafficKind::Loopback => "本机 · 回环",
+                rustwire_core::observation::TrafficKind::Unknown => "本机 · 未知",
+            },
+        }
+    }
     pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Observed(history, kind) => history.query(*kind, f, stop),
             Self::Archive(path) => query::query(path, f, stop),
             Self::Native { legacy: true } => crate::legacy::query(f, stop),
             Self::Native { legacy: false } => match call(Request::History(f.clone()))? {
@@ -33,6 +54,8 @@ impl Origin {
     }
     pub fn detail(&self, f: &Filter, e: &Entry, stop: &Cancel) -> Result<Detail> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Observed(history, kind) => history.detail(*kind, f, e, stop),
             Self::Archive(path) => query::detail(path, f, e, stop),
             Self::Native { legacy } => match call(Request::Detail {
                 filter: f.clone(),
@@ -60,6 +83,11 @@ impl Origin {
         };
         check()?;
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Observed(history, kind) => {
+                let overview = history.overview(*kind, stop)?;
+                Ok((overview.points, Some(overview.runs)))
+            }
             Self::Archive(path) => Ok((
                 query::overview_with_cancel(path, rustwire_core::OVERVIEW_WIDTH, stop)?,
                 Some(
@@ -107,6 +135,9 @@ impl Origin {
 
 #[derive(Default)]
 pub struct Monitor {
+    #[cfg(target_os = "macos")]
+    pub record: crate::service::Recording,
+    pub stopped: bool,
     pub status: Status,
     pub follow: bool,
     pub available: bool,
@@ -127,14 +158,49 @@ impl Monitor {
     pub fn state(&self) -> String {
         if self.status.store_error {
             "存储异常".into()
+        } else if self.stopped {
+            "实时观测已停止".into()
         } else if !self.fault.is_empty() {
             self.fault.clone()
+        } else if cfg!(target_os = "macos") && !self.available {
+            if !self.started && self.status.interfaces.is_empty() {
+                "正在读取网卡…".into()
+            } else if self.status.interfaces.is_empty() {
+                "没有可用网卡".into()
+            } else if self.status.interfaces.iter().any(|nic| nic.valid) {
+                "网卡采样中".into()
+            } else {
+                "等待下一次网卡读数".into()
+            }
         } else {
             self.status.state.description()
         }
     }
     pub fn ok(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if !self.available {
+            return self.record.fresh() && self.record.latest.committed.is_some();
+        }
         self.available && self.status.state == CaptureState::Active && !self.status.store_error
+    }
+}
+fn adapter_label(nic: &rustwire_core::Interface) -> &'static str {
+    match nic.name.as_str() {
+        "lo0" => "回环",
+        name if name.starts_with("utun")
+            || name.starts_with("ipsec")
+            || name.starts_with("ppp") =>
+        {
+            "隧道"
+        }
+        _ if nic.physical => "网络接口",
+        name if name.starts_with("bridge")
+            || name.starts_with("vmenet")
+            || name.starts_with("vlan") =>
+        {
+            "虚拟接口"
+        }
+        _ => "其他接口",
     }
 }
 fn following(bounds: (i64, i64), current: (i64, i64), preset: i64) -> Option<(i64, i64)> {
@@ -153,6 +219,30 @@ fn following(bounds: (i64, i64), current: (i64, i64), preset: i64) -> Option<(i6
     Some((start, end))
 }
 
+#[cfg(target_os = "macos")]
+fn sample(_after: u64, local: &mut AdapterMonitor) -> (Status, String) {
+    let (interfaces, fault) = match local.sample() {
+        Ok(interfaces) => (interfaces, String::new()),
+        Err(error) => {
+            let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "网卡统计权限受限"
+            } else {
+                "网卡读数不可用，正在重试"
+            };
+            (Vec::new(), reason.to_owned())
+        }
+    };
+    (
+        Status {
+            at: rustwire_core::now(),
+            interfaces,
+            ..Default::default()
+        },
+        fault,
+    )
+}
+
+#[cfg(windows)]
 fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     let msg = match call(Request::Subscribe { after }) {
         Ok(Reply::Status(s)) => return (s, String::new()),
@@ -190,12 +280,15 @@ impl Desktop {
     pub fn is_native(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|b| matches!(b.origin, Origin::Native { .. }))
+            .is_some_and(|b| !matches!(b.origin, Origin::Archive(_)))
     }
     pub fn legacy_endpoint(&self) -> bool {
         self.is_native() && self.monitor.legacy() && self.filter.protocol != Some(17)
     }
     pub fn watch(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.monitor.stopped || self.monitor.subscription.is_some() {
+            return;
+        }
         let qa = cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some();
         if qa
             && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|v| {
@@ -242,11 +335,12 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let connected = err.is_empty();
+        let connected = cfg!(windows) && err.is_empty();
         let previous = self.monitor.available;
         let session_changed = previous != connected
             || (connected && self.monitor.status.service_started != status.service_started);
-        let changed = previous != connected
+        let changed = self.monitor.fault != err
+            || previous != connected
             || status.state != self.monitor.status.state
             || status.store_error != self.monitor.status.store_error;
         if let Some(tray) = &self.monitor.tray {
@@ -270,9 +364,32 @@ impl Desktop {
         }
         self.monitor.fault = err;
         self.monitor.available = connected;
+        if status.at < self.monitor.status.at {
+            self.monitor.samples.clear();
+        } else if self
+            .monitor
+            .samples
+            .back()
+            .is_some_and(|last| last.at == status.at)
+        {
+            self.monitor.samples.pop_back();
+        }
         self.monitor.samples.push_back(status.clone());
         if self.monitor.samples.len() > 300 {
             self.monitor.samples.pop_front();
+        }
+        if cfg!(target_os = "macos")
+            && !status.interfaces.is_empty()
+            && !status
+                .interfaces
+                .iter()
+                .any(|nic| Some(nic.luid) == self.monitor.chosen)
+        {
+            self.monitor.chosen = status
+                .interfaces
+                .iter()
+                .min_by_key(|nic| (!nic.physical, nic.luid))
+                .map(|nic| nic.luid);
         }
         self.monitor.status = status;
         if session_changed {
@@ -281,6 +398,8 @@ impl Desktop {
         if self.loading {
             return;
         }
+        #[cfg(target_os = "macos")]
+        self.update_recording(w, cx);
         self.on_live_alerts(cx);
         self.update_job(w, cx);
         let first_status = !self.monitor.started;
@@ -326,7 +445,7 @@ impl Desktop {
         if let Some(b) = self
             .current
             .as_mut()
-            .filter(|b| matches!(b.origin, Origin::Native { .. }))
+            .filter(|b| !matches!(b.origin, Origin::Archive(_)))
         {
             if self.monitor.available {
                 b.origin = Origin::Native {
@@ -335,6 +454,12 @@ impl Desktop {
             }
             if let Some(bounds) = self.monitor.status.bounds {
                 b.bounds = bounds
+            }
+            #[cfg(target_os = "macos")]
+            if let Origin::Observed(_, _) = &b.origin
+                && let Some(bounds) = self.monitor.record.latest.bounds
+            {
+                b.bounds = bounds;
             }
             if self.monitor.ok()
                 && self.monitor.follow
@@ -384,6 +509,11 @@ impl Desktop {
         cx.notify();
     }
     pub fn switch_source(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos") && !self.monitor.available {
+            self.change_page(Page::Settings, w, cx);
+            self.settings_scroll.set_offset(Point::default());
+            return;
+        }
         if self.is_native() {
             let b = self
                 .library
@@ -401,6 +531,9 @@ impl Desktop {
             }
         } else if self.monitor.status.bounds.is_some() {
             self.live(w, cx)
+        } else if cfg!(target_os = "macos") {
+            self.change_page(Page::Settings, w, cx);
+            return;
         } else {
             self.change_page(Page::Settings, w, cx);
             self.toast("本机监控暂无可用历史", cx);
@@ -411,6 +544,10 @@ impl Desktop {
     }
     pub fn service_line(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let monitor = &self.monitor;
+        #[cfg(target_os = "macos")]
+        if !monitor.available {
+            return self.snapshot_controls(p, width, cx);
+        }
         let state = &monitor.status;
         let mut body = p
             .panel()
@@ -464,12 +601,16 @@ impl Desktop {
                     })),
             );
             body = body.child(top).child(label(
-                format!(
-                    "累计写入 {} 条 · ETW 丢失 {} · 溢出 {} 批 · 回环另计",
-                    count(state.stored_rows as i64),
-                    state.lost,
-                    state.dropped
-                ),
+                if cfg!(windows) {
+                    format!(
+                        "累计写入 {} 条 · ETW 丢失 {} · 溢出 {} 批 · 回环另计",
+                        count(state.stored_rows as i64),
+                        state.lost,
+                        state.dropped
+                    )
+                } else {
+                    format!("累计写入 {} 条 · 本机服务", count(state.stored_rows as i64))
+                },
                 p.muted,
             ));
             if let Some(n) = state.unsaved.filter(|n| *n > 0) {
@@ -479,14 +620,18 @@ impl Desktop {
                 ));
             }
             if monitor.legacy() {
-                body=body.child(div().text_color(p.warning).text_size(px(12.)).child("旧版服务不提供可靠的 TCP 接收端点。未归因的下载只计入总量，不归给具体远端。升级后可记录新连接的远端。"))
+                body = body.child(div().text_color(p.warning).text_size(px(12.)).child("旧版服务不提供可靠的 TCP 接收端点。未归因的下载只计入总量，不归给具体远端。升级后可记录新连接的远端。"));
             }
         } else {
-            body = body
-                .child(top)
-                .child(div().text_color(p.muted).text_size(px(12.)).child(
-                "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。",
-            ))
+            body = body.child(top).child(
+                div().text_color(p.muted).text_size(px(12.)).child(
+                    if cfg!(target_os = "macos") {
+                        "离线查看模式：无需系统扩展或采集权限。可导入 GlassWire 静态备份并管理本地批次。"
+                    } else {
+                        "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。"
+                    },
+                ),
+            );
         }
         body.when(monitor.diagnostics, |v| {
             v.child(self.diagnostic_panel(p, cx))
@@ -504,6 +649,16 @@ impl Desktop {
             .and_then(|id| interfaces.iter().copied().find(|a| a.luid == id))
             .or_else(|| interfaces.first().copied());
         let mut body = col().min_h_0().flex_1().gap(px(10.)).pt(px(8.));
+        if selected.is_none() && cfg!(target_os = "macos") {
+            return body.child(
+                p.panel()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(label(self.monitor.state(), p.muted)),
+            );
+        }
         if let Some(nic) = selected {
             let mut panel = p
                 .panel()
@@ -606,7 +761,9 @@ impl Desktop {
                     .child(div().truncate().flex_1().child(nic.name.clone()))
                     .child(
                         label(
-                            if nic.physical {
+                            if cfg!(target_os = "macos") {
+                                adapter_label(nic)
+                            } else if nic.physical {
                                 "物理"
                             } else {
                                 "虚拟 / 隧道"

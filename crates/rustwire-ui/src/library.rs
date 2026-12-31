@@ -30,6 +30,10 @@ pub struct Batch {
 
 #[derive(Default)]
 pub struct Library {
+    #[cfg(target_os = "macos")]
+    pub observed_bounds: Option<(i64, i64)>,
+    #[cfg(target_os = "macos")]
+    pub observation_error: bool,
     pub root: PathBuf,
     pub batches: Vec<Batch>,
     pub skipped: usize,
@@ -43,8 +47,20 @@ fn default_path() -> Result<PathBuf> {
     if neighbor.is_dir() {
         return Ok(neighbor);
     }
-    let local = env::var_os("LOCALAPPDATA").context("找不到本地应用数据目录")?;
-    Ok(PathBuf::from(local).join("RustWire").join("Library"))
+    #[cfg(windows)]
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").context("找不到本地应用数据目录")?);
+    #[cfg(target_os = "macos")]
+    let local = env::var_os("HOME")
+        .map(PathBuf::from)
+        .context("找不到用户主目录")?
+        .join("Library")
+        .join("Application Support");
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let local = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .context("找不到本地应用数据目录")?;
+    Ok(local.join("RustWire").join("Library"))
 }
 
 fn valid_key(s: &str) -> bool {
@@ -132,8 +148,14 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
         }
         batches.sort_by_key(|b| (b.withdrawn, std::cmp::Reverse(b.bounds.1)));
     }
+    #[cfg(target_os = "macos")]
+    let observed = rustwire_service::recording::History::in_library(&root).bounds();
     Ok((
         Library {
+            #[cfg(target_os = "macos")]
+            observation_error: observed.is_err(),
+            #[cfg(target_os = "macos")]
+            observed_bounds: observed.ok().flatten(),
             root,
             batches,
             skipped,

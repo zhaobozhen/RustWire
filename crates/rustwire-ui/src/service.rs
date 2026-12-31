@@ -1,256 +1,377 @@
-//! Administrative operations are only reachable from the installer's explicit
-//! two-step UI. The service never executes client requests as commands.
-use crate::{skin::*, state::Desktop};
-use anyhow::{Context as _, Result, ensure};
-use gpui::{prelude::*, *};
-use rustwire_ipc::wide;
-use sha2::{Digest, Sha256};
-use std::{
-    fs, io,
-    os::windows::{
-        ffi::OsStrExt,
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    },
-    path::Path,
-};
-use windows_sys::{
-    Win32::{
-        Foundation::*,
-        Storage::FileSystem::FILE_SHARE_READ,
-        System::{Com::*, Threading::*},
-        UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
-    },
-    core::w,
-};
+#[cfg(windows)]
+#[path = "service_win.rs"]
+mod imp;
+pub use imp::*;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Action {
-    Update,
-    Rollback,
-    Remove,
-}
-
-impl Action {
-    fn arg(self) -> &'static str {
-        match self {
-            Self::Update => "--install",
-            Self::Rollback => "--rollback",
-            Self::Remove => "--uninstall",
-        }
-    }
-    fn description(self) -> &'static str {
-        match self {
-            Self::Update => {
-                "将安装或更新 RustWire 系统服务，启用开机采集。升级前会备份服务数据，重启服务时有短暂停录。"
-            }
-            Self::Rollback => {
-                "将恢复上版程序与它最后使用的历史。当前记录另存快照，不会合并；旧版可能无法查看新快照。缺少匹配的回退点时不会切换。"
-            }
-            Self::Remove => {
-                "将停止并移除系统服务，停止新的应用采集。已采集的历史、备份和桌面端均保留。"
-            }
-        }
-    }
-}
-#[derive(Default)]
-pub struct Maintenance {
-    pub confirm: Option<Action>,
-    pub pending: bool,
-    pub message: String,
-}
-
-fn verify_binary(path: &Path, digest: &str) -> Result<fs::File> {
-    ensure!(
-        digest.len() == 64 && path.is_file() && !path.is_symlink(),
-        "请使用包含匹配服务程序的完整发行包"
-    );
-    let mut f = fs::File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(path)?;
-    let mut hash = Sha256::new();
-    io::copy(&mut f, &mut hash)?;
-    ensure!(
-        format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest),
-        "服务程序校验失败，已取消操作"
-    );
-    Ok(f)
-}
-
-fn launch(action: Action) -> Result<()> {
-    let expected =
-        option_env!("RUSTWIRE_VERIFIED_SERVICE").context("开发构建请使用命令行手动管理")?;
-    let exe = std::env::current_exe()?;
-    let service = exe.with_file_name("RustWire-Service.exe");
-    let _guard = verify_binary(&service, expected)?;
-    let file: Vec<u16> = service.as_os_str().encode_wide().chain([0]).collect();
-    let args = wide(action.arg());
-    // SAFETY: One explicit OS consent prompt, fixed arguments, static bundled
-    // service path; the open read handle excludes replacement during launch.
-    let process = unsafe {
-        let init = CoInitializeEx(
-            std::ptr::null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        );
-        ensure!(init >= 0, "无法初始化系统请求");
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-            lpVerb: w!("runas"),
-            lpFile: file.as_ptr(),
-            lpParameters: args.as_ptr(),
-            nShow: SW_HIDE,
-            ..Default::default()
-        };
-        let ok = ShellExecuteExW(&mut info);
-        let err = io::Error::last_os_error();
-        CoUninitialize();
-        if ok == 0 {
-            return Err(err.into());
-        }
-        ensure!(!info.hProcess.is_null(), "系统没有返回安装进程");
-        OwnedHandle::from_raw_handle(info.hProcess)
-    };
-    let mut code = 0;
-    unsafe {
-        ensure!(
-            WaitForSingleObject(process.as_raw_handle(), 300_000) == WAIT_OBJECT_0,
-            "操作仍在进行，请稍后检查服务状态"
-        );
-        ensure!(
-            GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0 && code == 0,
-            "操作未成功，请检查服务权限、版本与可用空间"
-        );
-    }
-    Ok(())
-}
-impl Desktop {
-    fn run_service_action(&mut self, action: Action, cx: &mut Context<Self>) {
-        // Instrumented UI runs must never open Windows elevation prompts.
-        if cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
-            return;
-        }
-        if self.service.pending || self.service.confirm != Some(action) {
-            return;
-        }
-        self.service.pending = true;
-        self.service.confirm = None;
-        let task = cx.background_spawn(async move {
-            // ShellExecute's STA must not share a thread already initialized
-            // for a background MTA by the graphics executor.
-            std::thread::spawn(move || launch(action))
-                .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("未能执行服务操作")))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |s, cx| {
-                s.service.pending = false;
-                s.service.message = match result {
-                    Ok(()) => "服务操作已完成，状态会自动刷新。".into(),
-                    Err(e) => e.to_string(),
-                };
-                cx.notify()
-            });
-        })
-        .detach();
-        cx.notify()
-    }
-    pub fn service_actions(&self, p: Skin, cx: &mut Context<Self>) -> Div {
-        let mut body = col().gap(px(7.));
-        if self.service.pending {
-            return body.child(label("等待 Windows 确认或服务完成操作…", p.muted));
-        }
-        if let Some(action) = self.service.confirm {
-            return body
-                .child(div().text_color(p.warning).child(action.description()))
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .child(
-                            p.primary("allow-service")
-                                .child("继续，打开系统确认")
-                                .on_click(
-                                    cx.listener(move |s, _, _, cx| {
-                                        s.run_service_action(action, cx)
-                                    }),
-                                ),
-                        )
-                        .child(p.button("cancel-service", false).child("取消").on_click(
-                            cx.listener(|s, _, _, cx| {
-                                s.service.confirm = None;
-                                cx.notify()
-                            }),
-                        )),
-                );
-        }
-        let mut buttons = row().gap(px(6.));
-        let current = self.monitor.available;
-        for (i, (action, text)) in [
-            (
-                Action::Update,
-                if current {
-                    "更新后台服务"
-                } else {
-                    "安装 / 修复服务"
-                },
-            ),
-            (Action::Rollback, "回退版本"),
-            (Action::Remove, "卸载服务"),
-        ]
-        .into_iter()
-        .enumerate()
+impl crate::state::Desktop {
+    pub fn observation_message(&self) -> String {
+        #[cfg(target_os = "macos")]
         {
-            if (!current && action == Action::Rollback)
-                || (action == Action::Remove
-                    && !current
-                    && (!self.monitor.started || self.monitor.fault == "服务未安装"))
-            {
-                continue;
-            }
-            buttons = buttons.child(
-                p.button(("service-action", i), i == 0)
-                    .child(text)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.management.confirm = None;
-                        s.service.confirm = Some(action);
-                        cx.notify()
-                    })),
-            )
+            self.monitor.record.message()
         }
-        if option_env!("RUSTWIRE_VERIFIED_SERVICE").is_some() {
-            body = body.child(
-                buttons
-                    .child(fill_space())
-                    .child(label("需管理员确认", p.muted)),
-            );
-        } else {
-            body = body.child(label("开发构建 · 服务安装和升级请使用命令行。", p.muted));
+        #[cfg(windows)]
+        {
+            self.monitor.state()
         }
-        if !self.service.message.is_empty() {
-            body = body.child(
-                div()
-                    .text_color(p.muted)
-                    .child(self.service.message.clone()),
-            )
-        }
-        body
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::{Digest, Sha256, fs, verify_binary};
-    #[test]
-    fn other_bytes_cannot_be_launched() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("fixture.bin");
-        fs::write(&path, b"fixture").unwrap();
-        assert!(verify_binary(&path, &"0".repeat(64)).is_err());
-        let digest = format!("{:x}", Sha256::digest(b"fixture"));
-        let lock = verify_binary(&path, &digest).unwrap();
-        assert!(fs::File::options().write(true).open(&path).is_err());
-        drop(lock);
-        assert!(fs::File::options().write(true).open(&path).is_ok());
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use crate::{library::Batch, monitor::Origin, state::Transfer};
+    use crate::{
+        skin::*,
+        state::{Desktop, Page},
+    };
+    use gpui::{prelude::*, *};
+    use gpui_kit_assets::IconName as I;
+    use rustwire_core::observation::TrafficKind;
+    use rustwire_service::recording::{History, Recorder, State};
+
+    #[derive(Default)]
+    pub struct Recording {
+        pub requested: bool,
+        pub job: Option<Recorder>,
+        pub latest: State,
+        pub pending: bool,
+    }
+
+    impl Recording {
+        pub fn active(&self) -> bool {
+            self.job.is_some() && !self.latest.finished
+        }
+
+        pub fn fresh(&self) -> bool {
+            self.active()
+                && self
+                    .latest
+                    .observation
+                    .as_ref()
+                    .is_some_and(|sample| (0..=2).contains(&(rustwire_core::now() - sample.at)))
+        }
+
+        pub fn message(&self) -> String {
+            if let Some(problem) = self.latest.problem {
+                return problem.into();
+            }
+            if !self.active() {
+                return "本机快照 · 已停止记录".into();
+            }
+            if self.latest.committed.is_none() {
+                return "正在建立本机采样基线…".into();
+            }
+            if !self.fresh() {
+                return "等待新的本机快照…".into();
+            }
+            if self
+                .latest
+                .observation
+                .as_ref()
+                .is_some_and(|sample| sample.table.missing > 0)
+            {
+                return format!(
+                    "本机快照 · 已记录 {} 段 · 当前快照不完整",
+                    self.latest.writes
+                );
+            }
+            format!(
+                "本机快照 · 已记录 {} 段 · 短连接可能遗漏",
+                self.latest.writes
+            )
+        }
+
+        pub fn stop(&mut self) {
+            self.job = None;
+            self.pending = false;
+            self.latest.observation = None;
+            self.latest.committed = None;
+            self.latest.problem = None;
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Maintenance {
+        pub pending: bool,
+        pub confirm: Option<std::convert::Infallible>,
+    }
+
+    impl Batch {
+        fn recorded(root: &std::path::Path, bounds: (i64, i64), kind: TrafficKind) -> Self {
+            Self {
+                key: format!("observed-{}", kind as i64),
+                origin: Origin::Observed(History::in_library(root), kind),
+                bounds,
+                withdrawn: false,
+                size: 0,
+            }
+        }
+    }
+
+    impl Desktop {
+        // Select a data source independently from the page. Opening directly
+        // on Processes must still make already recorded history accessible.
+        pub(crate) fn preferred_history(
+            &mut self,
+            archive: Option<Batch>,
+            explicit: bool,
+        ) -> Option<Batch> {
+            let record = &mut self.monitor.record;
+            if !record.active() {
+                record.latest.bounds = self.library.observed_bounds;
+                if self.library.observation_error {
+                    record.latest.problem = Some("无法读取本机观测库");
+                }
+            }
+            if archive.is_some() && (explicit || self.prefs.archive) {
+                return archive;
+            }
+            let kind = match self.current.as_ref().map(|batch| &batch.origin) {
+                Some(Origin::Observed(_, kind)) => *kind,
+                _ => TrafficKind::External,
+            };
+            record
+                .latest
+                .bounds
+                .map(|bounds| Batch::recorded(&self.library.root, bounds, kind))
+                .or(archive)
+        }
+
+        pub(crate) fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if self.monitor.record.active() {
+                self.monitor.record.stop();
+                self.monitor.follow = false;
+                self.connections.cancel();
+                cx.notify();
+                return;
+            }
+            if self.loading || self.library.root.as_os_str().is_empty() {
+                return;
+            }
+            #[cfg(feature = "ui-qa")]
+            if std::env::var_os("RUSTWIRE_QA_DIR").is_some()
+                && std::env::var("RUSTWIRE_QA_VIEW").as_deref() != Ok("live-mac-record")
+            {
+                return;
+            }
+            if self.monitor.stopped {
+                self.toggle_observation(window, cx);
+            }
+            self.connections.cancel();
+            let record = &mut self.monitor.record;
+            record.latest = State {
+                bounds: record.latest.bounds,
+                ..Default::default()
+            };
+            match Recorder::start(History::in_library(&self.library.root)) {
+                Ok(recorder) => {
+                    record.job = Some(recorder);
+                    record.pending = true;
+                }
+                Err(_) => record.latest.problem = Some("无法启动记录线程"),
+            }
+            cx.notify()
+        }
+
+        pub fn update_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let record = &mut self.monitor.record;
+            let Some(job) = &record.job else { return };
+            let mut next = job.latest();
+            if next.finished || next.generation != record.latest.generation {
+                // Failing to acquire the writer must not hide an existing read-only history.
+                next.bounds = next.bounds.or(record.latest.bounds);
+                record.latest = next;
+                if record.latest.finished {
+                    record.job = None;
+                    record.pending = false;
+                }
+                cx.notify();
+            }
+            if record.pending && record.latest.committed.is_some() {
+                record.pending = false;
+                if self.current.is_none() && matches!(self.page, Page::Connections | Page::Adapters)
+                {
+                    if let Some(bounds) = record.latest.bounds {
+                        self.activate(
+                            Batch::recorded(&self.library.root, bounds, TrafficKind::External),
+                            window,
+                            cx,
+                        );
+                    }
+                } else if matches!(self.page, Page::Settings | Page::History)
+                    && matches!(self.transfer, Transfer::Idle)
+                    && !self.custom
+                    && self.pinned.is_none()
+                {
+                    self.show_recorded(TrafficKind::External, window, cx);
+                }
+            }
+        }
+
+        pub fn show_recorded(
+            &mut self,
+            kind: TrafficKind,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            let Some(bounds) = self.monitor.record.latest.bounds else {
+                return;
+            };
+            self.monitor.record.pending = false;
+            self.change_page(Page::History, window, cx);
+            self.activate(
+                Batch::recorded(&self.library.root, bounds, kind),
+                window,
+                cx,
+            );
+            self.page = Page::History;
+            self.monitor.follow = self.monitor.record.active();
+            self.focus.focus(window, cx);
+            self.save(cx);
+            cx.notify()
+        }
+
+        pub fn toggle_observation(&mut self, window: &Window, cx: &mut Context<Self>) {
+            if self.loading {
+                return;
+            }
+            let stopped = !self.monitor.stopped;
+            self.prefs.observation_off = stopped;
+            self.monitor.subscription = None;
+            if stopped {
+                self.monitor.record.stop();
+                self.monitor.follow = false;
+            }
+            self.monitor.samples.clear();
+            self.monitor.status = Default::default();
+            self.monitor.fault.clear();
+            self.monitor.started = false;
+            self.monitor.stopped = stopped;
+            self.connections.stop_observing();
+            if !stopped {
+                self.watch(window, cx);
+                if self.page == Page::Connections {
+                    self.refresh_connections(true, cx);
+                }
+            }
+            self.save(cx);
+            cx.notify();
+        }
+
+        pub fn snapshot_controls(&self, palette: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+            let monitor = &self.monitor;
+            let stopped = monitor.stopped;
+            let color = if stopped {
+                palette.muted
+            } else if monitor.fault.is_empty() {
+                palette.teal
+            } else {
+                palette.warning
+            };
+            let heading = row()
+                .gap(px(8.))
+                .child(icon(I::Activity, 17.).text_color(palette.accent))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("实时观测"))
+                .child(sq(color))
+                .child(label(monitor.state(), palette.muted))
+                .child(fill_space())
+                .child(
+                    palette
+                        .button("health-toggle", monitor.diagnostics)
+                        .child("诊断")
+                        .on_click(cx.listener(|desktop, _, _, cx| {
+                            desktop.monitor.diagnostics = !desktop.monitor.diagnostics;
+                            cx.notify()
+                        })),
+                )
+                .child(
+                    palette
+                        .button("observe", stopped)
+                        .child(if stopped {
+                            "开启观测"
+                        } else {
+                            "停止观测"
+                        })
+                        .on_click(cx.listener(|desktop, _, window, cx| {
+                            desktop.toggle_observation(window, cx)
+                        })),
+                );
+            let mut panel = palette.panel().flex().flex_col().p(px(15.)).flex_shrink_0().gap(px(9.)).child(heading)
+                .child(div().text_color(palette.muted).text_size(px(12.)).child(
+                    if stopped { "网卡和连接采样已停止。仍可导入、查询和导出离线历史。" }
+                    else { "记录开启时，每秒采样本机连接，将可核对的字节差、应用路径、远端 IP 与端口保存在本机。关闭窗口停止写入。" }
+                ));
+            let record = &monitor.record;
+            let mut controls = row().gap(px(6.)).child(
+                palette
+                    .button("toggle-recording", record.active())
+                    .child(if record.active() {
+                        "停止记录"
+                    } else {
+                        "开始记录"
+                    })
+                    .on_click(
+                        cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
+                    ),
+            );
+            if record.latest.bounds.is_some() {
+                for kind in TrafficKind::ALL {
+                    let active = self.current.as_ref().is_some_and(|batch| matches!(batch.origin, Origin::Observed(_, current) if current == kind));
+                    controls = controls.child(
+                        palette
+                            .button(("observed", kind as usize), active)
+                            .child(kind.label())
+                            .on_click(cx.listener(move |desktop, _, window, cx| {
+                                desktop.show_recorded(kind, window, cx)
+                            })),
+                    );
+                }
+            }
+            panel = panel.child(controls);
+            if record.latest.bounds.is_some() || record.active() || record.latest.problem.is_some()
+            {
+                panel = panel.child(label(
+                    record.message(),
+                    if record.latest.problem.is_some() {
+                        palette.warning
+                    } else {
+                        palette.muted
+                    },
+                ));
+            }
+            if !stopped {
+                let actions = row()
+                    .gap(px(6.))
+                    .child(
+                        palette
+                            .button("observe-connections", true)
+                            .child(icon(I::ArrowLeftRight, 15.))
+                            .child("查看连接")
+                            .on_click(cx.listener(|desktop, _, window, cx| {
+                                desktop.change_page(Page::Connections, window, cx)
+                            })),
+                    )
+                    .child(
+                        palette
+                            .button("observe-adapters", false)
+                            .child(icon(I::Network, 15.))
+                            .child("查看网卡")
+                            .on_click(cx.listener(|desktop, _, window, cx| {
+                                desktop.change_page(Page::Adapters, window, cx)
+                            })),
+                    )
+                    .when(width > 720., |line| {
+                        line.child(fill_space())
+                            .child(label("无需系统扩展", palette.muted))
+                    });
+                panel = panel.child(actions);
+            }
+            panel.when(monitor.diagnostics, |panel| {
+                panel.child(self.diagnostic_panel(palette, cx))
+            })
+        }
+
+        pub fn service_actions(&self, _palette: Skin, _cx: &mut Context<Self>) -> Div {
+            div()
+        }
     }
 }

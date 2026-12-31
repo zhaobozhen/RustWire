@@ -34,8 +34,56 @@ impl Monitor {
         let s = &self.status;
         let mut rows = vec![(
             "桌面端",
-            format!("RustWire {} · Windows x64", env!("CARGO_PKG_VERSION")),
+            format!(
+                "RustWire {} · {}",
+                env!("CARGO_PKG_VERSION"),
+                crate::PLATFORM_LABEL
+            ),
         )];
+        #[cfg(target_os = "macos")]
+        if !self.available {
+            let status = if self.stopped {
+                "已停止"
+            } else if !self.fault.is_empty() {
+                "网卡读数不可用"
+            } else if !self.started {
+                "等待采样"
+            } else {
+                "已开启"
+            };
+            rows.push(("实时观测", status.into()));
+            rows.push((
+                "网卡读数",
+                format!(
+                    "{} / {} 有效",
+                    s.interfaces.iter().filter(|nic| nic.valid).count(),
+                    s.interfaces.len()
+                ),
+            ));
+            rows.push((
+                "连接快照",
+                if self.stopped {
+                    "已停止"
+                } else if self.record.active() {
+                    "记录期间每秒采样"
+                } else {
+                    "仅打开连接页时读取"
+                }
+                .into(),
+            ));
+            let last = &self.record.latest;
+            rows.push(("本机历史", self.record.message()));
+            if let Some((_, end)) = last.bounds {
+                rows.push(("最近提交", stamp(end)));
+            }
+            if self.record.active() || last.writes != 0 {
+                rows.push((
+                    "本次记录",
+                    format!("已写入 {} 段 · 中断 {} 次", last.writes, last.interrupted),
+                ));
+            }
+            return rows;
+        }
         if !self.available {
             let state = match self.fault.as_str() {
                 "服务未安装" | "服务已停止" | "服务访问受限" | "服务协议不兼容" | "协议不兼容" => {

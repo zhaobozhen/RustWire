@@ -551,6 +551,8 @@ impl Desktop {
                 &self.error
             } else if !self.filter.search.is_empty() {
                 "没有匹配项，按 Esc 清除搜索"
+            } else if cfg!(target_os = "macos") && self.is_native() && self.view.covered == 0 {
+                "该区间没有可比较的快照"
             } else {
                 "该区间没有流量记录"
             };

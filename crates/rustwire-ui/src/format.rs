@@ -1,10 +1,7 @@
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
-use std::ptr::null;
-use windows_sys::Win32::{
-    Foundation::SYSTEMTIME,
-    Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx},
-};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+#[cfg(windows)]
+use chrono::{Datelike, Timelike};
 
 pub fn time(t: i64, pattern: &str) -> String {
     Local
@@ -14,9 +11,15 @@ pub fn time(t: i64, pattern: &str) -> String {
         .unwrap_or_else(|| "无记录".into())
 }
 
-// Use Windows' user overrides for display, not for editable values,
+// Use system regional settings for display, not for editable values,
 // protocol timestamps, filenames or CSV fields.
+#[cfg(windows)]
 fn regional(t: i64, date: bool) -> Option<String> {
+    use std::ptr::null;
+    use windows_sys::Win32::{
+        Foundation::SYSTEMTIME,
+        Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx},
+    };
     let dt = Local.timestamp_opt(t, 0).single()?;
     let value = SYSTEMTIME {
         wYear: dt.year().try_into().ok()?,
@@ -29,7 +32,6 @@ fn regional(t: i64, date: bool) -> Option<String> {
     };
     let mut buf = [0u16; 128];
     // SAFETY: null selects the current user's locale and default format.
-    // The input is already local and the result count includes the NUL.
     let len = unsafe {
         if date {
             GetDateFormatEx(
@@ -56,6 +58,30 @@ fn regional(t: i64, date: bool) -> Option<String> {
         return None;
     }
     String::from_utf16(&buf[..len as usize - 1]).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn regional(t: i64, date: bool) -> Option<String> {
+    use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle};
+    // Foundation formatter is created, used and released on the calling thread.
+    let formatter = NSDateFormatter::new();
+    formatter.setDateStyle(if date {
+        NSDateFormatterStyle::ShortStyle
+    } else {
+        NSDateFormatterStyle::NoStyle
+    });
+    formatter.setTimeStyle(if date {
+        NSDateFormatterStyle::NoStyle
+    } else {
+        NSDateFormatterStyle::MediumStyle
+    });
+    let value = NSDate::dateWithTimeIntervalSince1970(t as f64);
+    Some(formatter.stringFromDate(&value).to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn regional(_t: i64, _date: bool) -> Option<String> {
+    None
 }
 
 fn ambiguous(dt: &DateTime<Local>) -> bool {
@@ -206,7 +232,7 @@ pub fn fit(start: i64, span: i64, bounds: (i64, i64)) -> (i64, i64) {
 mod tests {
     use super::*;
     #[test]
-    fn windows_display_never_leaks_into_files_or_editable_times() {
+    fn regional_display_never_leaks_into_files_or_editable_times() {
         let seconds = 1_704_067_295;
         let local_date = regional(seconds, true).unwrap();
         let local_clock = regional(seconds, false).unwrap();
@@ -217,7 +243,7 @@ mod tests {
         assert_eq!(file_date.len(), 10);
         assert!(file_date.bytes().all(|b| b.is_ascii_digit() || b == b'-'));
         eprintln!(
-            "Windows default: {label}, editable: {}",
+            "System default: {label}, editable: {}",
             input_stamp(seconds)
         );
     }

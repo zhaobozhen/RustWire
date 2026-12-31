@@ -660,12 +660,30 @@ impl Desktop {
             });
         let monitor = self.service_line(p, width, cx);
         let monitor_first = matches!(self.transfer, Transfer::Idle);
-        let content=col().w_full().max_w(px(920.)).px(px(8.)).py(px(15.))
-            .gap(px(14.)).flex_shrink_0().child(heading)
-            .children(if monitor_first{[monitor,source]}else{[source,monitor]})
-            .child(list).child(self.data_panel(p,width,cx)).child(display)
-            .child(div().text_size(px(12.)).text_color(p.muted)
-                .child("Ctrl+F 搜索 · Ctrl+O 导入 · Ctrl+I 详情 · Ctrl+B 导航 · Ctrl+L 聚焦图表 · Esc 返回"));
+        let content = col()
+            .w_full()
+            .max_w(px(920.))
+            .px(px(8.))
+            .py(px(15.))
+            .gap(px(14.))
+            .flex_shrink_0()
+            .child(heading)
+            .children(if monitor_first {
+                [monitor, source]
+            } else {
+                [source, monitor]
+            })
+            .child(list)
+            .when(cfg!(windows) || self.monitor.available, |panel| {
+                panel.child(self.data_panel(p, width, cx))
+            })
+            .child(display)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child(crate::SHORTCUT_HELP),
+            );
         div()
             .relative()
             .flex_1()

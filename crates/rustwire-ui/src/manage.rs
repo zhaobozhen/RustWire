@@ -90,12 +90,14 @@ fn export(origin: &Origin, mut filter: Filter, to: &Path, stop: &Cancel) -> Resu
             writer.write_record([
                 view.range.0.to_string(),
                 view.range.1.to_string(),
-                if matches!(origin, Origin::Native { .. }) {
-                    "RustWire"
-                } else {
-                    "GlassWire"
-                }
-                .to_owned(),
+                match origin {
+                    Origin::Archive(_) => "GlassWire".to_owned(),
+                    Origin::Native { .. } => "RustWire".to_owned(),
+                    #[cfg(target_os = "macos")]
+                    Origin::Observed(_, kind) => {
+                        format!("macOS nettop 快照差值 · {}", kind.label())
+                    }
+                },
                 if filter.hosts { "主机" } else { "应用" }.to_owned(),
                 safe_cell(&item.name),
                 item.app.map(|id| id.to_string()).unwrap_or_default(),
@@ -138,8 +140,11 @@ fn duplicate(from: &Path, to: &Path) -> Result<String> {
 }
 
 fn docs_path() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(|p| PathBuf::from(p).join("Documents"))
+    #[cfg(windows)]
+    let base = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("HOME").map(PathBuf::from);
+    base.map(|p| p.join("Documents"))
         .unwrap_or_else(|| ".".into())
 }
 impl Desktop {

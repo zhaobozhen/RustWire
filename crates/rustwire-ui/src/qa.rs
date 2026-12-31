@@ -1,4 +1,6 @@
 //! In-process GPUI snapshots for synthetic fixtures. Excluded from the shipping binary.
+#[cfg(target_os = "macos")]
+mod macos;
 use crate::state::{Desktop, Page};
 use gpui::*;
 use std::{env, path::PathBuf, time::Duration};
@@ -15,6 +17,32 @@ pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
     }
     let root = root.ok_or_else(|| anyhow::anyhow!("QA 需要显式指定 --library"))?;
     let scene = env::var("RUSTWIRE_QA_VIEW").unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    {
+        anyhow::ensure!(
+            !scene.starts_with("service-")
+                && (!scene.starts_with("live")
+                    || matches!(scene.as_str(), "live-mac" | "live-mac-record")),
+            "该联调场景需要 Windows 后台"
+        );
+        if scene == "live-mac" {
+            check_fixture(root)?;
+        }
+        if scene == "live-mac-record" {
+            anyhow::ensure!(
+                !root.try_exists()?
+                    && !root.is_symlink()
+                    && root.file_name().is_some_and(|name| name == "Library")
+                    && root
+                        .parent()
+                        .and_then(|parent| parent.canonicalize().ok())
+                        .is_some_and(|parent| env::temp_dir()
+                            .canonicalize()
+                            .is_ok_and(|temporary| parent.starts_with(temporary))),
+                "观测测试仅允许使用临时目录下尚未创建的 Library"
+            );
+        }
+    }
     if matches!(scene.as_str(), "live-mixed" | "live-burst") {
         let copy = root
             .parent()
@@ -41,6 +69,10 @@ fn check_fixture(root: &std::path::Path) -> anyhow::Result<()> {
     ensure!(
         key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()),
         "合成标记无效"
+    );
+    ensure!(
+        !root.is_symlink() && !root.join("Observations").try_exists()?,
+        "截图样本不可包含本机观测库"
     );
     let expected = format!("glasswire-{key}");
     for entry in std::fs::read_dir(root)? {
@@ -73,7 +105,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
     let scale = env::var("RUSTWIRE_QA_SCALE")
         .ok()
         .and_then(|n| n.parse::<f32>().ok())
-        .unwrap_or(1.0);
+        .unwrap_or_else(|| window.scale_factor());
     let theme = if env::var("RUSTWIRE_QA_DARK").is_ok() {
         2
     } else {
@@ -123,6 +155,23 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             }
             if scene.starts_with("live") {
                 eprintln!("QA: initial load");
+            }
+            #[cfg(target_os = "macos")]
+            if scene == "mac-icons" {
+                let icons = executor
+                    .spawn(async { crate::live_icons::LiveIcons::bundled_fixture() })
+                    .await;
+                let Some(icons) = icons else {
+                    std::fs::write(
+                        folder.join("error.log"),
+                        "需要在有图标的 RustWire.app QA 包内运行",
+                    )
+                    .unwrap();
+                    let _ = cx.update(|w, _| w.remove_window());
+                    return;
+                };
+                cx.update(|_, app| entity.update(app, |s, _| s.live_icons = icons))
+                    .unwrap();
             }
             cx.update(|window, cx| {
                 entity.update(cx, |s, cx| {
@@ -332,6 +381,58 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.date_error = "起点应早于终点".into()
                         }
                         "custom" => s.begin_custom(window, cx),
+                        #[cfg(target_os = "macos")]
+                        "mac-processes" | "mac-sockets" | "mac-icons" | "mac-fault" => {
+                            macos::fixtures(s, window, cx, &scene)
+                        }
+                        "mac-adapters" => {
+                            let at = rustwire_core::now();
+                            for offset in 0..60i64 {
+                                let mut st = rustwire_core::Status {
+                                    at: at - 59 + offset,
+                                    ..Default::default()
+                                };
+                                let n = (offset as f64).sin() * 0.4 + 0.6;
+                                st.interfaces = vec![
+                                    rustwire_core::Interface {
+                                        luid: 8,
+                                        name: "en0".into(),
+                                        physical: true,
+                                        valid: true,
+                                        bytes: rustwire_core::Bytes {
+                                            rx: (4_200_000.0 * n) as u64,
+                                            tx: (900_000.0 * n) as u64,
+                                        },
+                                    },
+                                    rustwire_core::Interface {
+                                        luid: 5,
+                                        name: "utun5".into(),
+                                        physical: false,
+                                        valid: true,
+                                        bytes: rustwire_core::Bytes {
+                                            rx: 120_000,
+                                            tx: 180_000,
+                                        },
+                                    },
+                                    rustwire_core::Interface {
+                                        luid: 1,
+                                        name: "lo0".into(),
+                                        physical: false,
+                                        valid: offset > 0,
+                                        bytes: rustwire_core::Bytes {
+                                            rx: 350_000,
+                                            tx: 350_000,
+                                        },
+                                    },
+                                ];
+                                if offset == 59 {
+                                    s.monitor.status = st.clone();
+                                } else {
+                                    s.monitor.samples.push_back(st);
+                                }
+                            }
+                            s.page = Page::Adapters;
+                        }
                         "hover-wide" => s.preset(0, cx),
                         "all" => s.preset(0, cx),
                         "drill" => {
@@ -368,12 +469,26 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 })
                 .unwrap();
             }
+            #[cfg(target_os = "macos")]
+            if scene == "live-mac-record" {
+                let report = macos::recording(cx, &entity).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(scene.as_str(), "live-mac" | "mac-processes" | "mac-icons") {
+                let report = macos::exercise(cx, &entity, scene == "live-mac").await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
             if scene == "service-late" {
-                let report = crate::qa_service::late(cx, &entity).await;
+                let report = if cfg!(windows) {
+                    qa_service_late(cx, &entity).await
+                } else {
+                    "SKIP windows-only service simulation".into()
+                };
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             if scene == "service-fixture" {
-                let report = crate::qa_service::workflow(cx, &entity).await;
+                let report = qa_service_workflow(cx, &entity).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             if matches!(
@@ -476,8 +591,7 @@ async fn close_fixture(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) ->
         })
     });
     settle(cx, entity).await;
-    cx.background_spawn(async { crate::qa_service::shutdown().is_ok() })
-        .await
+    cx.background_spawn(async { qa_service_shutdown() }).await
 }
 
 async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
@@ -574,8 +688,19 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
     }
     macro_rules! key {
         ($value:expr) => {{
-            cx.update(|w, cx| w.dispatch_keystroke(Keystroke::parse($value).unwrap(), cx))
-                .unwrap();
+            let raw: &str = $value;
+            let stroke = if cfg!(target_os = "macos") {
+                let key = if let Some(rest) = raw.strip_prefix("ctrl-") {
+                    format!("cmd-{rest}")
+                } else {
+                    raw.to_string()
+                };
+                Keystroke::parse_with_os(&key, OperatingSystem::Mac)
+            } else {
+                Keystroke::parse(raw)
+            }
+            .unwrap();
+            cx.update(|w, cx| w.dispatch_keystroke(stroke, cx)).unwrap();
         }};
     }
     macro_rules! click {
@@ -614,10 +739,20 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             && s.connections.picked.is_none());
         key!("enter");
         verify!("toggle selected group", |s| s.connections.rendered() == 13);
-        click!(28., 182., 1);
-        verify!("chevron closes group", |s| s.connections.rendered() == 5);
-        click!(28., 182., 1);
-        verify!("chevron opens group", |s| s.connections.rendered() == 13);
+        let chevron_x = cx
+            .update(|window, cx| {
+                let prefs = &entity.read(cx).prefs;
+                28. + prefs
+                    .layout
+                    .sidebar(prefs.side, window.viewport_size().width.into())
+            })
+            .unwrap();
+        click!(chevron_x, 182., 1);
+        verify!("chevron closes group", |s| s.page == Page::Connections
+            && s.connections.rendered() == 5);
+        click!(chevron_x, 182., 1);
+        verify!("chevron opens group", |s| s.page == Page::Connections
+            && s.connections.rendered() == 13);
         key!("ctrl-f");
         settle(cx, entity).await;
         for letter in ["b", "r", "o", "w", "s", "e", "r"] {
@@ -658,8 +793,12 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             key!("ctrl-6");
             verify!("adapter shortcut", |s| s.page == Page::Adapters);
             key!("ctrl-1");
-            click!(1082., 21., 1);
-            verify!("pin from title bar", |s| s.prefs.layout.topmost);
+            if cfg!(windows) {
+                click!(1082., 21., 1);
+            } else {
+                key!("ctrl-shift-t");
+            }
+            verify!("pin window", |s| s.prefs.layout.topmost);
             key!("ctrl-b");
             verify!("collapse to side rail", |s| s.prefs.side
                 && !s.prefs.layout.expanded);
@@ -702,19 +841,21 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             .unwrap();
             verify!("resize chart", |s| s.prefs.layout.share > 600);
         } else {
-            verify!("restore rail, chart and window pin", |s| s.prefs.side
+            verify!("restore rail and chart", |s| s.prefs.side
                 && s.prefs.layout.expanded
                 && s.prefs.layout.width == 184
                 && s.prefs.layout.share > 600
                 && s.prefs.layout.topmost);
         }
-        let top = cx.update(|w, _| crate::tray::is_topmost(w)).unwrap();
-        writeln!(
-            trace,
-            "{} native topmost flag",
-            if top { "PASS" } else { "FAIL" }
-        )
-        .unwrap();
+        {
+            let top = cx.update(|w, _| crate::tray::is_topmost(w)).unwrap();
+            writeln!(
+                trace,
+                "{} native topmost flag",
+                if top { "PASS" } else { "FAIL" }
+            )
+            .unwrap();
+        }
         if scene == "layout-reload" {
             key!("ctrl-shift-t");
             verify!("unpin window", |s| !s.prefs.layout.topmost);
@@ -844,10 +985,13 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
                 && !s.filter.hosts);
             return trace;
         }
-        let icons = cx
-            .update(|_, cx| entity.read(cx).live_icons.count())
-            .unwrap();
-        writeln!(trace, "in-memory native window icons={icons}").unwrap();
+        #[cfg(windows)]
+        {
+            let icons = cx
+                .update(|_, cx| entity.read(cx).live_icons.count())
+                .unwrap();
+            writeln!(trace, "in-memory native window icons={icons}").unwrap();
+        }
         let before = cx
             .update(|_, cx| entity.read(cx).monitor.status.generation)
             .unwrap();
@@ -1433,7 +1577,7 @@ async fn soak(
                 .update(|w, cx| {
                     entity.update(cx, |s, cx| {
                         if cycle {
-                            crate::qa_service::cycle_step(current, s, w, cx);
+                            qa_service_cycle_step(current, s, w, cx);
                             return;
                         }
                         s.change_page(pages[current], w, cx);
@@ -1482,7 +1626,7 @@ async fn soak(
                 current,
                 u8::from(s.is_native()),
                 u8::from(s.monitor.delayed),
-                u8::from(stable && !crate::qa_service::cycle_matches(current, s))
+                u8::from(stable && !qa_service_cycle_matches(current, s))
             )
         });
         let Ok(data) = data else { break };
@@ -1490,6 +1634,51 @@ async fn soak(
             break;
         }
     }
+}
+
+#[cfg(all(windows, feature = "ui-qa"))]
+async fn qa_service_late(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {
+    crate::qa_service::late(cx, entity).await
+}
+#[cfg(not(windows))]
+async fn qa_service_late(_cx: &mut AsyncWindowContext, _entity: &Entity<Desktop>) -> String {
+    "SKIP service simulation is Windows-only".into()
+}
+#[cfg(all(windows, feature = "ui-qa"))]
+async fn qa_service_workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {
+    crate::qa_service::workflow(cx, entity).await
+}
+#[cfg(not(windows))]
+async fn qa_service_workflow(_cx: &mut AsyncWindowContext, _entity: &Entity<Desktop>) -> String {
+    "SKIP service simulation is Windows-only".into()
+}
+#[cfg(all(windows, feature = "ui-qa"))]
+fn qa_service_shutdown() -> bool {
+    crate::qa_service::shutdown().is_ok()
+}
+#[cfg(not(windows))]
+fn qa_service_shutdown() -> bool {
+    true
+}
+#[cfg(all(windows, feature = "ui-qa"))]
+fn qa_service_cycle_step(step: usize, s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>) {
+    crate::qa_service::cycle_step(step, s, w, cx)
+}
+#[cfg(not(windows))]
+fn qa_service_cycle_step(
+    _step: usize,
+    _s: &mut Desktop,
+    _w: &mut Window,
+    _cx: &mut Context<Desktop>,
+) {
+}
+#[cfg(all(windows, feature = "ui-qa"))]
+fn qa_service_cycle_matches(step: usize, s: &Desktop) -> bool {
+    crate::qa_service::cycle_matches(step, s)
+}
+#[cfg(not(windows))]
+fn qa_service_cycle_matches(_step: usize, _s: &Desktop) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -1510,6 +1699,8 @@ mod tests {
         assert!(check_fixture(&root).is_err());
         for scene in [
             "live",
+            "live-mac",
+            "live-mac-record",
             "live-mixed",
             "live-burst",
             "live-soak",

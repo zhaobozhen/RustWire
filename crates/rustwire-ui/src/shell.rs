@@ -43,7 +43,7 @@ impl Desktop {
                             .prefix(icon(I::Search, 15.).text_color(p.muted))
                             .when(width > 950., |i| {
                                 i.suffix(
-                                    label("Ctrl+F", p.muted)
+                                    label(crate::SHORTCUT_HINT_F, p.muted)
                                         .px(px(4.))
                                         .rounded(px(3.))
                                         .border_1()
@@ -60,9 +60,9 @@ impl Desktop {
                     "topmost",
                     I::Pin,
                     if self.prefs.layout.topmost {
-                        "取消置顶   Ctrl+Shift+T"
+                        crate::topmost_tooltip(false)
                     } else {
-                        "置顶显示   Ctrl+Shift+T"
+                        crate::topmost_tooltip(true)
                     },
                     self.prefs.layout.topmost,
                 )
@@ -127,6 +127,8 @@ impl Desktop {
                         .child(sq(if live { p.teal } else { p.warning }))
                         .child(if live {
                             "实时"
+                        } else if cfg!(target_os = "macos") && !self.monitor.ok() {
+                            "已暂停"
                         } else if !self.monitor.ok() {
                             "断开"
                         } else if self.monitor.delayed {
@@ -153,25 +155,32 @@ impl Desktop {
                         .child(icon(I::Database, 15.))
                         .when(compact, |b| b.w(px(32.)).px_0())
                         .when(!compact, |b| {
-                            b.child(if self.is_native() {
-                                "本机"
-                            } else {
-                                "GlassWire"
-                            })
+                            b.child(
+                                self.current
+                                    .as_ref()
+                                    .map_or("数据来源", |batch| batch.origin.label()),
+                            )
                         })
-                        .tooltip(|w, cx| Tooltip::new("切换本机监控和导入历史").build(w, cx))
+                        .tooltip(|w, cx| {
+                            Tooltip::new(if cfg!(target_os = "macos") {
+                                "选择本机记录或导入批次"
+                            } else {
+                                "切换本机监控和导入历史"
+                            })
+                            .build(w, cx)
+                        })
                         .on_click(cx.listener(|s, _, w, cx| s.switch_source(w, cx))),
                 )
             })
             .when(reading && (width > 800. || self.scope.is_none()), |bar| {
                 bar.child(
-                    p.glyph("panel", I::PanelRight, "详情面板   Ctrl+I", self.panel)
+                    p.glyph("panel", I::PanelRight, crate::TIP_PANEL, self.panel)
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
                 )
             })
             .when(side || width > 826., |bar| {
                 bar.child(
-                    p.glyph("navigation", I::PanelLeft, "切换导航位置   Ctrl+B", side)
+                    p.glyph("navigation", I::PanelLeft, crate::TIP_NAV, side)
                         .on_click(cx.listener(|s, _, w, cx| s.toggle_side(w, cx))),
                 )
             })
@@ -208,9 +217,7 @@ impl Desktop {
                         .border_color(p.stroke)
                         .child(icon(I::FolderOpen, 16.))
                         .when(!compact, |s| s.child("导入"))
-                        .tooltip(|w, cx| {
-                            Tooltip::new("从 GlassWire 备份导入   Ctrl+O").build(w, cx)
-                        })
+                        .tooltip(|w, cx| Tooltip::new(crate::TIP_IMPORT).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
                 )
             })
@@ -222,13 +229,35 @@ impl Desktop {
         let cursor = self.hover.is_some() && self.drag.is_none();
         let reading = self.hover_sample();
         let live = self.is_native()
-            && self.monitor.ok()
             && !self.monitor.delayed
             && self.monitor.follow
             && self.pinned.is_none()
             && self.scope.is_none()
             && self.filter.protocol.is_none()
             && self.filter.port.is_none();
+        #[cfg(target_os = "macos")]
+        let rates = self.current.as_ref().and_then(|batch| {
+            let crate::monitor::Origin::Observed(_, kind) = &batch.origin else {
+                return None;
+            };
+            self.monitor.record.latest.committed.as_ref()?.rates(*kind)
+        });
+        #[cfg(windows)]
+        let rates = Some([
+            self.monitor.status.totals.rx as f64,
+            self.monitor.status.totals.tx as f64,
+        ]);
+        let live = live && {
+            #[cfg(target_os = "macos")]
+            {
+                self.monitor.record.active()
+            }
+            #[cfg(windows)]
+            {
+                self.monitor.ok()
+            }
+        };
+        let missing = self.is_native() && v.covered == 0;
         for (idx, (title, ink, amount, active)) in [
             ("下载", p.blue, v.rx, self.show_down),
             ("上传", p.teal, v.tx, self.show_up),
@@ -255,14 +284,22 @@ impl Desktop {
                                     .map(|p| rate(if idx == 0 { p.rx } else { p.tx }))
                                     .unwrap_or_else(|| "—".into())
                             } else if live {
-                                let b = self.monitor.status.totals;
-                                rate(if idx == 0 { b.rx as f64 } else { b.tx as f64 })
+                                rates
+                                    .filter(|_| self.monitor.ok())
+                                    .map_or_else(|| "—".into(), |pair| rate(pair[idx]))
+                            } else if missing {
+                                "—".into()
                             } else {
                                 size_label(amount)
                             }),
                     )
                     .tooltip(move |w, cx| {
-                        Tooltip::new(format!("{} 字节 · 点击切换曲线", count(amount))).build(w, cx)
+                        let summary = if missing {
+                            "暂无观测数据".into()
+                        } else {
+                            format!("{} 字节", count(amount))
+                        };
+                        Tooltip::new(format!("{summary} · 点击切换曲线")).build(w, cx)
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if idx == 0 {
@@ -282,13 +319,13 @@ impl Desktop {
             );
         }
         strip
-            .child(
-                row().gap(px(9.)).px(px(10.)).child("区间合计").child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(amount(v.rx as f64 + v.tx as f64)),
-                ),
-            )
+            .child(row().gap(px(9.)).px(px(10.)).child("区间合计").child(
+                div().font_weight(FontWeight::SEMIBOLD).child(if missing {
+                    "—".into()
+                } else {
+                    amount(v.rx as f64 + v.tx as f64)
+                }),
+            ))
             .child(fill_space())
             .when(width > 990., |s| {
                 s.child(label(format!("有记录 {}", duration(v.covered)), p.muted).mr(px(12.)))
@@ -327,6 +364,34 @@ impl Desktop {
             line = line.child("正在处理备份…")
         } else if self.is_native() || matches!(self.page, Page::Adapters | Page::Connections) {
             let m = &self.monitor;
+            let (health, ink) = if cfg!(target_os = "macos") && !m.available {
+                #[cfg(target_os = "macos")]
+                let observed =
+                    self.is_native() && !matches!(self.page, Page::Connections | Page::Adapters);
+                #[cfg(windows)]
+                let observed = false;
+                if observed {
+                    (
+                        self.observation_message(),
+                        if m.ok() { p.teal } else { p.muted },
+                    )
+                } else if m.stopped {
+                    (m.state(), p.muted)
+                } else if self.page == Page::Connections {
+                    self.connections.indicator(p)
+                } else {
+                    (
+                        m.state(),
+                        if m.fault.is_empty() {
+                            p.teal
+                        } else {
+                            p.warning
+                        },
+                    )
+                }
+            } else {
+                (m.state(), if m.ok() { p.teal } else { p.warning })
+            };
             line = line.child(
                 row()
                     .id("health-indicator")
@@ -334,13 +399,24 @@ impl Desktop {
                     .cursor_pointer()
                     .rounded(px(4.))
                     .hover(move |s| s.bg(p.hover))
-                    .child(sq(if m.ok() { p.teal } else { p.warning }))
-                    .child(m.state())
+                    .child(sq(ink))
+                    .child(health)
                     .tooltip(|w, cx| Tooltip::new("查看本机监控诊断").build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.show_health(w, cx))),
             );
             if m.delayed && self.is_native() {
                 line = line.child(label("刷新受阻 · 保留上次结果", p.warning));
+            }
+            if !self.view.gaps.is_empty()
+                && self.is_native()
+                && (m.available
+                    || width >= 820.
+                        && matches!(self.page, Page::History | Page::Apps | Page::Hosts))
+            {
+                line = line.child(label(
+                    format!("当前缺测 {} 段", self.view.gaps.len()),
+                    p.warning,
+                ));
             }
             if m.available {
                 if width > 840. {
@@ -351,12 +427,6 @@ impl Desktop {
                 }
                 if width > 940. {
                     line = line.child(format!("写入 {}", count(m.status.stored_rows as i64)))
-                }
-                if !self.view.gaps.is_empty() && self.is_native() {
-                    line = line.child(label(
-                        format!("当前缺测 {} 段", self.view.gaps.len()),
-                        p.warning,
-                    ));
                 }
                 if let Some(n) = m.status.unsaved.filter(|n| *n > 0) {
                     line = line.child(label(format!("未写入 {n} 批"), p.warning));
@@ -518,7 +588,31 @@ impl Render for Desktop {
             .h_full()
             .overflow_hidden()
             .child(self.toolbar(p, work, side, cx));
-        if self.page == Page::Settings {
+        #[cfg(target_os = "macos")]
+        let stopped =
+            self.monitor.stopped && matches!(self.page, Page::Adapters | Page::Connections);
+        #[cfg(windows)]
+        let stopped = false;
+        if stopped {
+            main = main.child(
+                p.panel()
+                    .mt(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child("实时观测已停止")
+                    .child(
+                        p.button("observe-settings", true)
+                            .child("打开观测设置")
+                            .on_click(cx.listener(|desktop, _, window, cx| {
+                                desktop.change_page(Page::Settings, window, cx)
+                            })),
+                    ),
+            );
+        } else if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
         } else if self.page == Page::Events {
             main = main.child(self.event_page(p, work, cx));
@@ -548,11 +642,18 @@ impl Render for Desktop {
             .overflow_hidden()
             .bg(p.bg)
             .text_color(p.fg)
-            .font_family("Segoe UI")
+            .font_family(if cfg!(target_os = "macos") {
+                ".SystemUIFont"
+            } else {
+                "Segoe UI"
+            })
             .text_size(px(13.))
             .line_height(px(19.))
             .id("workspace")
             .key_context("RustWire")
+            .on_action(cx.listener(|_, _: &crate::CloseWindow, w, _| w.remove_window()))
+            .on_action(cx.listener(|_, _: &crate::MinimizeWindow, w, _| w.minimize_window()))
+            .on_action(cx.listener(|_, _: &crate::ZoomWindow, w, _| w.zoom_window()))
             .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
                 if s.transfer.working() || s.loading {
                     return;

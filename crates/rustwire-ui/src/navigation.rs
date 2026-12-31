@@ -8,15 +8,25 @@ use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName as I;
 
-const TABS: [(Page, &str, I, &str); 7] = [
-    (Page::History, "历史", I::ChartSpline, "Ctrl+1"),
-    (Page::Apps, "应用", I::AppWindow, "Ctrl+2"),
-    (Page::Hosts, "主机", I::Globe, "Ctrl+3"),
-    (Page::Connections, "连接", I::ArrowLeftRight, "Ctrl+4"),
-    (Page::Adapters, "网卡", I::Network, "Ctrl+6"),
-    (Page::Events, "事件", I::Bell, "Ctrl+5"),
-    (Page::Settings, "设置", I::Settings, "Ctrl+,"),
+const TABS: [(Page, &str, I); 7] = [
+    (Page::History, "历史", I::ChartSpline),
+    (Page::Apps, "应用", I::AppWindow),
+    (Page::Hosts, "主机", I::Globe),
+    (Page::Connections, "连接", I::ArrowLeftRight),
+    (Page::Adapters, "网卡", I::Network),
+    (Page::Events, "事件", I::Bell),
+    (Page::Settings, "设置", I::Settings),
 ];
+
+fn tab_shortcut(index: usize) -> &'static str {
+    if cfg!(target_os = "macos") {
+        ["⌘1", "⌘2", "⌘3", "⌘4", "⌘6", "⌘5", "⌘,"][index]
+    } else {
+        [
+            "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+6", "Ctrl+5", "Ctrl+,",
+        ][index]
+    }
+}
 
 const RAIL: f32 = 48.;
 const DEFAULT_WIDTH: u16 = 184;
@@ -122,7 +132,8 @@ impl Desktop {
         } else {
             row().gap(px(2.))
         };
-        for (id, (page, _, glyph, shortcut)) in TABS.into_iter().enumerate() {
+        for (id, (page, _, glyph)) in TABS.into_iter().enumerate() {
+            let shortcut = tab_shortcut(id);
             let active = self.page == page;
             let unread = page == Page::Events && self.alerts.unread;
             let disabled =

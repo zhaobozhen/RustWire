@@ -535,6 +535,35 @@ impl Desktop {
             .child(stack)
     }
     pub fn event_page(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        if cfg!(target_os = "macos") && !self.monitor.available {
+            return col()
+                .flex_1()
+                .pt(px(7.))
+                .child(
+                    p.panel()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .flex_1()
+                        .gap(px(12.))
+                        .child(icon(I::Bell, 24.).text_color(p.muted))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("本机事件尚未启用"),
+                        )
+                        .child(label("连接快照和导入历史不会触发突增或配额提醒。", p.muted))
+                        .child(
+                            p.button("events-observation", true)
+                                .child("查看实时观测设置")
+                                .on_click(cx.listener(|desktop, _, window, cx| {
+                                    desktop.change_page(Page::Settings, window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element();
+        }
         let a = &self.alerts;
         if a.editing {
             return p

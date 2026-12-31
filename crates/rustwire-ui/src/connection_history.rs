@@ -1,4 +1,4 @@
-//! Resolve an IP Helper row into the database identity for this source.
+//! Resolve a connection into the database identity for its source.
 //! A matching executable name is only a search accelerator, never identity.
 use crate::{
     monitor::Origin,
@@ -6,7 +6,9 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use gpui::{AppContext, Context, Window};
-use rustwire_collector::connections::Connection;
+use rustwire_collector::connections::{Connection, SnapshotSource};
+#[cfg(target_os = "macos")]
+use rustwire_core::observation::TrafficKind;
 use rustwire_core::{Entry, Filter, Process, ip_blob};
 use rustwire_glasswire::Cancel;
 use std::{
@@ -48,9 +50,12 @@ impl ConnectionScope {
     }
 }
 
-fn same_application(target: &Process, row: &Entry) -> bool {
+fn same_application(source: SnapshotSource, target: &Process, row: &Entry) -> bool {
     if row.app.is_none() {
         return false;
+    }
+    if source == SnapshotSource::MacNettop {
+        return target.created != 0 && target.path.starts_with('/') && target.path == row.detail;
     }
     if target.path.is_empty() {
         return target.pid == 4 && row.name == "System" && row.detail.is_empty();
@@ -68,16 +73,21 @@ fn resolve(
         start: (bounds.1 - 3600).max(bounds.0),
         end: bounds.1,
         width: 1,
-        search: c.app.name().to_owned(),
+        search: c.app_name().to_owned(),
         ..Default::default()
     };
+    if c.key.source == SnapshotSource::MacNettop {
+        f.host = c.key.remote.map(|peer| ip_blob(peer.ip().to_canonical()));
+        f.port = c.key.remote.map(|peer| peer.port());
+        f.protocol = Some(c.key.protocol.into());
+    }
     loop {
         ensure!(!stop.load(Ordering::Relaxed), "已取消定位");
         let result = origin.data(&f, stop)?;
         if let Some(entry) = result
             .rows
             .into_iter()
-            .find(|r| same_application(&c.app, r))
+            .find(|r| same_application(c.key.source, &c.app, r))
         {
             return Ok(Some(entry));
         }
@@ -90,10 +100,22 @@ fn resolve(
 }
 
 impl Desktop {
+    pub(crate) fn has_connection_history(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.monitor.record.latest.bounds.is_some()
+        }
+        #[cfg(windows)]
+        {
+            self.monitor.available
+        }
+    }
+
     pub(crate) fn open_connection_history(&mut self, w: &Window, cx: &mut Context<Self>) {
         let Some(c) = self.connections.picked.clone() else {
             return;
         };
+        #[cfg(windows)]
         let Some(bounds) = self
             .monitor
             .status
@@ -103,19 +125,40 @@ impl Desktop {
             self.toast("应用历史需要后台服务", cx);
             return;
         };
-        if c.app.path.is_empty() && c.app.pid != 4 {
+        #[cfg(target_os = "macos")]
+        let Some(bounds) = self.monitor.record.latest.bounds else {
+            self.toast("请先在设置中开启本机记录", cx);
+            return;
+        };
+        let known = match c.key.source {
+            SnapshotSource::MacNettop => {
+                c.app.created != 0 && c.app.created == c.key.birth && c.app.path.starts_with('/')
+            }
+            SnapshotSource::WindowsIpHelper => !c.app.path.is_empty() || c.app.pid == 4,
+        };
+        if !known {
             self.toast("缺少应用身份，不能仅凭 PID 匹配历史", cx);
             return;
         }
+        #[cfg(windows)]
         let session = self.monitor.status.service_started;
+        #[cfg(windows)]
         let origin = Origin::Native {
             legacy: self.monitor.legacy(),
         };
+        #[cfg(target_os = "macos")]
+        let kind = TrafficKind::identify(c.key.local, c.key.remote);
+        #[cfg(target_os = "macos")]
+        let origin = Origin::Observed(
+            rustwire_service::recording::History::in_library(&self.library.root),
+            kind,
+        );
         let stop = Cancel::default();
         self.connections.cancel_lookup();
         self.connections.lookup = Some(stop.clone());
         let guard = stop.clone();
         let key = c.key.clone();
+        let target = c.app.clone();
         let work = cx.background_spawn(async move { resolve(&origin, &c, bounds, &stop) });
         cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
@@ -132,10 +175,15 @@ impl Desktop {
                 s.connections.lookup = None;
                 cx.notify();
                 if s.page != Page::Connections
-                    || !s.connections.picked.as_ref().is_some_and(|r| r.key == key)
+                    || !s
+                        .connections
+                        .picked
+                        .as_ref()
+                        .is_some_and(|r| r.key == key && r.app == target)
                 {
                     return;
                 }
+                #[cfg(windows)]
                 if !s.monitor.available
                     || s.monitor.status.service_started != session
                     || s.monitor.status.bounds.is_none()
@@ -146,7 +194,7 @@ impl Desktop {
                 let entry = match result {
                     Ok(Some(v)) => v,
                     Ok(None) => {
-                        s.toast("最近一小时没有此应用的可归因流量", cx);
+                        s.toast("最近一小时没有匹配的应用流量", cx);
                         return;
                     }
                     Err(_) => {
@@ -159,7 +207,10 @@ impl Desktop {
                     peer: key.remote,
                     protocol: i64::from(key.protocol),
                 };
+                #[cfg(windows)]
                 s.live(w, cx);
+                #[cfg(target_os = "macos")]
+                s.show_recorded(kind, w, cx);
                 scope.constrain(&mut s.filter, id);
                 s.connection_scope = Some(scope);
                 s.scope = Some(entry);
@@ -176,6 +227,7 @@ mod tests {
     use super::*;
     #[test]
     fn resolve_requires_the_exact_image_and_never_a_pid_or_basename() {
+        let source = SnapshotSource::WindowsIpHelper;
         let mut row = Entry {
             app: Some(7),
             name: "app.exe".into(),
@@ -187,15 +239,24 @@ mod tests {
             created: 11,
             path: "c:/tools/APP.EXE".into(),
         };
-        assert!(same_application(&process, &row));
+        assert!(same_application(source, &process, &row));
         process.path = "c:/Other/App.exe".into();
-        assert!(!same_application(&process, &row));
+        assert!(!same_application(source, &process, &row));
         process.path.clear();
         row.detail.clear();
-        assert!(!same_application(&process, &row));
+        assert!(!same_application(source, &process, &row));
         row.name = "System".into();
         process.pid = 4;
-        assert!(same_application(&process, &row));
+        assert!(same_application(source, &process, &row));
+        let source = SnapshotSource::MacNettop;
+        assert!(!same_application(source, &process, &row));
+        process.path = "/Apps/Tool.app/Contents/MacOS/Tool".into();
+        row.detail = process.path.to_lowercase();
+        assert!(!same_application(source, &process, &row));
+        row.detail = process.path.clone();
+        assert!(same_application(source, &process, &row));
+        process.created = 0;
+        assert!(!same_application(source, &process, &row));
     }
 
     #[test]
