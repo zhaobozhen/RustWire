@@ -491,6 +491,21 @@ mod tests {
             let (_, other, c) = decode(recv, &raw(true)).unwrap();
             assert_eq!(key, other);
             assert_eq!(key.protocol, protocol);
+            // A reversed decoder can agree with itself on both events.
+            // Also compare each side with the independent socket fixture.
+            let expected_local = if ip6 {
+                "[2001:db8::2]:3333"
+            } else {
+                "192.0.2.1:3333"
+            };
+            let expected_remote = if ip6 {
+                "[2001:db8::8]:443"
+            } else {
+                "203.0.113.2:443"
+            };
+            assert_eq!(other.local, expected_local.parse().unwrap());
+            assert_eq!(other.remote, expected_remote.parse().unwrap());
+            assert_eq!((b.rx, c.tx), (0, 0));
             assert_eq!((pid, key.remote.port(), b.tx, c.rx), (1263, 443, 545, 545));
         }
         assert!(decode(12, &[0; 40]).is_none());

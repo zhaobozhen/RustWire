@@ -15,6 +15,7 @@
 ```powershell
 Get-Service RustWire | Select-Object Status, StartType
 Get-FileHash .\RustWire.exe, .\RustWire-Service.exe -Algorithm SHA256
+.\RustWire-Service.exe --check-registration
 .\RustWire-Service.exe --status
 Start-Sleep -Seconds 5
 .\RustWire-Service.exe --status
@@ -48,3 +49,17 @@ cargo run --release --locked -p rustwire-ipc --example verify_live -- --utc-midn
 | 72 小时稳定性 | 使用同一候选程序和服务、连续真实时钟。监测工作集、私有字节、CPU、句柄、代次和写入进度，比较同一页面、相近负载的多个时段。记录睡眠、断连和重启，不累计其他版本/并行会话/模拟时钟的时间。服务平均空闲 CPU 目标低于 0.5%，常态工作集低于 80 MiB，界面低于 200 MiB。 |
 
 仅在获得授权后执行系统级步骤。不得为通过验收自动重启、改变用户网络、关闭第三方软件、跳过授权或清空真实库。正式签名、发布和推送另行确认。
+
+## 对照升级前后的固定历史区间
+
+先以普通用户运行 `cargo run --release --locked -p rustwire-ipc --example verify_live -- --baseline`，记录 `receipt` 行。仅适用于已有记录尚未超过 24 小时的库；更长的库请在升级前后都用相同的 `--fixed START END` 指定一段已稳定的秒级数据，UTC 秒、半开区间、不超过一天。避开自动降精度边界。
+
+服务维护必须人工授权。重新启动后确认版本、自动启动状态，再用 `--fixed` 复核原时间段的收发字节、覆盖、缺测和应用数。新服务还检查受保护的回退点能否覆盖该区间。旧服务返回的 `unavailable` 不算回退点验证通过。旧版主机投影可能随升级变化，不能把主机数量相同作为数据无损的依据。
+
+可对已安装服务单独执行只读 SCM 回归：
+
+```powershell
+cargo test --locked -p rustwire-service --bin rustwire-service read_installed_configuration_as_standard_user -- --ignored --nocapture
+```
+
+受控端点测试仅在明确允许产生少量本机测试流量时使用。将环境变量 `RUSTWIRE_TEST_LOCAL_IP` 设为**本机已分配的非回环地址**，执行 `cargo run --release --locked -p rustwire-ipc --example traffic_check -- --assert-peers`。两端都在本机，额外的小传输按发送者和接收者各自的地址及端口查回。TCP 与 UDP 各检查两组：对端为发送者时仅应有 512 字节接收，对端为接收者时仅应有 512 字节发送。核对退出码，不以命令能运行代替验证。测试不会恢复旧版已丢失的远端信息。

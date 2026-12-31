@@ -322,6 +322,61 @@ mod tests {
     use super::*;
     use rustwire_core::{Bytes, CaptureState, Endpoints, Filter, Flow, Operation, Policy, Process};
     #[test]
+    fn ninety_queued_seconds_survive_a_paused_consumer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = Shared::new(tmp.path().to_owned());
+        let mut writer = Writer::new(Store::open(tmp.path()).unwrap());
+        let (mut send, recv) = crate::queue::channel();
+        let start = 1_704_067_155;
+        let mut expected = Bytes::default();
+        for at in start..start + 90 {
+            let mut tick = Tick {
+                at,
+                state: CaptureState::Active,
+                ..Default::default()
+            };
+            for i in 0..32u32 {
+                let bytes = Bytes {
+                    rx: 512 + u64::from(i),
+                    tx: 33,
+                };
+                expected.add(bytes).unwrap();
+                tick.flows.push(Flow {
+                    at,
+                    bytes,
+                    app: Process {
+                        pid: 100 + i,
+                        created: 10000,
+                        path: format!("app-{i}.exe"),
+                    },
+                    endpoints: Endpoints {
+                        protocol: 6,
+                        local: "192.0.2.8:52001".parse().unwrap(),
+                        remote: "203.0.113.9:443".parse().unwrap(),
+                    },
+                });
+            }
+            shared.observe(&tick, send.pending());
+            assert!(matches!(send.push(tick), crate::queue::Submitted::Accepted));
+        }
+        assert_eq!(send.pending(), 90);
+        while send.pending() > 0 {
+            writer.flush(&shared, recv.try_iter().take(16).collect());
+        }
+        let view = Reader::open(tmp.path())
+            .unwrap()
+            .query(&Filter {
+                width: 90,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!((view.rx as u64, view.tx as u64), (expected.rx, expected.tx));
+        assert_eq!((view.matches, view.covered, view.gaps.len()), (32, 90, 0));
+        assert!(matches!(shared.reply(Request::Status),Reply::Status(s)
+            if s.unsaved==Some(0)&&s.stored_rows==2880&&s.committed_at==Some(start+89)&&!s.store_error));
+    }
+
+    #[test]
     fn failed_write_is_counted_and_marked_without_losing_the_recovery_second() {
         let tmp = tempfile::tempdir().unwrap();
         let shared = Shared::new(tmp.path().to_owned());

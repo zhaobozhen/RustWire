@@ -26,6 +26,10 @@ use windows_sys::{
 
 const BIN: &str = "RustWire-Service.exe";
 const PREVIOUS: &str = "RustWire-Service.previous";
+// QueryServiceConfigW allows at most 8 KiB, not 8K pointer-sized entries.
+// https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-queryserviceconfigw
+const CONFIG_CAP_BYTES: usize = 8 * 1024;
+type ServiceConfigBuffer = [usize; CONFIG_CAP_BYTES / size_of::<usize>()];
 const DATA_DACL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 const PROGRAM_DACL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 
@@ -216,7 +220,7 @@ impl Sc {
     }
     fn checked_start_type(&self, expected: &str) -> Result<u32> {
         let mut needed = 0;
-        let mut buf = vec![0usize; 8192];
+        let mut buf: ServiceConfigBuffer = [0; CONFIG_CAP_BYTES / size_of::<usize>()];
         // SAFETY: The buffer is aligned for QUERY_SERVICE_CONFIGW; SCM keeps
         // its strings in the caller's allocation for the duration of this call.
         unsafe {
@@ -224,9 +228,10 @@ impl Sc {
             win(QueryServiceConfigW(
                 self.0,
                 ptr,
-                std::mem::size_of_val(&buf[..]) as u32,
+                size_of::<ServiceConfigBuffer>() as u32,
                 &mut needed,
-            ))?;
+            ))
+            .context("查询 Windows 服务配置失败")?;
             ensure!(
                 read_text((*ptr).lpBinaryPathName)?.eq_ignore_ascii_case(expected)
                     && (*ptr).dwServiceType == SERVICE_WIN32_OWN_PROCESS,
@@ -269,6 +274,22 @@ fn stage(dir: &Path, file: &Path) -> Result<tempfile::NamedTempFile> {
     tmp.flush()?;
     tmp.as_file().sync_all()?;
     Ok(tmp)
+}
+
+/// Exercise the same identity check as the updater, without any mutation
+/// rights. This also works on a stopped service when its pipe is absent.
+pub fn check_registration() -> Result<()> {
+    let manager = Sc::from(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) })?;
+    let service =
+        Sc::from(unsafe { OpenServiceW(manager.0, w!("RustWire"), SERVICE_QUERY_CONFIG) })?;
+    let file = known(&FOLDERID_ProgramFiles)?.join(BIN);
+    let expected = format!("\"{}\" --service", file.to_str().context("服务路径无效")?);
+    let start = service.checked_start_type(&expected)?;
+    println!(
+        "registered=true path_match=true automatic={}",
+        start == SERVICE_AUTO_START
+    );
+    Ok(())
 }
 fn remove(path: &Path) -> Result<()> {
     if path.try_exists()? {
@@ -535,6 +556,31 @@ mod tests {
     use rustwire_core::{CaptureState, Status, Tick};
     use rustwire_storage::{Reader, Store};
     use std::cell::Cell;
+
+    #[test]
+    fn service_config_fits_scm_byte_limit() {
+        assert_eq!(size_of::<ServiceConfigBuffer>(), 8192);
+        assert!(align_of::<ServiceConfigBuffer>() >= align_of::<QUERY_SERVICE_CONFIGW>());
+    }
+
+    /// Exercises the real SCM marshalling boundary without requesting
+    /// SERVICE_STOP, SERVICE_CHANGE_CONFIG or admin access.
+    #[test]
+    #[ignore = "requires an installed RustWire service; query only"]
+    fn read_installed_configuration_as_standard_user() -> Result<()> {
+        let manager = Sc::from(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) })?;
+        let service =
+            Sc::from(unsafe { OpenServiceW(manager.0, w!("RustWire"), SERVICE_QUERY_CONFIG) })?;
+        let file = known(&FOLDERID_ProgramFiles)?.join(BIN);
+        let expected = format!("\"{}\" --service", file.to_str().context("invalid path")?);
+        let start = service.checked_start_type(&expected)?;
+        println!(
+            "verified managed executable; automatic={}",
+            start == SERVICE_AUTO_START
+        );
+        ensure!(service.checked_start_type("wrong program").is_err());
+        Ok(())
+    }
 
     #[test]
     fn live_counter_is_not_a_disk_commit() {

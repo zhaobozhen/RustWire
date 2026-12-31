@@ -81,12 +81,13 @@ fn main() -> Result<()> {
         Some("--service") => scm::start(),
         Some("--status") => diagnosis(),
         Some("--check") => check(),
+        Some("--check-registration") => manager::check_registration(),
         Some("--install") => manager::manage(manager::Operation::Install),
         Some("--uninstall") => manager::manage(manager::Operation::Uninstall),
         Some("--rollback") => manager::manage(manager::Operation::Rollback),
         Some("--help") | None => {
             println!(
-                "RustWire 后台服务 {}\n--status 查询状态   --check 临时自检\n管理员：--install 安装或升级   --rollback 回退   --uninstall 卸载并保留历史",
+                "RustWire 后台服务 {}\n--status 查询状态   --check 临时自检   --check-registration 只读核验注册路径与自启\n管理员：--install 安装或升级   --rollback 回退   --uninstall 卸载并保留历史",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())

@@ -28,6 +28,22 @@ struct Window {
     end: i64,
 }
 impl Window {
+    fn fixed(start: i64, end: i64, at: i64, status: &Status) -> Result<Self> {
+        let (lo, hi) = status.bounds.context("no committed history")?;
+        ensure!(
+            lo > 0 && start >= lo && end > start && end <= hi.min(at - 90),
+            "unstable or missing historical interval"
+        );
+        ensure!(
+            (2..=86400).contains(&(end - start)),
+            "fixed interval must be 2..86400 seconds"
+        );
+        Ok(Self {
+            start,
+            split: start + (end - start) / 2,
+            end,
+        })
+    }
     fn closed(mode: &str, at: i64, status: &Status) -> Result<Self> {
         let (first, last) = status.bounds.context("no committed history")?;
         ensure!(
@@ -47,7 +63,9 @@ impl Window {
                 let start = first.max(status.service_started);
                 (start, start + (stable - start) / 2, stable)
             }
-            _ => bail!("verify_live [--recent|--short|--utc-midnight|--session]"),
+            _ => bail!(
+                "verify_live [--recent|--short|--utc-midnight|--session|--baseline|--fixed START END]"
+            ),
         };
         ensure!(
             start >= first && end <= stable && start < split && split < end,
@@ -151,9 +169,20 @@ fn reconcile_pages(mut f: Filter) -> Result<(i64, i64, i64, usize, usize)> {
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_else(|| "--recent".into());
-    ensure!(args.next().is_none(), "unexpected arguments");
     let initial = status(Request::Status)?;
-    let span = Window::closed(&mode, now(), &initial)?;
+    let span = match mode.as_str() {
+        "--baseline" => {
+            let (lo, hi) = initial.bounds.context("history missing")?;
+            Window::fixed(lo, hi.min(now() - 90), now(), &initial)?
+        }
+        "--fixed" => {
+            let a = args.next().context("UTC start required")?.parse()?;
+            let z = args.next().context("UTC end required")?.parse()?;
+            Window::fixed(a, z, now(), &initial)?
+        }
+        _ => Window::closed(&mode, now(), &initial)?,
+    };
+    ensure!(args.next().is_none(), "unexpected arguments");
     let started = Instant::now();
     let f = Filter {
         start: span.start,
@@ -197,6 +226,35 @@ fn main() -> Result<()> {
         "time split diverged"
     );
     ensure!(protocols == slices, "TCP/UDP totals diverged");
+    if matches!(mode.as_str(), "--baseline" | "--fixed") {
+        println!(
+            "receipt start={} end={} inbound={} outbound={} coverage={} gaps={} apps={}",
+            span.start, span.end, rx, tx, coverage, gaps, apps
+        );
+    }
+    if mode == "--fixed" && initial.detailed_overview {
+        let Reply::Vault(backups) = call(Request::Vault)? else {
+            bail!("vault reply missing")
+        };
+        let rollback = backups
+            .iter()
+            .find(|b| b.reason == "服务回退点")
+            .context("missing protected service checkpoint")?;
+        ensure!(
+            rollback.start <= span.start && rollback.end >= span.end && rollback.bytes > 0,
+            "incomplete checkpoint"
+        );
+        println!(
+            "rollback_checkpoint=true bytes={} start={} end={} protected_original={} service_start={}",
+            rollback.bytes,
+            rollback.start,
+            rollback.end,
+            rollback.slot == 0,
+            initial.service_started
+        );
+    } else if mode == "--fixed" {
+        println!("rollback_checkpoint=unavailable (history comparison only)");
+    }
     let after = status(Request::Subscribe {
         after: initial.generation,
     })?;
@@ -229,6 +287,26 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_interval_keeps_its_boundaries_after_a_restart() {
+        let s = Status {
+            bounds: Some((100, 300_000)),
+            service_started: 220_000,
+            ..Default::default()
+        };
+        let f = Window::fixed(120_000, 190_000, 240_000, &s).unwrap();
+        assert_eq!((f.start, f.split, f.end), (120_000, 155_000, 190_000));
+        for (a, z) in [
+            (0, 10),
+            (100, 101),
+            (100, 86_501),
+            (200_000, 239_911),
+            (9, 8),
+            (i64::MIN, i64::MAX),
+        ] {
+            assert!(Window::fixed(a, z, 240_000, &s).is_err());
+        }
+    }
     #[test]
     fn wait_for_a_complete_utc_boundary_and_exclude_late_arrivals() {
         let midnight = 86_400 * 20_000;

@@ -43,7 +43,15 @@ fn exercise(ip: IpAddr) -> Result<(u64, u64)> {
     Ok((tcp, udp))
 }
 fn main() -> Result<()> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let strict = args == ["--assert-peers"];
+    ensure!(args.is_empty() || strict, "traffic_check [--assert-peers]");
+    ensure!(
+        !strict || std::env::var("RUSTWIRE_TEST_LOCAL_IP").is_ok(),
+        "--assert-peers requires a non-loopback address assigned to this computer"
+    );
     let mut s = status(None)?;
+    let initial = (s.service_started, s.lost, s.dropped, s.unsaved);
     println!(
         "before: status={:?} seq={} rows={}",
         s.state, s.generation, s.stored_rows
@@ -67,14 +75,17 @@ fn main() -> Result<()> {
         let mut buf = [0u8; 512];
         client.write_all(&buf)?;
         dst.read_exact(&mut buf)?;
-        ports.push((6, client.local_addr()?.port(), dst.local_addr()?.port()));
+        ports.push((6, client.local_addr()?, dst.local_addr()?));
         let a = UdpSocket::bind((ip, 0))?;
         let b = UdpSocket::bind((ip, 0))?;
         b.set_read_timeout(Some(Duration::from_secs(1)))?;
         a.send_to(&buf, b.local_addr()?)?;
-        if b.recv_from(&mut buf).is_ok() {
-            ports.push((17, a.local_addr()?.port(), b.local_addr()?.port()))
-        }
+        let (received, from) = b.recv_from(&mut buf)?;
+        ensure!(
+            received == buf.len() && from == a.local_addr()?,
+            "UDP probe mismatch"
+        );
+        ports.push((17, a.local_addr()?, b.local_addr()?));
     }
     let mut loopback = (0, 0);
     for _ in 0..5 {
@@ -103,13 +114,17 @@ fn main() -> Result<()> {
             v.rx, v.tx, v.matches
         );
     }
+    let mut verified = 0;
     for (proto, source, dest) in ports {
-        for (which, port) in [("sender", source), ("receiver", dest)] {
+        ensure!(source != dest, "ambiguous probe sockets");
+        for (which, peer, expected) in [("sender", source, (512, 0)), ("receiver", dest, (0, 512))]
+        {
             let Reply::History(v) = call(Request::History(Filter {
                 width: 200,
                 start,
                 protocol: Some(proto),
-                port: Some(port),
+                port: Some(peer.port()),
+                host: Some(rustwire_core::ip_blob(peer.ip().to_canonical())),
                 ..Default::default()
             }))?
             else {
@@ -119,7 +134,33 @@ fn main() -> Result<()> {
                 "proto={proto} recorded_peer={which} rx={} tx={}",
                 v.rx, v.tx
             );
+            if (v.rx, v.tx) == expected {
+                verified += 1;
+            }
         }
+    }
+    if strict {
+        let latest = status(None)?;
+        ensure!(
+            initial
+                == (
+                    latest.service_started,
+                    latest.lost,
+                    latest.dropped,
+                    latest.unsaved
+                )
+                && !latest.store_error,
+            "capture changed during probe"
+        );
+        ensure!(
+            verified == 4,
+            "TCP/UDP peer direction does not match the controlled transfer ({verified}/4)"
+        );
+        println!(
+            "PASS peer direction and exact bytes (4/4) service={}",
+            latest.version
+        );
+        return Ok(());
     }
     for proto in [6, 17] {
         if let Some(ip) = local {
