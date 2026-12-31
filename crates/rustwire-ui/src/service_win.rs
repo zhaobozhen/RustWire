@@ -58,16 +58,18 @@ fn needs_update(installed: &str, has_event_cursor: bool, bundled: &str) -> bool 
 }
 
 impl Action {
-    fn label(self, monitor: &Monitor) -> Option<&'static str> {
+    fn label(self, monitor: &Monitor, sync_requested: bool) -> Option<&'static str> {
         match self {
             Self::Install if !monitor.available => Some(text::REPAIR),
             Self::Update
                 if monitor.available
-                    && needs_update(
+                    && (needs_update(
                         &monitor.status.version,
                         monitor.status.recent_event.is_some(),
                         env!("CARGO_PKG_VERSION"),
-                    ) =>
+                    ) || (sync_requested
+                        && monitor.status.version == env!("CARGO_PKG_VERSION")
+                        && monitor.status.sync_export.is_none())) =>
             {
                 Some(text::UPDATE)
             }
@@ -173,7 +175,9 @@ impl Desktop {
         }
         if self.service.pending
             || self.service.confirm != Some(action)
-            || action.label(&self.monitor).is_none()
+            || action
+                .label(&self.monitor, self.cloud.publishing())
+                .is_none()
         {
             return;
         }
@@ -205,11 +209,11 @@ impl Desktop {
         if self.service.pending {
             return body.child(label(text::WAITING, p.muted));
         }
-        if let Some(action) = self
-            .service
-            .confirm
-            .filter(|action| action.label(&self.monitor).is_some())
-        {
+        if let Some(action) = self.service.confirm.filter(|action| {
+            action
+                .label(&self.monitor, self.cloud.publishing())
+                .is_some()
+        }) {
             return body
                 .child(div().text_color(p.warning).child(action.description()))
                 .child(
@@ -236,7 +240,7 @@ impl Desktop {
         }
         let mut buttons = row().gap(px(6.));
         for action in [Action::Install, Action::Update, Action::Remove] {
-            let Some(text) = action.label(&self.monitor) else {
+            let Some(text) = action.label(&self.monitor, self.cloud.publishing()) else {
                 continue;
             };
             buttons = buttons.child(
@@ -296,16 +300,22 @@ mod tests {
             ..Default::default()
         };
         m.status.version = "0.2.0".into();
-        assert!(Action::Install.label(&m).is_some());
-        assert!(Action::Update.label(&m).is_none());
-        assert!(Action::Remove.label(&m).is_none());
+        assert!(Action::Install.label(&m, false).is_some());
+        assert!(Action::Update.label(&m, false).is_none());
+        assert!(Action::Remove.label(&m, false).is_none());
         m.available = true;
-        assert!(Action::Install.label(&m).is_none());
-        assert!(Action::Update.label(&m).is_some());
+        assert!(Action::Install.label(&m, false).is_none());
+        assert!(Action::Update.label(&m, false).is_some());
         m.status.version = env!("CARGO_PKG_VERSION").into();
         m.status.recent_event = Some(0);
-        assert!(Action::Update.label(&m).is_none());
-        assert!(Action::Remove.label(&m).is_some());
+        assert!(Action::Update.label(&m, false).is_none());
+        assert!(Action::Update.label(&m, true).is_some());
+        m.status.sync_export = Some(1);
+        assert!(Action::Update.label(&m, true).is_none());
+        m.status.sync_export = None;
+        m.status.version = "0.99.99".into();
+        assert!(Action::Update.label(&m, true).is_none());
+        assert!(Action::Remove.label(&m, false).is_some());
     }
     #[test]
     fn other_bytes_cannot_be_launched() {

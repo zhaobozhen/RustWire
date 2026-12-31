@@ -132,6 +132,67 @@ pub fn timeline(path: &Path, f: &Filter, stop: &Cancel) -> Result<View> {
     load(path, f, stop, Projection::Timeline)
 }
 
+/// Only converted, published history. The caller has already selected whole
+/// windows at source handoffs, before any application or host filtering.
+pub fn export_interval(
+    path: &Path,
+    a: i64,
+    z: i64,
+    stop: &Cancel,
+    mut emit: impl FnMut(rustwire_core::replication::Record) -> Result<()>,
+) -> Result<()> {
+    let db = open(path)?;
+    watch(&db, stop);
+    let mut sql = db.prepare(
+        "SELECT t.timestamp,t.step,t.app_id,a.name,a.path,t.remote_host,
+        t.remote_port,t.protocol,t.inbound_bytes,t.outbound_bytes FROM traffic t
+        LEFT JOIN apps a ON a.id=t.app_id WHERE timestamp>=?1 AND timestamp<?2
+        ORDER BY timestamp,t.rowid",
+    )?;
+    let mut names = db.prepare("SELECT hostname FROM dns WHERE address=? ORDER BY hostname")?;
+    let mut rows = sql.query([a, z])?;
+    let mut cache = std::collections::HashMap::new();
+    while let Some(r) = rows.next()? {
+        let raw: Option<Vec<u8>> = r.get(5)?;
+        let host = raw
+            .as_deref()
+            .and_then(address)
+            .and_then(|s| s.parse().ok());
+        let mut aliases = Vec::new();
+        if let Some(key) = raw
+            && host.is_some()
+        {
+            if cache.len() > 8192 {
+                cache.clear()
+            }
+            if !cache.contains_key(&key) {
+                let values = names
+                    .query_map([&key], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                cache.insert(key.clone(), values);
+            }
+            aliases.extend(cache[&key].iter().map(|s| (s.clone(), None)));
+        }
+        let step: i64 = r.get(1)?;
+        emit(rustwire_core::replication::Record {
+            t: r.get(0)?,
+            step,
+            observed: step,
+            app: r.get(2)?,
+            name: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            path: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            host,
+            port: r.get(6)?,
+            protocol: r.get(7)?,
+            rx: r.get(8)?,
+            tx: r.get(9)?,
+            aliases,
+            ..Default::default()
+        })?;
+    }
+    Ok(())
+}
+
 /// The desktop merges complete rankings before applying its global page.
 /// Keep image blobs out of the unpaged result.
 pub fn ranking(path: &Path, f: &Filter, stop: &Cancel) -> Result<View> {

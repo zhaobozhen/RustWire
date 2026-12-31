@@ -331,6 +331,43 @@ fn gap(view: &mut View, start: i64, end: i64) {
 }
 
 impl History {
+    pub fn export_interval(
+        &self,
+        kind: TrafficKind,
+        a: i64,
+        z: i64,
+        cancel: &Arc<AtomicBool>,
+        mut emit: impl FnMut(rustwire_core::replication::Record) -> Result<()>,
+    ) -> Result<()> {
+        let db = self.reader(cancel)?;
+        let mut stmt=db.prepare("SELECT i.t,i.end-i.t,i.elapsed_us,i.partial,a.app,m.path,a.host,a.port,a.proto,a.rx,a.tx
+            FROM coverage c JOIN intervals i ON i.t=c.t LEFT JOIN activity a ON a.t=c.t AND a.kind=c.kind
+            LEFT JOIN images m ON a.app=m.id WHERE c.kind=? AND c.t>=? AND c.t<? ORDER BY i.t,a.app,a.host,a.port,a.proto")?;
+        let mut rows = stmt.query(params![kind as i64, a, z])?;
+        while let Some(r) = rows.next()? {
+            let step = r.get(1)?;
+            let port: Option<i64> = r.get(7)?;
+            emit(rustwire_core::replication::Record {
+                t: r.get(0)?,
+                step,
+                observed: step,
+                elapsed_us: r.get(2)?,
+                partial: r.get(3)?,
+                app: r.get(4)?,
+                path: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                host: r
+                    .get::<_, Option<Vec<u8>>>(6)?
+                    .as_deref()
+                    .and_then(rustwire_core::blob_ip),
+                port: port.filter(|p| *p >= 0),
+                protocol: r.get(8)?,
+                rx: r.get::<_, Option<i64>>(9)?.unwrap_or_default(),
+                tx: r.get::<_, Option<i64>>(10)?.unwrap_or_default(),
+                ..Default::default()
+            })?;
+        }
+        Ok(())
+    }
     pub fn overview(&self, kind: TrafficKind, cancel: &Arc<AtomicBool>) -> Result<Overview> {
         let filter = Filter {
             width: OVERVIEW_WIDTH,

@@ -500,8 +500,12 @@ impl Desktop {
             .when(width > 730., |s| {
                 s.child(label(text::LOCAL_TIME, p.muted)).child(p.sep())
             })
-            .child(icon(I::HardDrive, 14.))
-            .child(text::LOCAL_ONLY)
+            .when(!self.cloud.connected(), |s| {
+                s.child(icon(I::HardDrive, 14.)).child(text::LOCAL_ONLY)
+            })
+            .when(self.cloud.connected(), |s| {
+                s.child(self.device_switch(p, cx))
+            })
     }
 
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
@@ -636,6 +640,11 @@ impl Render for Desktop {
                             })),
                     ),
             );
+        } else if self.page == Page::Settings
+            && self.cloud.open
+            && matches!(self.transfer, crate::state::Transfer::Idle)
+        {
+            main = main.child(self.cloud_panel(p, cx));
         } else if self.page == Page::Settings {
             main = main.child(self.settings(p, work, cx));
         } else if self.page == Page::Events {
@@ -808,5 +817,6 @@ impl Render for Desktop {
                     .child(shell.child(main)),
             )
             .child(self.status(p, width, cx).px(px(16.)))
+            .when(self.cloud.menu, |root| root.child(self.device_menu(p, cx)))
     }
 }

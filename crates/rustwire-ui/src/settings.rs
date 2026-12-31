@@ -398,6 +398,13 @@ impl Desktop {
                 let batch = b.clone();
                 body = body
                     .child(div().child(text::withdraw_prompt(date(b.bounds.0), date(b.bounds.1))))
+                    .when(self.cloud.publishing(), |s| {
+                        s.child(
+                            div()
+                                .text_color(p.warning)
+                                .child("撤销会更新下次发布的历史，旧密文不会自动删除。"),
+                        )
+                    })
                     .child(
                         row()
                             .gap(px(8.))
@@ -762,6 +769,14 @@ impl Desktop {
                     }),
             )
             .child(fill_space())
+            .when(matches!(self.transfer, Transfer::Idle), |s| {
+                s.child(
+                    p.secondary("cloud-settings")
+                        .child(icon(I::Cloud, 15.))
+                        .child("历史同步")
+                        .on_click(cx.listener(|s, _, w, cx| s.open_cloud(w, cx))),
+                )
+            })
             .when(matches!(self.transfer, Transfer::Idle), |s| {
                 s.child(
                     p.secondary("import-history")

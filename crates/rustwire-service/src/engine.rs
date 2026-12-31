@@ -23,7 +23,44 @@ enum Command {
     ),
     Manage(rustwire_core::Operation),
 }
+// A revision lives only as long as this writer. After restart or restore
+// readers recheck every range, rather than trusting a stale disk watermark.
+struct Revisions {
+    index: rustwire_core::replication::Index,
+    serial: u64,
+    busy: bool,
+    last_roll: Option<i64>,
+}
+impl Revisions {
+    fn reset(&mut self) {
+        self.index.epoch = self.index.epoch.wrapping_add(1);
+        self.index.revisions.clear();
+        self.last_roll = None;
+    }
+    fn mark(&mut self, at: i64) {
+        if self.index.revisions.len() >= 32000 {
+            self.reset();
+        }
+        self.serial += 1;
+        self.index.revisions.insert(at / 60, self.serial);
+    }
+    fn roll(&mut self, at: i64) {
+        if let Some(last) = self.last_roll
+            && (0..=7200).contains(&(at - last))
+        {
+            for days in [1, 7, 90] {
+                for hour in last / 3600 - 1..=at / 3600 {
+                    self.mark(hour * 3600 - days * 86400);
+                }
+            }
+        } else {
+            self.reset();
+        }
+        self.last_roll = Some(at);
+    }
+}
 pub struct Shared {
+    revisions: Mutex<Revisions>,
     next: Mutex<Option<Command>>,
     cancel: Arc<AtomicBool>,
     status: Mutex<Status>,
@@ -35,10 +72,23 @@ impl Shared {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            revisions: Mutex::new(Revisions {
+                index: rustwire_core::replication::Index {
+                    epoch: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos() as u64,
+                    ..Default::default()
+                },
+                serial: 0,
+                busy: false,
+                last_roll: None,
+            }),
             rates: Default::default(),
             next: Default::default(),
             cancel: Default::default(),
             status: Mutex::new(Status {
+                sync_export: Some(1),
                 version: env!("CARGO_PKG_VERSION").into(),
                 service_started: now(),
                 unsaved: Some(0),
@@ -53,6 +103,31 @@ impl Shared {
     fn handle(&self, q: Request) -> Result<Reply> {
         q.validate()?;
         match q {
+            Request::SyncIndex => {
+                let mut index = {
+                    let state = self.revisions.lock().unwrap_or_else(|p| p.into_inner());
+                    anyhow::ensure!(!state.busy, "正在整理历史");
+                    state.index.clone()
+                };
+                index.bounds = Reader::open(&self.root)?.bounds()?;
+                Ok(Reply::SyncIndex(index))
+            }
+            Request::SyncPage(page) => {
+                let check = || -> Result<()> {
+                    let state = self.revisions.lock().unwrap_or_else(|p| p.into_inner());
+                    anyhow::ensure!(
+                        !state.busy
+                            && page.epoch == state.index.epoch
+                            && page.revision == state.index.revision(page.start, page.end),
+                        "历史已变化"
+                    );
+                    Ok(())
+                };
+                check()?;
+                let data = Reader::open(&self.root)?.export_page(&page)?;
+                check()?;
+                Ok(Reply::SyncPage(data))
+            }
             Request::Status | Request::Subscribe { .. } => {
                 let mut data = self.status.lock().unwrap_or_else(|p| p.into_inner());
                 if let Request::Subscribe { after } = q {
@@ -148,6 +223,10 @@ impl Shared {
                 let _ = sender.send(Instant::now() < deadline && store.configure(&p).is_ok());
             }
             Some(Command::Manage(op)) => {
+                self.revisions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .busy = true;
                 let result = store.maintain(op, &self.cancel, |n| {
                     let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(j) = s.maintenance.as_mut() {
@@ -160,6 +239,11 @@ impl Shared {
                         .into();
                     }
                 });
+                {
+                    let mut state = self.revisions.lock().unwrap_or_else(|p| p.into_inner());
+                    state.reset();
+                    state.busy = false;
+                }
                 let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(j) = s.maintenance.as_mut() {
                     j.finished = true;
@@ -241,7 +325,28 @@ impl Writer {
         let start = first.tick.at;
         let at = batch.last().unwrap().tick.at;
         let ticks = batch.iter().map(|entry| &entry.tick).collect::<Vec<_>>();
+        shared
+            .revisions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .busy = true;
         let saved = self.store.batch(&ticks).is_ok();
+        {
+            let mut state = shared.revisions.lock().unwrap_or_else(|p| p.into_inner());
+            for tick in &ticks {
+                state.mark(tick.at);
+                for flow in &tick.flows {
+                    if flow.at / 60 != tick.at / 60 {
+                        state.mark(flow.at)
+                    }
+                }
+                for alias in &tick.aliases {
+                    state.mark(alias.seen);
+                    state.mark(alias.seen.saturating_add(300));
+                }
+            }
+            state.busy = false;
+        }
         if saved {
             self.failed_from = None;
             let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -259,7 +364,21 @@ impl Writer {
         drop(batch);
         let mut maintenance = true;
         if saved && Instant::now() >= self.next_roll {
+            shared
+                .revisions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .busy = true;
             maintenance = self.store.compact(at).is_ok();
+            {
+                let mut state = shared.revisions.lock().unwrap_or_else(|p| p.into_inner());
+                if maintenance {
+                    state.roll(at)
+                } else {
+                    state.reset()
+                }
+                state.busy = false;
+            }
             self.next_roll =
                 Instant::now() + Duration::from_secs(if maintenance { 3600 } else { 60 });
         }
@@ -486,6 +605,32 @@ mod tests {
         store.record(&tick).unwrap();
         shared.observe(&tick, 0);
         shared.saved(&store, true);
+        let Reply::SyncIndex(index) = shared.reply(Request::SyncIndex) else {
+            panic!("missing export capability")
+        };
+        let page = rustwire_core::replication::ReadPage {
+            start: now,
+            end: now + 1,
+            epoch: index.epoch,
+            revision: index.revision(now, now + 1),
+            offset: 0,
+        };
+        assert!(
+            matches!(shared.reply(Request::SyncPage(page.clone())),Reply::SyncPage(p)
+            if p.rows.len()==1 && p.rows[0].rx==17 && p.rows[0].tx==8 && p.rows[0].port==Some(443))
+        );
+        assert!(matches!(
+            shared.reply(Request::SyncPage(rustwire_core::replication::ReadPage {
+                end: now + 3601,
+                ..page.clone()
+            })),
+            Reply::Error(_)
+        ));
+        shared.revisions.lock().unwrap().mark(now);
+        assert!(matches!(
+            shared.reply(Request::SyncPage(page)),
+            Reply::Error(_)
+        ));
         let worker = shared.clone();
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();

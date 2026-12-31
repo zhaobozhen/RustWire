@@ -1,6 +1,7 @@
 //! Shared, serializable domain types. No Win32, SQL or UI dependencies.
 mod events;
 pub mod observation;
+pub mod replication;
 use anyhow::{Result, ensure};
 pub use events::*;
 use serde::{Deserialize, Serialize};
@@ -97,6 +98,8 @@ pub struct Gap {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_export: Option<u8>,
     pub at: i64,
     pub generation: u64,
     pub state: CaptureState,
@@ -132,6 +135,8 @@ pub struct Status {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
+    SyncIndex,
+    SyncPage(replication::ReadPage),
     Status,
     Subscribe {
         after: u64,
@@ -161,6 +166,8 @@ pub enum Request {
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Reply {
+    SyncIndex(replication::Index),
+    SyncPage(replication::Page),
     Status(Status),
     History(View),
     Detail(Detail),
@@ -209,6 +216,7 @@ impl Filter {
 impl Request {
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::SyncPage(page) => page.validate()?,
             Self::History(f) => f.validate()?,
             Self::Alerts { before, .. } => ensure!(*before >= 0, "事件游标无效"),
             Self::Settings(p) => p.validate()?,

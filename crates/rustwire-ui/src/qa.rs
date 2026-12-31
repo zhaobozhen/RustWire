@@ -211,6 +211,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                         s.accent_note="合成数据".into();
                     }
                     match scene.as_str() {
+                        "cloud-presets" | "cloud-setup" | "cloud-s3" | "cloud-r2" | "cloud-google" | "cloud-aws" | "cloud-dav" | "cloud-devices" | "cloud-view" | "service-cloud" => {
+                            s.open_cloud(window,cx);
+                            s.configure_cloud_fixture(&scene,window,cx);
+                        }
                         #[cfg(windows)]
                         "maintenance-old" | "maintenance-early" | "maintenance-newer" | "maintenance-missing" => {
                             s.page = Page::Settings;
@@ -706,6 +710,14 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 let report = readouts::exercise(cx, &entity, &folder);
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
+            if scene=="cloud-presets" {
+                let ok=cx.update(|w,app|entity.update(app,|s,cx|s.check_preset_switches(w,cx))).unwrap();
+                std::fs::write(folder.join("tests.log"),if ok{"PASS R2 and Amazon configuration, Drive sign-in gate, credentials isolated"}else{"FAIL provider switch"}).unwrap();
+            }
+            if matches!(scene.as_str(), "cloud-devices" | "cloud-view" | "service-cloud") {
+                let report=crate::cloud::exercise(cx,&entity,&scene,&folder).await;
+                std::fs::write(folder.join("tests.log"),report).unwrap();
+            }
             if matches!(scene.as_str(), "service-fixture" | "service-history") {
                 let report = qa_service_workflow(cx, &entity).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
@@ -792,7 +804,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     std::fs::write(folder.join("error.log"), format!("{e:#}")).unwrap();
                 }
             }
-            if matches!(scene.as_str(), "service-fixture" | "service-history" | "service-late" | "service-navigator") {
+            if matches!(scene.as_str(), "service-fixture" | "service-history" | "service-late" | "service-navigator" | "service-cloud") {
                 use std::io::Write;
                 let ok = close_fixture(cx, &entity).await;
                 let mut log = std::fs::OpenOptions::new()

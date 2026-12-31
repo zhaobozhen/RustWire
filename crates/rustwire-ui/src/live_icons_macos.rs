@@ -311,7 +311,7 @@ impl Desktop {
         }
         match &self.current.as_ref()?.origin {
             Origin::Observed(_, _) => self.live_icons.get(&row.detail),
-            Origin::Archive(_) => None,
+            Origin::Archive(_) | Origin::Replica(_) => None,
             Origin::Native { .. } => None,
         }
     }

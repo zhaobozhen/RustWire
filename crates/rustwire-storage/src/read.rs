@@ -84,6 +84,98 @@ pub(crate) fn conditions(f: &Filter, span: (i64, i64)) -> (String, Vec<Value>) {
 }
 
 impl Reader {
+    /// Local only. The desktop removes paths before constructing any network
+    /// object. Read one bounded page without blocking the collection queue.
+    pub fn export_page(
+        &self,
+        page: &rustwire_core::replication::ReadPage,
+    ) -> Result<rustwire_core::replication::Page> {
+        use rustwire_core::replication::{Page, Record};
+        page.validate()?;
+        let (a, z) = (page.start, page.end);
+        let Some(path) = self.parts(a, z)?.into_iter().next() else {
+            return Ok(Page::default());
+        };
+        let db = open(&path)?;
+        let cut: i64 = self.db.query_row(
+            "SELECT legacy_before FROM capture_meta WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut apps = self.db.prepare("SELECT name,path FROM apps WHERE id=?")?;
+        let mut aliases=self.db.prepare("SELECT name,max(seen) FROM aliases WHERE host=? AND seen>=? AND seen<? GROUP BY name ORDER BY max(seen) DESC,name LIMIT 16")?;
+        let mut gaps = self
+            .db
+            .prepare("SELECT EXISTS(SELECT 1 FROM gaps WHERE end>? AND start<?)")?;
+        let mut stmt = db.prepare(
+            "SELECT c.t,c.step,c.seconds,f.app,f.host,f.port,f.proto,f.rx,f.tx
+            FROM coverage c LEFT JOIN flow f ON f.t=c.t AND f.step=c.step
+            WHERE c.t>=?1 AND c.t<?2 ORDER BY c.t,f.app,f.host,f.port,f.proto LIMIT 257 OFFSET ?3",
+        )?;
+        let mut rows = stmt.query(params![a, z, page.offset])?;
+        let mut out = Page::default();
+        let mut n = 0;
+        let mut bytes = 0;
+        while let Some(r) = rows.next()? {
+            if n == 256 || bytes >= 512 * 1024 {
+                out.next = Some(page.offset + n);
+                break;
+            }
+            n += 1;
+            let mut row = Record {
+                t: r.get(0)?,
+                step: r.get(1)?,
+                observed: r.get(2)?,
+                app: r.get(3)?,
+                ..Default::default()
+            };
+            ensure!(row.t + row.step <= z, "时间桶跨越导出窗口");
+            row.partial = gaps.query_row(params![row.t, row.t + row.step], |g| g.get(0))?;
+            if let Some(id) = row.app {
+                (row.name, row.path) = apps.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                row.port = r.get(5)?;
+                row.protocol = r.get(6)?;
+                row.rx = r.get(7)?;
+                row.tx = r.get(8)?;
+                let host: Vec<u8> = r.get(4)?;
+                row.host = blob_ip(&host);
+                if row.host.is_some() {
+                    row.aliases = aliases
+                        .query_map(params![host, a - 300, z], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                }
+                bytes += row.path.len()
+                    + row.name.len()
+                    + row
+                        .aliases
+                        .iter()
+                        .map(|(name, _)| name.len() + 40)
+                        .sum::<usize>();
+                if row.t < cut && row.protocol == Some(6) && row.rx > 0 {
+                    let tx = row.tx;
+                    row.tx = 0;
+                    let mut unknown = row;
+                    let outgoing = if tx > 0 {
+                        Some(Record {
+                            rx: 0,
+                            tx,
+                            ..unknown.clone()
+                        })
+                    } else {
+                        None
+                    };
+                    unknown.host = None;
+                    unknown.port = None;
+                    unknown.aliases.clear();
+                    out.rows.push(unknown);
+                    out.rows.extend(outgoing);
+                    continue;
+                }
+            }
+            out.rows.push(row);
+        }
+        Ok(out)
+    }
     pub fn open(root: &Path) -> Result<Self> {
         let active = crate::vault::active(root)?;
         let root = active.as_path();

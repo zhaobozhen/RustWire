@@ -52,6 +52,7 @@ impl Part {
 
     fn label(&self) -> String {
         match &self.batch.origin {
+            Origin::Replica(r) => format!("设备 · {}", r.name()),
             Origin::Archive(_) => format!("GlassWire · {}", &self.batch.key[..8]),
             Origin::Native { .. } => "RustWire".into(),
             #[cfg(target_os = "macos")]
@@ -93,6 +94,12 @@ impl History {
             scope: scope.map(|s| s.contributions.clone()).unwrap_or_default(),
             bounds: library.extent(current),
         }
+    }
+    pub(crate) fn publishing_parts(&self) -> Result<Vec<(Batch, i64)>> {
+        self.parts
+            .iter()
+            .map(|part| Ok((part.batch.clone(), part.end()?)))
+            .collect()
     }
 
     fn requests<'a>(

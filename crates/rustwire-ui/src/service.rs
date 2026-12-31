@@ -184,7 +184,7 @@ mod imp {
                     window,
                     cx,
                 );
-            } else if self.current.is_some() && !self.is_native() {
+            } else if self.current.is_some() && !self.is_native() && !self.viewing_replica() {
                 self.attach_history(
                     Batch::recorded(&self.library.root, bounds, TrafficKind::External),
                     cx,
@@ -356,6 +356,10 @@ mod imp {
                     }
                 } else if matches!(self.page, Page::Settings | Page::History)
                     && matches!(self.transfer, Transfer::Idle)
+                    && !matches!(
+                        self.current.as_ref().map(|b| &b.origin),
+                        Some(Origin::Replica(_))
+                    )
                     && !self.custom
                     && self.pinned.is_none()
                 {

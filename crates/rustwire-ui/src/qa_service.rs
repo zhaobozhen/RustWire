@@ -20,6 +20,7 @@ pub fn start() -> Result<Option<Arc<Simulation>>> {
         && matches!(
             env::var("RUSTWIRE_QA_VIEW").as_deref(),
             Ok("service-fixture"
+                | "service-cloud"
                 | "service-navigator"
                 | "service-history"
                 | "service-soak"
@@ -63,6 +64,8 @@ fn read_only(req: &Request) -> bool {
     matches!(
         req,
         Request::Status
+            | Request::SyncIndex
+            | Request::SyncPage(_)
             | Request::Subscribe { .. }
             | Request::History(_)
             | Request::Detail { .. }

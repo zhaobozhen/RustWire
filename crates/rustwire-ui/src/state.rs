@@ -94,6 +94,7 @@ pub struct Desktop {
     pub alerts: crate::alerts::Alerts,
     pub management: crate::manage::Management,
     pub monitor: crate::monitor::Monitor,
+    pub cloud: crate::cloud::Cloud,
     pub focus: FocusHandle,
     pub search: Entity<InputState>,
     pub connection_search: Entity<InputState>,
@@ -223,6 +224,7 @@ impl Desktop {
             alerts: Default::default(),
             management: Default::default(),
             monitor: Default::default(),
+            cloud: crate::cloud::Cloud::new(window, cx),
             focus,
             search,
             connection_search: crate::connections::search_input(window, cx),
@@ -372,6 +374,9 @@ impl Desktop {
                         #[cfg(windows)]
                         let batch = s.local_batch().or(batch);
                         s.library = lib;
+                        if id == 1 {
+                            s.load_cloud(w, cx);
+                        }
                         #[cfg(target_os = "macos")]
                         if id == 1 {
                             crate::mac_background::resume(
@@ -444,6 +449,9 @@ impl Desktop {
     }
 
     pub fn activate(&mut self, b: Batch, w: &mut Window, cx: &mut Context<Self>) {
+        self.pinned = None;
+        self.nav_drag = None;
+        self.preview = None;
         self.dismiss_actions();
         self.panel = false;
         self.connection_scope = None;
@@ -464,6 +472,30 @@ impl Desktop {
         self.preset(300, cx);
     }
 
+    pub(crate) fn leave_replica_without_history(&mut self) {
+        self.query_stop.store(true, Ordering::Release);
+        self.overview_stop.store(true, Ordering::Release);
+        self.detail_stop.store(true, Ordering::Release);
+        self.sequence += 1;
+        self.overview_seq += 1;
+        self.overview_pending = false;
+        self.calendar = Default::default();
+        self.probe.clear();
+        self.nav_drag = None;
+        self.preview = None;
+        self.pinned = None;
+        self.hover = None;
+        self.detail = None;
+        self.current = None;
+        self.scope = None;
+        self.view = Default::default();
+        self.overview = Default::default();
+        self.host_labels.clear();
+        self.busy = false;
+        self.panel = false;
+        self.selected = None;
+        self.page = Page::Settings;
+    }
     /// Attach the first local history without stealing the active page.
     pub fn attach_history(&mut self, batch: Batch, cx: &mut Context<Self>) {
         let (a, z) = self.library.extent(&batch);
@@ -852,6 +884,14 @@ impl Desktop {
         service || storage
     }
     pub fn change_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        self.cloud.menu = false;
+        if page != Page::Settings {
+            self.cloud.leave_setup();
+            self.cloud.open = false;
+        }
+        if !matches!(page, Page::History | Page::Apps | Page::Hosts) && self.viewing_replica() {
+            self.return_local(w, cx);
+        }
         if self.current.is_none()
             && !matches!(
                 page,

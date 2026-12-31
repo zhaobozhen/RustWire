@@ -64,7 +64,7 @@ fn domain<'a>(source: &Origin, entry: &'a Entry, needle: &str) -> Option<&'a str
     // matching alias when the user searched for one.
     let separator = match source {
         Origin::Archive(_) => " · ",
-        Origin::Native { .. } => " / ",
+        Origin::Native { .. } | Origin::Replica(_) => " / ",
         #[cfg(target_os = "macos")]
         Origin::Observed(_, _) if entry.contributions.iter().any(|p| p.batch.is_some()) => " / ",
         #[cfg(target_os = "macos")]

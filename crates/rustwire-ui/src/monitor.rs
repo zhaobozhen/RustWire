@@ -17,6 +17,7 @@ use std::{collections::VecDeque, path::PathBuf, time::Duration};
 /// The origin is a type rather than a service-accessible file path.
 #[derive(Debug, Clone)]
 pub enum Origin {
+    Replica(rustwire_sync::Replica),
     #[cfg(target_os = "macos")]
     Observed(
         rustwire_service::recording::History,
@@ -34,10 +35,11 @@ impl Origin {
         if let Self::Observed(_, kind) = self {
             return *kind == rustwire_core::observation::TrafficKind::External;
         }
-        true
+        !matches!(self, Self::Replica(_))
     }
     pub fn data(&self, f: &Filter, stop: &Cancel) -> Result<View> {
         match self {
+            Self::Replica(r) => r.query(f, stop),
             #[cfg(target_os = "macos")]
             Self::Observed(history, kind) => history.query(*kind, f, stop),
             Self::Archive(path) => query::query(path, f, stop),
@@ -50,6 +52,7 @@ impl Origin {
     }
     pub fn detail(&self, f: &Filter, e: &Entry, stop: &Cancel) -> Result<Detail> {
         match self {
+            Self::Replica(r) => r.detail(f, e, stop),
             #[cfg(target_os = "macos")]
             Self::Observed(history, kind) => history.detail(*kind, f, e, stop),
             Self::Archive(path) => query::detail(path, f, e, stop),
@@ -79,6 +82,10 @@ impl Origin {
         };
         check()?;
         match self {
+            Self::Replica(r) => {
+                let o = r.overview(stop)?;
+                Ok((o.points, Some(o.runs)))
+            }
             #[cfg(target_os = "macos")]
             Self::Observed(history, kind) => {
                 let overview = history.overview(*kind, stop)?;
@@ -286,7 +293,7 @@ impl Desktop {
     pub fn is_native(&self) -> bool {
         self.current
             .as_ref()
-            .is_some_and(|b| !matches!(b.origin, Origin::Archive(_)))
+            .is_some_and(|b| !matches!(b.origin, Origin::Archive(_) | Origin::Replica(_)))
     }
     pub fn legacy_endpoint(&self) -> bool {
         self.is_native() && self.monitor.legacy() && self.filter.protocol != Some(17)
@@ -450,6 +457,7 @@ impl Desktop {
             let empty = self.current.is_none() && self.page == Page::Settings;
             let initial = first_status
                 && self.page == Page::History
+                && !self.viewing_replica()
                 && self.preset == 300
                 && !self.is_native()
                 && self.pinned.is_none()
@@ -491,7 +499,7 @@ impl Desktop {
         if let Some(b) = self
             .current
             .as_mut()
-            .filter(|b| !matches!(b.origin, Origin::Archive(_)))
+            .filter(|b| !matches!(b.origin, Origin::Archive(_) | Origin::Replica(_)))
         {
             if self.monitor.available {
                 b.origin = Origin::Native {

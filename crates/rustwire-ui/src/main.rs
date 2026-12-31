@@ -3,6 +3,7 @@ mod alerts;
 mod autostart;
 mod calendar;
 mod chart;
+mod cloud;
 mod connection_history;
 mod connections;
 mod diagnostics;

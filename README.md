@@ -2,7 +2,7 @@
 
 RustWire 是一款本地网络流量监控与历史分析工具。选中曲线上的流量峰值，就能查看当时有哪些应用在收发数据，再追到远端 IP、端口和协议。即使应用已经退出，也能查询采集期间保留下来的记录。
 
-**当前开发版本 `0.3.0` · Windows x64 可从源码构建 · macOS（Apple Silicon）支持离线查看、无扩展实时观测和可选关窗记录**。项目采用 Rust 2024、GPUI / GPUI Kit 和 SQLite。无需云账户，不上传记录，不采集通信内容，不主动联网补查域名。
+**当前开发版本 `0.3.0` · Windows x64 可从源码构建 · macOS（Apple Silicon）支持离线查看、无扩展实时观测和可选关窗记录**。项目采用 Rust 2024、GPUI / GPUI Kit 和 SQLite。默认仅本机，离线使用无需云账户。仅在用户主动启用发布后向自选存储写入加密历史，不采集通信内容，不主动联网补查域名。
 
 [macOS 快速开始](docs/MAC_QUICKSTART.txt) · [Windows 快速开始](docs/QUICKSTART.txt) · [双端路线与验收记录](docs/ROADMAP.md) · [界面设计](docs/DESIGN.md) · [Windows 实机复测](docs/ACCEPTANCE.md) · [开发约定](AGENTS.md)
 
@@ -148,13 +148,22 @@ cargo run --release --locked -p rustwire-package -- \
 
 「事件」记录首次联网、新主机、速率突增和月度配额。突增按单应用每秒收发总和判断，冷却十分钟，配额按本地自然月计算。可分别关闭规则，托盘提示默认关闭。导入不回放旧事件，旧服务兼容模式只观察当前桌面会话。
 
+## 历史同步（可选）
+
+在 **设置 → 历史同步** 可直接选择 **Cloudflare R2、Google Drive、Amazon S3**，也可使用同步文件夹、HTTPS WebDAV 或自定义 S3。Google Drive 使用系统浏览器登录，仅申请应用数据目录权限；未预置 Google 桌面 OAuth 客户端时，先在本机导入客户端 JSON。每个本机库一次连接一个目标，不需要 RustWire 云账号。未配置不发起同步请求。详见[使用与恢复、存储权限及限制](docs/HISTORY_SYNC.md)。
+
+1. 第一台设备选择「新建同步库」，使用专用空目录或空前缀，设置别名。生成恢复密钥，另存到同步目录之外后粘贴复核。验证会创建并移除随机探测对象，并创建加密库。
+2. 连接成功仍是只读。点击「发布本机历史」并确认后才会发送历史，包括导入后已生效的部分。本机记录优先，不按软件来源分模式。Windows 系统服务可能记录其他用户流量，请先确认分享范围；需要报告 `sync_export=1` 能力的配套后台，不能只看版本号。
+3. 其他设备用「连接已有库」及同一恢复密钥连接，点击设备或底栏设备选择器查看。换机不会覆盖旧机。设备间不累计，远端只读，切回实时连接、事件、网卡或设置会回到本机。已缓存区间可离线查看。
+4. 桌面应用运行或驻留时约每 15 分钟同步，也可立即同步、暂停或断开。文件夹成功仅表示本地写入。断开不清空远端；清理、撤销或恢复会影响下次发布的可见历史，旧密文不会自动删除。
+
 ## 导入、导出与恢复
 
 ### GlassWire 数据准备
 
 选择**已经停止写入的完整备份目录**，包括 `glasswire.db` 和同级 `stats/` 下的统计分片。若有同名 `-wal` / `-shm` 一起保留。不要移动、清理或覆盖仍在使用的数据库。仅有主库不能还原流量。参考 [GlassWire 备份说明](https://www.glasswire.com/userguide/)。
 
-备份、转换后的历史、日志与含应用或主机的截图均可能包含敏感信息。请勿提交到仓库或附在公开问题中。RustWire 不导入授权、账号、防火墙设置，不发送联网记录。
+备份、转换后的历史、日志与含应用或主机的截图均可能包含敏感信息。请勿提交到仓库或附在公开问题中。RustWire 不导入授权、账号、防火墙设置，未开启历史发布时不发送记录。不要分享恢复密钥或包含它的剪贴板记录。
 
 ### 命令行预检、离线导入和校验
 
@@ -193,7 +202,7 @@ MSI 只安装当前用户的桌面端及配套文件。后台服务独立安装�
 注册检查只核对路径与启动类型。确认后台版本要查看 `service=` 和写入进度。诊断摘要只复制到剪贴板。ETW 事件丢失、队列溢出、最终未写入和等待写入分别为 `lost`、`dropped`、`unsaved`、`pending`，不可相加当作缺测秒数。旧后台缺少的字段显示「未提供」。
 
 - **兼容旧库**。0.2.0 的 TCP 接收端点可能指向本机，保留字节并将远端标为未归因。自 0.2.1 起修正方向。仅更新桌面端不会改变旧服务的采集方式。
-- **更新后台服务**。配套构建只在已连接的服务比随包版本旧时显示更新按钮，不联网查版本。两个同名 `0.3.0` 按事件游标区分：缺少该字段的是旧构建，游标为 0 已是新版。服务断开时保留「安装 / 修复服务」，不据此判断版本。
+- **更新后台服务**。配套构建只在已连接的服务比随包版本旧时显示更新按钮，不联网查版本。两个同名 `0.3.0` 按事件游标区分：缺少该字段的是旧构建，游标为 0 已支持事件。启用本机历史发布后，同版本但缺少 `sync_export` 能力的配套旧后台也会提供更新入口；发布前需要用户另行确认服务升级。服务断开时保留「安装 / 修复服务」，不据此判断版本。
 - **升级与回退**。使用原安装账户，预留一份完整历史库的可用空间和一个快照名额。升级在已校验副本上启动新版本。桌面端不提供回退按钮；命令行回退只切换到已配对的上版程序和历史，当前数据另留快照。操作期间避免关机。
 - **卸载**。要停止采集，先在「设置 → 本机监控」卸载服务，再从 Windows 已安装应用卸载桌面端。两者均保留数据。回退桌面端时先卸载新版，再安装旧版。手动管理服务的 `--install`、`--rollback` 和 `--uninstall` 均需管理员确认。
 
@@ -251,6 +260,7 @@ cat .local/qa-mac/tests.log
 - `world`、`world-focus`、`world-keys`、`world-empty`、`world-fault`、`world-static`、`world-paused` 和 `world-motion` 只在合成库上验证连接地图。`world-rtt-off`、`world-stale` 分别检查关闭延迟和过期时的显示。`world-hover`、`world-popup`、`world-theme` 与 `world-many` 覆盖浮窗、主题切换及长列表。`world-motion` 设 `RUSTWIRE_QA_FRAMES=1` 可以导出 6 秒的定时回放。真实 `live-mac` 只检查筛选后的连接数和地图分类、暂停与返回，不截图。
 - 在 `sample` 命令的输出目录后追加 `--regions`，用 `regions`、`region-detail` 和 `region-search` 核对不同地址、国旗、域名副标题、搜索命中、明细及收发量对账。地址只用作合成输入，不发起网络请求。
 - 使用 `--endpoints` 合成样本，配合 `endpoints`、`endpoint-host`、`endpoint-search`、`endpoint-connections` 和 `endpoint-detail` 场景复测用途标签、详情、搜索及未收录的 53 端口反例。
+- `cloud-setup`、`cloud-dav`、`cloud-s3`、`cloud-r2`、`cloud-aws`、`cloud-google` 检查历史同步表单；`cloud-devices`、`cloud-view` 在截图夹具的临时目录创建两个独立配置并校验加密往返。Windows 的 `service-cloud` 另通过隔离管道验证本机区间，只允许 `sample` 生成的合成库。`cargo test -p rustwire-sync --locked` 的 Google OAuth / Drive、WebDAV、S3 夹具仅监听本机临时回环端口。
 - 改用 `--brands` 和 `brands`、`brand-detail`、`brand-search` 场景检查品牌、无域名和服务名搜索。内置的[服务清单](crates/rustwire-ui/assets/services/catalog.txt)只取审阅过的后缀和精确主机（`=`），不沿用路由规则的关键词、正则和第三方共享域。新增服务指定图标引用（如 `lobe:google:color`、`lobe:openai:mono` 或 `simple:github:181717`）和域名规则即可，编译会检查图标常量，无需复制 SVG。
 - 维护者可按[来源和许可](docs/IP_GEOLOCATION.txt)准备 V2Fly、CompaniesDB 两份归档，运行 `pwsh .github/scripts/service-assets.ps1 -Archives <目录>` 校验规则并生成公司资料。用 `pwsh .github/scripts/flag-assets.ps1 -Archive <flag-icons-7.10.0.tgz>` 从校验过的归档重建单个 `flags.json.gz`。构建时在内存中解压旗帜并核对地区码；正常构建无需上述归档，依赖已缓存时支持 `--locked --offline`。
 - `motion` 在合成库中逐帧核对导航、图表高度、详情面板、日期选择器、反向切换和减弱动态效果。默认只保存代表帧，设 `RUSTWIRE_QA_FRAMES=1` 可导出 30 帧/秒的完整回放。使用固定时间点，不能当作实机帧率测试。

@@ -437,6 +437,15 @@ impl Desktop {
                 panel = panel
                     .child(title)
                     .child(div().text_color(p.warning).child(msg))
+                    .when(
+                        self.cloud.publishing()
+                            && matches!(op, Operation::Clear { .. } | Operation::Restore { .. }),
+                        |s| {
+                            s.child(div().text_color(p.warning).child(
+                                "下次同步将更新其他设备可见的历史。已发布的旧密文不会自动删除。",
+                            ))
+                        },
+                    )
                     .child(
                         row()
                             .gap(px(8.))
