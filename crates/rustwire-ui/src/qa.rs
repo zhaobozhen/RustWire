@@ -384,6 +384,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.prefs.layout.expanded = true;
                         }
                         "hosts" => s.change_page(Page::Hosts, window, cx),
+                        "regions" | "region-detail" => {
+                            s.accent_note = "合成数据 · 离线归属地验证".into();
+                            s.change_page(Page::Hosts, window, cx);
+                        }
                         "apps" => s.change_page(Page::Apps, window, cx),
                         "settings" => s.change_page(Page::Settings, window, cx),
                         "preview" | "cycle" | "import" | "problem" => {
@@ -510,6 +514,30 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     "SKIP windows-only service simulation".into()
                 };
                 std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            if matches!(scene.as_str(), "regions" | "region-detail") {
+                settle(cx, &entity).await;
+                let report = cx.update(|_,app|entity.update(app, |s,cx| {
+                    use crate::regions::Region;
+                    let mut report=String::new();
+                    let labels=&s.regions;
+                    let index=labels.iter().position(|r| matches!(r,Region::Country(c) if c.code=="US"));
+                    for (name,ok) in [
+                        ("host and region row counts match", s.filter.hosts && labels.len()==s.view.rows.len() && !labels.is_empty()),
+                        ("US flag and IPv4 lookup", s.view.rows.iter().zip(labels).any(|(e,r)|e.name=="8.8.8.8" && matches!(r,Region::Country(c) if c.flag.as_ref()=="🇺🇸"))),
+                        ("private IPv4 and IPv6 marked as LAN", labels.iter().filter(|r|**r==Region::Lan).count()>=2),
+                        ("loopback, shared and reserved stay distinct", [Region::Loopback,Region::Shared,Region::Reserved].iter().all(|r|labels.contains(r))),
+                        ("public IPv6 covered",s.view.rows.iter().zip(labels).any(|(e,r)|e.name.contains(':')&&matches!(r,Region::Country(_)))),
+                        ("rank totals unchanged",s.view.rows.iter().map(|e|e.rx).sum::<i64>()==s.view.rx && s.view.rows.iter().map(|e|e.tx).sum::<i64>()==s.view.tx)
+                    ] {
+                        report.push_str(if ok {"PASS "}else{"FAIL "});
+                        report.push_str(name);
+                        report.push('\n');
+                    }
+                    if scene=="region-detail" {s.select_row(index,cx);}
+                    report
+                })).unwrap();
+                std::fs::write(folder.join("tests.log"),report).unwrap();
             }
             if scene == "motion" {
                 let report = motion::exercise(cx, &entity, &folder).await;

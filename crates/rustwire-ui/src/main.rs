@@ -24,6 +24,7 @@ use qa_service::call;
 #[cfg(any(not(feature = "ui-qa"), not(windows)))]
 use rustwire_ipc::call;
 mod readout;
+mod regions;
 mod service;
 mod settings;
 mod shell;
@@ -157,7 +158,7 @@ fn install_macos_menus(cx: &mut App) {
 struct Launch {
     library: Option<PathBuf>,
     #[cfg(target_os = "macos")]
-    processes: bool,
+    start_page: Option<state::Page>,
     #[cfg(target_os = "macos")]
     record: bool,
 }
@@ -176,7 +177,15 @@ impl Launch {
             }
             #[cfg(target_os = "macos")]
             if arg == "--processes" {
-                launch.processes = true;
+                launch.start_page = Some(state::Page::Connections);
+            }
+            #[cfg(target_os = "macos")]
+            if arg == "--hosts" {
+                launch.start_page = Some(state::Page::Hosts);
+            }
+            #[cfg(target_os = "macos")]
+            if arg == "--settings" {
+                launch.start_page = Some(state::Page::Settings);
             }
             #[cfg(target_os = "macos")]
             if arg == "--record" {
@@ -216,11 +225,8 @@ fn open_main_window(cx: &mut App, launch: Launch) {
             desktop.update(cx, |desktop, _| desktop.monitor.record.requested = true);
         }
         #[cfg(target_os = "macos")]
-        if launch.processes && !testing {
-            desktop.update(cx, |desktop, cx| {
-                desktop.change_page(state::Page::Connections, window, cx);
-                desktop.show_processes(window, cx);
-            });
+        if !testing {
+            desktop.update(cx, |desktop, _| desktop.start_page = launch.start_page);
         }
         #[cfg(feature = "ui-qa")]
         qa::run(desktop.clone(), window, cx);

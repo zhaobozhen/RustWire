@@ -1,4 +1,5 @@
-use crate::strings::{common, table as text};
+use crate::regions::Region;
+use crate::strings::{common, hosts as location, table as text};
 use crate::{
     format::*,
     skin::*,
@@ -15,6 +16,7 @@ struct Layout {
     both: bool,
     ratio: bool,
     inline_hint: bool,
+    region: f32,
 }
 const SHARE_WIDTH: f32 = 148.;
 
@@ -27,14 +29,68 @@ fn share(entry: &Entry, all: f64) -> [f32; 2] {
     [entry.rx, entry.tx].map(|bytes| (bytes as f64 / all).clamp(0., 1.) as f32)
 }
 impl Layout {
-    fn for_width(width: f32) -> Self {
+    fn for_width(width: f32, hosts: bool) -> Self {
         Self {
             cell: if width >= 820. { 124. } else { 94. },
-            both: width >= 520.,
-            ratio: width > 700.,
-            inline_hint: width > 745.,
+            both: width >= if hosts { 570. } else { 520. },
+            ratio: width > if hosts { 875. } else { 700. },
+            inline_hint: width > if hosts { 950. } else { 745. },
+            region: if !hosts {
+                0.
+            } else if width >= 970. {
+                155.
+            } else if width >= 700. {
+                128.
+            } else {
+                102.
+            },
         }
     }
+}
+
+fn region_label(region: Region, p: Skin) -> Div {
+    let glyph = match region {
+        Region::Country(country) => div()
+            .text_size(px(16.))
+            .font_family(if cfg!(target_os = "macos") {
+                "Apple Color Emoji"
+            } else {
+                "Segoe UI Emoji"
+            })
+            .child(country.flag.clone())
+            .into_any_element(),
+        other => icon(
+            match other {
+                Region::Lan => I::Network,
+                Region::Loopback => I::ArrowLeftRight,
+                _ => I::Globe,
+            },
+            15.,
+        )
+        .text_color(if other == Region::Lan {
+            p.up_text
+        } else {
+            p.muted
+        })
+        .into_any_element(),
+    };
+    row()
+        .gap(px(7.))
+        .min_w_0()
+        .child(
+            row()
+                .justify_center()
+                .flex_shrink_0()
+                .w(px(21.))
+                .child(glyph),
+        )
+        .child(
+            div()
+                .truncate()
+                .min_w_0()
+                .text_size(px(12.))
+                .child(region.name()),
+        )
 }
 
 fn percent(v: f64, all: f64) -> String {
@@ -121,6 +177,18 @@ impl Desktop {
                     })
                     .on_click(cx.listener(move |s, _, _, cx| s.sort_by(id, cx))),
             );
+            if id == 3 && layout.region > 0. {
+                head = head.child(
+                    row()
+                        .id("country-header")
+                        .h_full()
+                        .pl(px(6.))
+                        .w(px(layout.region))
+                        .flex_shrink_0()
+                        .child(location::COUNTRY)
+                        .tooltip(|w, cx| LabelTip::new(location::source()).build(w, cx)),
+                );
+            }
         }
         if layout.ratio {
             head = head.child(
@@ -180,26 +248,26 @@ impl Desktop {
                         )
                         .text_color(p.muted),
                     )
-                    .child(if let Some(pic) = self.row_icon(entry) {
-                        img(pic.clone())
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .into_any_element()
-                    } else {
-                        icon(
-                            if !self.filter.hosts {
-                                I::AppWindow
-                            } else {
-                                I::Globe
-                            },
-                            16.,
-                        )
-                        .text_color(if selected { p.accent } else { p.muted })
-                        .into_any_element()
+                    .when(!self.filter.hosts, |line| {
+                        line.child(if let Some(pic) = self.row_icon(entry) {
+                            img(pic.clone())
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .into_any_element()
+                        } else {
+                            icon(I::AppWindow, 16.)
+                                .text_color(if selected { p.accent } else { p.muted })
+                                .into_any_element()
+                        })
                     })
                     .child(
                         div()
+                            .id(("host-title", i))
                             .truncate()
+                            .when(self.filter.hosts, |s| {
+                                let original = title.clone();
+                                s.tooltip(move |w, cx| LabelTip::new(original.clone()).build(w, cx))
+                            })
                             .when(selected, |s| s.font_weight(FontWeight::SEMIBOLD))
                             .child(title),
                     )
@@ -221,6 +289,18 @@ impl Desktop {
                         )
                     }),
             );
+        if layout.region > 0. {
+            let region = self.regions.get(i).copied().unwrap_or(Region::Unknown);
+            body = body.child(
+                region_label(region, p)
+                    .id(("region", i))
+                    .h_full()
+                    .px(px(6.))
+                    .w(px(layout.region))
+                    .flex_shrink_0()
+                    .tooltip(move |w, cx| LabelTip::new(region.name()).build(w, cx)),
+            );
+        }
         for (index, v) in [entry.rx as f64, entry.tx as f64, n]
             .into_iter()
             .enumerate()
@@ -370,6 +450,16 @@ impl Desktop {
             0.
         };
         if let Some(e) = row_data {
+            if self.filter.hosts
+                && let Some(region) = self.selected.and_then(|i| self.regions.get(i))
+            {
+                panel = panel.child(
+                    row()
+                        .gap(px(12.))
+                        .child(label(location::COUNTRY, p.muted))
+                        .child(region_label(*region, p)),
+                );
+            }
             if e.app.is_some() || e.host.is_some() {
                 panel = panel.child(
                     p.button("drill", true)
@@ -495,7 +585,7 @@ impl Desktop {
         let panel_width = (width * 0.28).clamp(258., 348.);
         let open = self.motion.frame.inspector;
         let space = width - panel_width * open;
-        let layout = Layout::for_width(space);
+        let layout = Layout::for_width(space, self.filter.hosts);
         let hosts = self.filter.hosts;
         let mut toolbar = row().h(px(42.)).flex_shrink_0().px(px(12.)).gap(px(3.));
         if space > 488. {
@@ -524,6 +614,14 @@ impl Desktop {
         toolbar = toolbar
             .child(label(text::rows(count(self.view.matches as i64)), p.muted).ml(px(8.)))
             .child(fill_space());
+        if hosts && space > 520. {
+            toolbar = toolbar.child(
+                label(location::PROVIDER, p.muted)
+                    .id("region-attribution")
+                    .mr(px(8.))
+                    .tooltip(|w, cx| LabelTip::new(location::source()).build(w, cx)),
+            );
+        }
         if space > 760. && !self.busy {
             toolbar = toolbar.child(label(text::DRILL_HINT, p.muted).mr(px(7.)));
         }

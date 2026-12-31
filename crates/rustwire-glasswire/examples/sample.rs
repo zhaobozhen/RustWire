@@ -11,9 +11,31 @@ fn varint(mut v: u32, buf: &mut Vec<u8>) {
     }
     buf.push(v as u8);
 }
-fn address(last: u8) -> Vec<u8> {
+fn address(last: u8, regions: bool) -> Vec<u8> {
+    // Optional host-view fixture. No packets are sent to these addresses.
+    let ip = match (regions, last) {
+        (true, 1) => [8, 8, 8, 8],
+        (true, 2) => [192, 168, 2, 11],
+        (true, 3) => [1, 0, 0, 1],
+        (true, 4) => [114, 114, 114, 114],
+        (true, 5..=7) => {
+            let mut encoded = vec![8, 2, 26, 16];
+            let peer = match last {
+                5 => "2001:4860:4860::8888",
+                6 => "fd00::20",
+                _ => "2001:db8::2",
+            };
+            encoded.extend(peer.parse::<std::net::Ipv6Addr>().unwrap().octets());
+            return encoded;
+        }
+        (true, 8) => [127, 0, 0, 1],
+        (true, 9) => [100, 64, 80, 55],
+        (true, 10) => [223, 5, 5, 5],
+        (true, 11) => [9, 9, 9, 9],
+        _ => [203, 0, 113, last],
+    };
     let mut data = vec![8, 1, 16];
-    varint(u32::from_le_bytes([203, 0, 113, last]), &mut data);
+    varint(u32::from_le_bytes(ip), &mut data);
     data
 }
 
@@ -36,6 +58,8 @@ const APPS: [(&str, &str); 16] = [
     ("Delta Player.exe", "video.delta.test"),
 ];
 fn main() -> Result<()> {
+    let regions = std::env::args_os().nth(2).is_some_and(|v| v == "--regions");
+    let address = |last| address(last, regions);
     let root = PathBuf::from(
         std::env::args_os()
             .nth(1)

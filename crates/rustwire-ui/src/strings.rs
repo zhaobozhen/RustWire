@@ -8,6 +8,7 @@ pub mod chart;
 pub mod common;
 pub mod connections;
 pub mod diagnostics;
+pub mod hosts;
 pub mod legacy;
 pub mod library;
 #[cfg(target_os = "macos")]

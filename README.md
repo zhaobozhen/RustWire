@@ -38,6 +38,7 @@ cargo build --release --locked -p rustwire-ui -p rustwire-glasswire
 - **网卡（⌘6）**每秒从系统 `IFMIB_IFALLDATA` 的 64 位收发计数器计算速率，分别列出物理网卡、回环、隧道和虚拟接口。第一次读取及计数器重置后显示未知。
 - **连接（⌘4）**在后台运行 `nettop -n` 获取 TCP、UDP 快照，禁用名称解析。切到「进程」看速率排行，单击进程或按 Enter 查看它当前的连接，Esc 返回。身份、套接字、计数或时间间隔无法核实时，速率显示未知。空格暂停画面刷新。
 - **应用图标**从本机确认的可执行文件或外层 `.app` 读取。列表、详情、反查筛选栏和曲线悬停排行复用内存缓存。辅助进程可以共用主应用图标，流量仍按原始路径区分。缺少路径或图标时保留通用符号。导入的 GlassWire 记录仅使用备份里的图标。
+- **主机（⌘3）**列出国旗与国家或地区，点击行可查看详情。私有地址、链路本地地址和 IPv6 本地唯一地址显示「局域网」，回环、共享、特殊及未知地址单独标识。归属地由内置的 [DB-IP IP to Country Lite](https://db-ip.com/db/download/ip-to-country-lite) 离线估算，使用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。不发送地址，不推断实际物理位置，不改写历史或导出。启动参数 `--hosts` 可直接打开主机页。
 - **图表**默认平滑连续采样段，保留峰值并在缺测处断开。在「设置 → 图表曲线」选择「原始」可查看未平滑的线条。悬停、选区、排行和 CSV 均使用原始数据。
 - **排行**的占比条用蓝色表示下载、青绿色表示上传。条长与右侧百分比都相对于当前统计范围的收发合计。按名称搜索不会改变分母。窄窗会优先保留数字列。
 - 图标、标题和搜索框在顶部居中。界面使用系统字体和统一的 G2 连续圆角。可在「设置 → 外观」选择浅色、深色或跟随系统。「界面动效」默认跟随系统的减弱动态效果偏好，也可以单独关闭。页面和面板使用非线性过渡，实时数值、拖动和悬停读数直接更新。
@@ -199,6 +200,7 @@ cat .local/qa-mac/tests.log
 用 `cargo run --release --locked -p rustwire-collector --example macos_observe -- 45` 在本机回环上核对双向 TCP、UDP 与网卡计数。请将这种受控传输与日常记录分开。界面回归另有以下模式。
 
 - `mac-processes`、`mac-sockets`、`mac-adapters` 和 `mac-fault` 使用合成数据，可检查布局、键盘和错误提示。
+- 在 `sample` 命令的输出目录后追加 `--regions`，用 `regions` 和 `region-detail` 核对不同地址、国旗、明细及收发量对账。地址只用作合成输入，不发起网络请求。
 - `motion` 在合成库中逐帧核对导航、图表高度、详情面板、日期选择器、反向切换和减弱动态效果。默认只保存代表帧，设 `RUSTWIRE_QA_FRAMES=1` 可导出 30 帧/秒的完整回放。使用固定时间点，不能当作实机帧率测试。
 - `readouts` 用同一合成窗口交替比较 120 组数字动效帧和静态帧的构建时间，覆盖相同读数、快速移动和关闭动画。仅计时 GPUI 帧构建，不含截图保存和显示器上屏。
 - `mac-icons` 使用合成进程和当前 QA 包自带的 RustWire 图标。将上面的 `--macos-app` 输入改成 `./target/qa/release` 并另选空输出，再从包内的 `Contents/MacOS/rustwire-desktop` 运行。该场景禁止读取桌面上其他应用的图标。
@@ -271,7 +273,7 @@ $checks
 
 在上面的静态 CRT 编译完成后，计算同一目标目录下 `rustwire-service.exe` 的 SHA256，设置 `$env:RUSTWIRE_BUNDLE_SERVICE_SHA256` 为该值，再运行相同的静态构建命令。确认第二次生成的服务文件哈希未变化。桌面端仅允许从编译时绑定的同版本程序中显式启动服务管理；不绑定该变量的普通开发构建不展示提权入口。
 
-先核对运行依赖版本与许可。将 [QUICKSTART.txt](docs/QUICKSTART.txt) 以 UTF-8 文本保存为 `快速开始.txt`，第三方许可文件命名为 `THIRD-PARTY-NOTICES.txt`。将三个二进制以 `RustWire.exe`、`RustWire-CLI.exe`、`RustWire-Service.exe` 命名，连同快速开始与第三方许可说明放入空白暂存目录。用 `cargo run --release --locked -p rustwire-package -- <暂存目录> <新文件.msi>` 打包。该工具只读取五个固定文件，使用 Windows 自带 MakeCab 和 Windows Installer API；单个 MSI 路径参数只做核验。附加整型测试版本只用于独立的 RustWireLifecycleCheck 产品，不能作正式安装包。
+先核对运行依赖版本与许可。将 [QUICKSTART.txt](docs/QUICKSTART.txt) 以 UTF-8 文本保存为 `快速开始.txt`，将 [离线 IP 地区数据许可](docs/IP_GEOLOCATION.txt) 追加到第三方声明，文件命名为 `THIRD-PARTY-NOTICES.txt`。将三个二进制以 `RustWire.exe`、`RustWire-CLI.exe`、`RustWire-Service.exe` 命名，连同快速开始与第三方许可说明放入空白暂存目录。用 `cargo run --release --locked -p rustwire-package -- <暂存目录> <新文件.msi>` 打包。该工具只读取五个固定文件，使用 Windows 自带 MakeCab 和 Windows Installer API；单个 MSI 路径参数只做核验。附加整型测试版本只用于独立的 RustWireLifecycleCheck 产品，不能作正式安装包。
 
 </details>
 

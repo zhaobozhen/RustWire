@@ -28,12 +28,14 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform_macos = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSView", "NSWindow", "NSMenu", "NSMenuItem", "NSWorkspace", "NSImage", "NSImageRep", "NSGraphicsContext", "objc2-core-graphics"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSDate", "NSDateFormatter", "NSString", "NSGeometry", "NSBundle"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSDate", "NSDateFormatter", "NSString", "NSGeometry", "NSBundle", "NSLocale"] }
 
 [target.'cfg(not(windows))'.dependencies]
 rustwire-ipc.workspace = true
 
 [dependencies]
+# Embedded DB-IP Lite only. Never enable the optional network client.
+utopia-geo = { version = "=0.1.1", default-features = false }
 image = { version = "0.25.10", default-features = false }
 gpui-component = "=1.1.0"
 gpui-kit-assets = "=1.1.0"

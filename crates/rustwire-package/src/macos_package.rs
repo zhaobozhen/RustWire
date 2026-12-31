@@ -273,7 +273,13 @@ fn assemble_app(cli: &Cli, dest_parent: &Path) -> Result<PathBuf> {
     fs::write(contents.join("Info.plist"), info_plist(&v))?;
     write_icns(&resources.join("AppIcon.icns"))?;
     fs::write(resources.join("快速开始.txt"), guide)?;
-    fs::write(resources.join("THIRD-PARTY-NOTICES.txt"), notices_text)?;
+    let geo = include_str!("../../../docs/IP_GEOLOCATION.txt");
+    let mut notices = notices_text;
+    if !notices.contains(geo.trim()) {
+        notices.push_str("\n\n");
+        notices.push_str(geo);
+    }
+    fs::write(resources.join("THIRD-PARTY-NOTICES.txt"), notices)?;
     run_checked(
         Command::new("/usr/bin/plutil")
             .arg("-lint")

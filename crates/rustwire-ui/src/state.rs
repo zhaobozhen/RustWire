@@ -75,6 +75,8 @@ pub enum NavigatorDrag {
 }
 
 pub struct Desktop {
+    #[cfg(target_os = "macos")]
+    pub start_page: Option<Page>,
     pub motion: crate::motion::Motion,
     pub readouts: [crate::readout::Readout; 2],
     pub page: Page,
@@ -98,6 +100,7 @@ pub struct Desktop {
     pub transfer: Transfer,
     pub filter: Filter,
     pub view: Arc<View>,
+    pub regions: Vec<crate::regions::Region>,
     pub brand: Arc<RenderImage>,
     pub icons: std::collections::HashMap<i64, Arc<RenderImage>>,
     pub live_icons: crate::live_icons::LiveIcons,
@@ -188,6 +191,8 @@ impl Desktop {
         .detach();
 
         let mut s = Self {
+            #[cfg(target_os = "macos")]
+            start_page: None,
             page: Page::History,
             motion: Default::default(),
             readouts: Default::default(),
@@ -211,6 +216,7 @@ impl Desktop {
             transfer: Transfer::Idle,
             filter: Filter::default(),
             view: Arc::default(),
+            regions: Vec::new(),
             brand: Arc::new(RenderImage::new([image::Frame::new(
                 image::RgbaImage::from_raw(
                     48,
@@ -357,6 +363,7 @@ impl Desktop {
                             if !matches!(s.page, Page::Connections | Page::Adapters) {
                                 s.page = Page::Settings;
                             }
+                            s.regions.clear();
                             s.view = Arc::default();
                             s.overview = Arc::default();
                             s.query_stop.store(true, Ordering::Relaxed);
@@ -377,6 +384,12 @@ impl Desktop {
                         s.toggle_recording(w, cx);
                     }
                     s.watch(w, cx);
+                    if let Some(page) = s.start_page.take() {
+                        s.change_page(page, w, cx);
+                        if page == Page::Connections {
+                            s.show_processes(w, cx);
+                        }
+                    }
                 }
                 cx.notify()
             });
@@ -410,6 +423,7 @@ impl Desktop {
         self.probe.clear();
         self.hover = None;
         self.overview = Arc::default();
+        self.regions.clear();
         self.view = Arc::default();
         self.current = Some(b);
         self.calendar = Default::default();
@@ -620,7 +634,17 @@ impl Desktop {
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            Some(path.data(&f, &stop))
+            Some(path.data(&f, &stop).map(|view| {
+                let regions = if f.hosts {
+                    view.rows
+                        .iter()
+                        .map(|entry| crate::regions::Region::for_entry(&path, entry))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (view, regions)
+            }))
         });
         cx.spawn(async move |this, cx| {
             let Some(result) = task.await else { return };
@@ -630,7 +654,7 @@ impl Desktop {
                 }
                 s.busy = false;
                 match result {
-                    Ok(mut view) => {
+                    Ok((mut view, regions)) => {
                         s.monitor.delayed = false;
                         for (_, old) in s.icons.drain() {
                             cx.drop_image(old, None)
@@ -644,6 +668,7 @@ impl Desktop {
                             }
                         }
                         s.view = Arc::new(view);
+                        s.regions = regions;
                         s.refresh_live_icons(cx);
                         s.refresh_probe(cx);
                         if !s.monitor.follow {
@@ -669,6 +694,7 @@ impl Desktop {
                         }
                         s.probe.clear();
                         s.error = text::query_error(e);
+                        s.regions.clear();
                         s.view = Arc::default()
                     }
                 }
