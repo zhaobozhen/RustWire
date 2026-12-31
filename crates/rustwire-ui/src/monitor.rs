@@ -258,7 +258,10 @@ struct Sampler {
 #[cfg(windows)]
 fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     let msg = match call(Request::Subscribe { after }) {
-        Ok(Reply::Status(s)) => return (s, String::new()),
+        Ok(Reply::Status(s)) => {
+            *local = AdapterMonitor::default();
+            return (s, String::new());
+        }
         Ok(_) => common::PROTOCOL_INCOMPATIBLE,
         Err(e) => {
             if let Some(os) = e.downcast_ref::<std::io::Error>() {
@@ -282,7 +285,7 @@ fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
             {
                 Vec::new()
             } else {
-                local.sample().unwrap_or_default()
+                local.sample_rates().unwrap_or_default()
             },
             ..Default::default()
         },

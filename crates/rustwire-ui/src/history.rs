@@ -489,8 +489,7 @@ fn merge_rows(
         let by_service = f.hosts && crate::services::is_service_search(&term);
         let kind = crate::endpoints::Kind::search(&term).filter(|_| f.hosts);
         merged.retain(|e| {
-            e.name.to_lowercase().contains(&term)
-                || e.detail.to_lowercase().contains(&term)
+            e.matches_text(&term)
                 || (by_service && crate::regions::matches_service(e, &term))
                 || kind.is_some_and(|k| {
                     matches!(identity(e), Some(Identity::Ip(ip))

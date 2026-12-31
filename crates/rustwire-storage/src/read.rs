@@ -103,7 +103,7 @@ impl Reader {
             |r| r.get(0),
         )?;
         let mut apps = self.db.prepare("SELECT name,path FROM apps WHERE id=?")?;
-        let mut aliases=self.db.prepare("SELECT name,max(seen) FROM aliases WHERE host=? AND seen>=? AND seen<? GROUP BY name ORDER BY max(seen) DESC,name LIMIT 16")?;
+        let mut aliases=self.db.prepare("SELECT name,seen FROM aliases WHERE host=? AND seen>=? AND seen<? ORDER BY name,seen LIMIT 2049")?;
         let mut gaps = self
             .db
             .prepare("SELECT EXISTS(SELECT 1 FROM gaps WHERE end>? AND start<?)")?;
@@ -114,6 +114,7 @@ impl Reader {
         )?;
         let mut rows = stmt.query(params![a, z, page.offset])?;
         let mut out = Page::default();
+        let mut emitted = HashSet::new();
         let mut n = 0;
         let mut bytes = 0;
         while let Some(r) = rows.next()? {
@@ -139,10 +140,17 @@ impl Reader {
                 row.tx = r.get(8)?;
                 let host: Vec<u8> = r.get(4)?;
                 row.host = blob_ip(&host);
-                if row.host.is_some() {
+                if let Some(ip) = row.host
+                    && !(row.t < cut && row.protocol == Some(6) && row.rx > 0 && row.tx == 0)
+                    && emitted.insert(ip)
+                {
                     row.aliases = aliases
                         .query_map(params![host, a - 300, z], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<rusqlite::Result<_>>()?;
+                    ensure!(
+                        row.aliases.len() <= 2048,
+                        "单一地址的域名事件过多，已保留上次同步"
+                    );
                 }
                 bytes += row.path.len()
                     + row.name.len()
@@ -445,10 +453,7 @@ impl Reader {
                     row.host = Some(raw);
                 }
             }
-            if needle.is_empty()
-                || row.name.to_lowercase().contains(&needle)
-                || row.detail.to_lowercase().contains(&needle)
-            {
+            if row.matches_text(&needle) {
                 entries.push(row)
             }
         }

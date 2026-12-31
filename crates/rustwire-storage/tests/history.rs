@@ -174,6 +174,7 @@ fn time_scoped_dns_is_a_candidate_not_a_replacement_for_an_ip() {
     let ip = t.flows[0].endpoints.remote.ip();
     for (name, seen) in [
         ("alpha.example", T - 2),
+        ("alpha.example", T - 1),
         ("beta.example", T - 5),
         ("irrelevant.example", T - 500),
     ] {
@@ -198,6 +199,33 @@ fn time_scoped_dns_is_a_candidate_not_a_replacement_for_an_ip() {
         assert!(view.rows[0].detail.contains(field))
     }
     assert!(!view.rows[0].detail.contains("irrelevant"));
+    assert!(
+        reader
+            .query(&Filter {
+                search: "dns".into(),
+                ..f.clone()
+            })
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    let page = reader
+        .export_page(&rustwire_core::replication::ReadPage {
+            start: T,
+            end: T + 1,
+            offset: 0,
+            epoch: 0,
+            revision: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        page.rows[0]
+            .aliases
+            .iter()
+            .filter(|(name, _)| name == "alpha.example")
+            .count(),
+        2
+    );
     let bare = reader
         .query(&Filter {
             start: T + 600,

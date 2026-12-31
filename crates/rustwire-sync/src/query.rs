@@ -101,6 +101,7 @@ impl Replica {
         a: i64,
         z: i64,
         stop: &AtomicBool,
+        mut candidates: impl FnMut(&Flow),
         mut row: impl FnMut(&Flow) -> Result<()>,
     ) -> Result<()> {
         let mut session = Session::new(&self.profile, stop)?;
@@ -125,6 +126,9 @@ impl Replica {
                 for item in &rows {
                     check(stop)?;
                     proof.append(item)?;
+                    if !item.names.is_empty() {
+                        candidates(item);
+                    }
                     if item.t < z && item.t + item.step > a {
                         row(item)?;
                     }
@@ -185,68 +189,77 @@ impl Replica {
             add(&mut p.bytes_out, b.bytes_out)?;
             Ok(())
         };
-        self.visit(a, z, stop, |r| {
-            if previous != Some(r.t) {
-                push(&mut view, &bucket, elapsed)?;
-                if r.t > last_end {
-                    gap(&mut view, last_end, r.t, "无记录");
-                }
-                if r.partial {
-                    gap(&mut view, r.t, r.t + r.step, "部分记录");
-                }
-                last_end = r.t + r.step;
-                previous = Some(r.t);
-                view.range.0 = view.range.0.min(r.t);
-                view.range.1 = view.range.1.max(last_end);
-                bucket = Sample {
-                    time: r.t,
-                    end: last_end,
-                    observed: r.observed,
-                    intervals: 1,
-                    ..Default::default()
-                };
-                elapsed = r.elapsed_us;
-                view.covered += r.observed;
-                view.max_step = view.max_step.max(r.step);
-            }
-            if !selected(r, f) || r.app.is_none() {
-                return Ok(());
-            }
-            add(&mut bucket.bytes_in, r.rx)?;
-            add(&mut bucket.bytes_out, r.tx)?;
-            add(&mut view.rx, r.rx)?;
-            add(&mut view.tx, r.tx)?;
-            let key = if f.hosts {
-                (None, r.ip.map(ip_blob))
-            } else {
-                (r.app, None)
-            };
-            if let Some(ip) = &key.1
-                && !r.names.is_empty()
-            {
-                let aliases = names.entry(ip.clone()).or_default();
-                for (name, time) in &r.names {
-                    if time.is_none_or(|t| t >= a - 300 && t < z) {
-                        let seen = aliases.entry(name.clone()).or_default();
-                        *seen = (*seen).max(*time);
+        self.visit(
+            a,
+            z,
+            stop,
+            |r| {
+                // Timed DNS events belong to the IP and segment, not to the
+                // particular traffic row carrying them over the wire.
+                if f.hosts
+                    && let Some(ip) = r.ip
+                {
+                    let aliases = names.entry(ip_blob(ip)).or_default();
+                    for (name, time) in &r.names {
+                        if time.is_none_or(|t| t >= a - 300 && t < z) {
+                            let seen = aliases.entry(name.clone()).or_default();
+                            *seen = (*seen).max(*time);
+                        }
                     }
                 }
-            }
-            let e = entries.entry(key.clone()).or_insert_with(|| Entry {
-                name: if f.hosts {
-                    r.ip.map_or_else(|| "未记录".into(), |ip| ip.to_string())
+            },
+            |r| {
+                if previous != Some(r.t) {
+                    push(&mut view, &bucket, elapsed)?;
+                    if r.t > last_end {
+                        gap(&mut view, last_end, r.t, "无记录");
+                    }
+                    if r.partial {
+                        gap(&mut view, r.t, r.t + r.step, "部分记录");
+                    }
+                    last_end = r.t + r.step;
+                    previous = Some(r.t);
+                    view.range.0 = view.range.0.min(r.t);
+                    view.range.1 = view.range.1.max(last_end);
+                    bucket = Sample {
+                        time: r.t,
+                        end: last_end,
+                        observed: r.observed,
+                        intervals: 1,
+                        ..Default::default()
+                    };
+                    elapsed = r.elapsed_us;
+                    view.covered += r.observed;
+                    view.max_step = view.max_step.max(r.step);
+                }
+                if !selected(r, f) || r.app.is_none() {
+                    return Ok(());
+                }
+                add(&mut bucket.bytes_in, r.rx)?;
+                add(&mut bucket.bytes_out, r.tx)?;
+                add(&mut view.rx, r.rx)?;
+                add(&mut view.tx, r.tx)?;
+                let key = if f.hosts {
+                    (None, r.ip.map(ip_blob))
                 } else {
-                    r.name.clone()
-                },
-                app: key.0,
-                host: key.1,
-                ..Default::default()
-            });
-            add(&mut e.rx, r.rx)?;
-            add(&mut e.tx, r.tx)?;
-            ensure!(entries.len() <= 500_000, "对象过多，请缩小范围");
-            Ok(())
-        })?;
+                    (r.app, None)
+                };
+                let e = entries.entry(key.clone()).or_insert_with(|| Entry {
+                    name: if f.hosts {
+                        r.ip.map_or_else(|| "未记录".into(), |ip| ip.to_string())
+                    } else {
+                        r.name.clone()
+                    },
+                    app: key.0,
+                    host: key.1,
+                    ..Default::default()
+                });
+                add(&mut e.rx, r.rx)?;
+                add(&mut e.tx, r.tx)?;
+                ensure!(entries.len() <= 500_000, "对象过多，请缩小范围");
+                Ok(())
+            },
+        )?;
         push(&mut view, &bucket, elapsed)?;
         if last_end < z {
             gap(&mut view, last_end, z, "无记录");
@@ -258,6 +271,9 @@ impl Replica {
             {
                 let mut ordered = aliases.into_iter().collect::<Vec<_>>();
                 ordered.sort_by_key(|(_, stamp)| std::cmp::Reverse(*stamp));
+                if ordered.iter().all(|(_, time)| time.is_some()) {
+                    ordered.truncate(16);
+                }
                 e.detail = ordered
                     .into_iter()
                     .map(|(name, time)| {
@@ -274,10 +290,7 @@ impl Replica {
                     .collect::<Vec<_>>()
                     .join(" / ");
             }
-            if q.is_empty()
-                || e.name.to_lowercase().contains(&q)
-                || e.detail.to_lowercase().contains(&q)
-            {
+            if e.matches_text(&q) {
                 view.rows.push(e);
             }
         }
@@ -327,6 +340,7 @@ impl Replica {
             f.start,
             if f.end == 0 { self.bounds().1 } else { f.end },
             stop,
+            |_| {},
             |r| {
                 if r.app.is_none()
                     || !selected(r, f)

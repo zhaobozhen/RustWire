@@ -347,6 +347,52 @@ fn incremental_scale_and_cancel_do_not_republish_unchanged_hours() -> Result<()>
 }
 
 #[test]
+fn dns_events_are_filtered_before_dedup_even_when_carrier_row_is_outside_selection() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut a = join(tmp.path(), "a", &folder(tmp.path()), &random_id()?, true)?;
+    a.set_publishing(true)?;
+    let stop = AtomicBool::new(false);
+    let r = a
+        .sync(&stop, |w| {
+            w.range("windows", 1, 0, 3600, "1", |sink| {
+                let mut first = row(1, 1);
+                first.aliases = vec![
+                    ("example.test".into(), Some(60)),
+                    ("example.test".into(), Some(2400)),
+                ];
+                sink(first)?;
+                let mut next = row(70, 9);
+                next.aliases.clear();
+                sink(next)
+            })?;
+            w.commit(true)
+        })?
+        .remove(0);
+    let f = Filter {
+        hosts: true,
+        width: 100,
+        start: 60,
+        end: 300,
+        ..Default::default()
+    };
+    let v = r.query(&f, &stop)?;
+    assert_eq!(v.rx, 9);
+    assert!(v.rows[0].detail.starts_with("example.test · 系统 DNS"));
+    assert!(
+        r.query(
+            &Filter {
+                search: "dns".into(),
+                ..f
+            },
+            &stop
+        )?
+        .rows
+        .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
 fn closed_intervals_and_bad_input_fail_closed() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let target = folder(tmp.path());

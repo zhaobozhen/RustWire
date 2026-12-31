@@ -39,6 +39,24 @@ pub struct Entry {
     pub contributions: Vec<Contribution>,
 }
 
+impl Entry {
+    /// Timestamp/source annotations are display-only, not endpoint names.
+    pub fn matches_text(&self, lower: &str) -> bool {
+        if lower.is_empty() || self.name.to_lowercase().contains(lower) {
+            return true;
+        }
+        if self.host.is_none() {
+            return self.app.is_some() && self.detail.to_lowercase().contains(lower);
+        }
+        self.detail.split(" / ").any(|part| {
+            part.split_once(" · 系统 DNS ")
+                .map_or(part, |(name, _)| name)
+                .to_lowercase()
+                .contains(lower)
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Contribution {
     /// None denotes the local recording; imported IDs are batch-local.

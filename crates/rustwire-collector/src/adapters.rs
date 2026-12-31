@@ -3,7 +3,20 @@ use std::{collections::HashMap, io, ptr::null_mut};
 use windows_sys::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
 
 #[derive(Default)]
-pub struct AdapterMonitor(HashMap<u64, Bytes>);
+pub struct AdapterMonitor(HashMap<u64, Bytes>, Option<std::time::Instant>);
+
+// Only the desktop fallback displays instantaneous rates. The collector
+// persists integer deltas and must not normalize them to a synthetic second.
+fn per_second(bytes: Bytes, dt: std::time::Duration) -> Option<Bytes> {
+    if !(500..=2000).contains(&dt.as_millis()) {
+        return None;
+    }
+    let rate = |n: u64| (n as f64 / dt.as_secs_f64()).round() as u64;
+    Some(Bytes {
+        rx: rate(bytes.rx),
+        tx: rate(bytes.tx),
+    })
+}
 
 pub(crate) fn name(wide: &[u16]) -> String {
     String::from_utf16_lossy(&wide[..wide.iter().position(|c| *c == 0).unwrap_or(wide.len())])
@@ -23,6 +36,20 @@ impl Drop for Table {
     }
 }
 impl AdapterMonitor {
+    pub fn sample_rates(&mut self) -> io::Result<Vec<Interface>> {
+        let now = std::time::Instant::now();
+        let elapsed = self
+            .1
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last));
+        let mut rows = self.sample()?;
+        for row in &mut rows {
+            let speed = elapsed.and_then(|dt| per_second(row.bytes, dt));
+            row.valid &= speed.is_some();
+            row.bytes = speed.unwrap_or_default();
+        }
+        Ok(rows)
+    }
     pub fn sample(&mut self) -> io::Result<Vec<Interface>> {
         let mut ptr = null_mut();
         // SAFETY: GetIfTable2 returns a variable-length system allocated array.
@@ -70,6 +97,14 @@ impl AdapterMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_skips_stalls_and_normalizes_jitter() {
+        let b = Bytes { rx: 150, tx: 30 };
+        let rate = |ms| per_second(b, std::time::Duration::from_millis(ms));
+        assert_eq!(rate(1500), Some(Bytes { rx: 100, tx: 20 }));
+        assert_eq!(rate(600_000), None);
+        assert_eq!(rate(0), None);
+    }
     #[test]
     fn reset_is_not_a_giant_upload() {
         let before = Bytes { rx: 8, tx: 900 };

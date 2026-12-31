@@ -180,8 +180,9 @@ pub(super) fn publish(
                     1,
                     a,
                     end,
-                    &format!("{}:{revision}", meta.epoch),
+                    &format!("dns-events:{}:{revision}", meta.epoch),
                     |emit| {
+                        let mut named = std::collections::HashSet::new();
                         let mut page = ReadPage {
                             start: a,
                             end,
@@ -193,7 +194,10 @@ pub(super) fn publish(
                             let Reply::SyncPage(data) = service(Some(&page))? else {
                                 anyhow::bail!("历史协议不匹配")
                             };
-                            for row in data.rows {
+                            for mut row in data.rows {
+                                if !row.aliases.is_empty() && !named.insert(row.host) {
+                                    row.aliases.clear();
+                                }
                                 emit(row)?;
                             }
                             let Some(next) = data.next else { break };
