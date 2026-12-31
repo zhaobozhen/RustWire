@@ -27,12 +27,13 @@ mod imp {
     use gpui::{prelude::*, *};
     use gpui_kit_assets::IconName as I;
     use rustwire_core::observation::TrafficKind;
-    use rustwire_service::recording::{History, Problem, Recorder, State};
+    use rustwire_service::recording::{History, Peer, Problem, Recorder, State};
 
     #[derive(Default)]
     pub struct Recording {
         pub requested: bool,
         pub job: Option<Recorder>,
+        pub peer: bool,
         pub latest: State,
         pub pending: bool,
     }
@@ -42,7 +43,18 @@ mod imp {
             self.job.is_some() && !self.latest.finished
         }
 
+        pub fn tracking(&self) -> bool {
+            self.peer || self.active()
+        }
+
         pub fn fresh(&self) -> bool {
+            if self.peer {
+                return self
+                    .latest
+                    .committed
+                    .as_ref()
+                    .is_some_and(|p| (0..=2).contains(&(rustwire_core::now() - p.bounds.1)));
+            }
             self.active()
                 && self
                     .latest
@@ -54,6 +66,14 @@ mod imp {
         pub fn message(&self) -> String {
             if let Some(problem) = self.latest.problem {
                 return text::problem(problem).into();
+            }
+            if self.peer {
+                return if self.fresh() {
+                    text::READ_ONLY
+                } else {
+                    text::WAITING
+                }
+                .into();
             }
             if !self.active() {
                 return text::RECORDING_OFF.into();
@@ -69,6 +89,7 @@ mod imp {
 
         pub fn stop(&mut self) {
             self.job = None;
+            self.peer = false;
             self.pending = false;
             self.latest.observation = None;
             self.latest.committed = None;
@@ -95,6 +116,95 @@ mod imp {
     }
 
     impl Desktop {
+        pub(crate) fn peer_watch(&self) -> Option<(History, bool)> {
+            let record = &self.monitor.record;
+            if self.loading
+                || self.monitor.stopped
+                || self.library.root.as_os_str().is_empty()
+                || record.active()
+            {
+                return None;
+            }
+            Some((History::in_library(&self.library.root), record.peer))
+        }
+
+        pub(crate) fn receive_peer(
+            &mut self,
+            result: anyhow::Result<Peer>,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if self.loading || self.monitor.stopped || self.monitor.record.active() {
+                return;
+            }
+            let record = &mut self.monitor.record;
+            let peer = match result {
+                Ok(peer) => peer,
+                Err(_) if record.peer => {
+                    record.latest.committed = None;
+                    record.latest.problem = Some(Problem::ReadHistory);
+                    cx.notify();
+                    return;
+                }
+                Err(_) => return,
+            };
+            if !record.peer && !peer.occupied {
+                return;
+            }
+            let joining = !record.peer;
+            let previous = record.latest.bounds;
+            record.peer = peer.occupied;
+            if let Some(commit) = &peer.latest {
+                record.latest.bounds = Some(commit.bounds);
+            }
+            record.latest.problem = None;
+            record.latest.committed = peer.latest.filter(|_| peer.occupied);
+            let Some(bounds) = record.latest.bounds else {
+                cx.notify();
+                return;
+            };
+            if self.current.is_none() && matches!(self.transfer, Transfer::Idle) {
+                self.activate(
+                    Batch::recorded(&self.library.root, bounds, TrafficKind::External),
+                    window,
+                    cx,
+                );
+            } else if self.is_native() {
+                if joining
+                    && previous.is_some_and(|(_, end)| end == self.filter.end)
+                    && self.preset > 0
+                    && self.preset <= 21_600
+                    && self.pinned.is_none()
+                    && self.selected.is_none()
+                    && self.scope.is_none()
+                    && !self.custom
+                {
+                    self.monitor.follow = true;
+                }
+                if !peer.occupied {
+                    // Catch the final commit, then freeze at the last confirmed range.
+                    if self.monitor.follow
+                        && !self.busy
+                        && self.pinned.is_none()
+                        && self.selected.is_none()
+                        && !self.custom
+                        && self.filter.end < bounds.1
+                    {
+                        let start = if self.preset > 0 {
+                            (bounds.1 - self.preset).max(bounds.0)
+                        } else {
+                            self.filter.start.max(bounds.0)
+                        };
+                        if start < bounds.1 {
+                            self.advance_live((start, bounds.1), cx);
+                        }
+                    }
+                    self.monitor.follow = false;
+                }
+            }
+            cx.notify();
+        }
+
         // Select a data source independently from the page. Opening directly
         // on Processes must still make already recorded history accessible.
         pub(crate) fn preferred_history(
@@ -103,7 +213,7 @@ mod imp {
             explicit: bool,
         ) -> Option<Batch> {
             let record = &mut self.monitor.record;
-            if !record.active() {
+            if !record.tracking() {
                 record.latest.bounds = self.library.observed_bounds;
                 if self.library.observation_error {
                     record.latest.problem = Some(Problem::ReadHistory);
@@ -124,6 +234,10 @@ mod imp {
         }
 
         pub(crate) fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            if self.monitor.record.peer {
+                self.toast(text::PEER_HINT, cx);
+                return;
+            }
             if self.monitor.record.active() {
                 self.monitor.record.stop();
                 self.monitor.follow = false;
@@ -211,7 +325,7 @@ mod imp {
                 cx,
             );
             self.page = Page::History;
-            self.monitor.follow = self.monitor.record.active();
+            self.monitor.follow = self.monitor.record.tracking();
             self.focus.focus(window, cx);
             self.save(cx);
             cx.notify()
@@ -306,28 +420,32 @@ mod imp {
                         .text_size(px(12.))
                         .child(if stopped {
                             text::STOPPED_HINT
+                        } else if monitor.record.peer {
+                            text::PEER_HINT
                         } else {
                             text::RECORDING_HINT
                         }),
                 );
             let record = &monitor.record;
-            let mut controls = row().gap(px(6.)).child(
-                (if record.active() {
-                    palette
-                        .secondary("toggle-recording")
-                        .text_color(palette.warning)
-                } else {
-                    palette.primary("toggle-recording")
-                })
-                .child(if record.active() {
-                    text::STOP_RECORDING
-                } else {
-                    text::START_RECORDING
-                })
-                .on_click(
-                    cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
-                ),
-            );
+            let mut controls = row().gap(px(6.)).when(!record.peer, |line| {
+                line.child(
+                    (if record.active() {
+                        palette
+                            .secondary("toggle-recording")
+                            .text_color(palette.warning)
+                    } else {
+                        palette.primary("toggle-recording")
+                    })
+                    .child(if record.active() {
+                        text::STOP_RECORDING
+                    } else {
+                        text::START_RECORDING
+                    })
+                    .on_click(
+                        cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
+                    ),
+                )
+            });
             if record.latest.bounds.is_some() {
                 for kind in TrafficKind::ALL {
                     let active = self.current.as_ref().is_some_and(|batch| matches!(batch.origin, Origin::Observed(_, current) if current == kind));

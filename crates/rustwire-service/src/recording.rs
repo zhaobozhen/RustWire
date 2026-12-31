@@ -1,5 +1,5 @@
 use rustwire_collector::macos::{MacObserver, Observation};
-pub use rustwire_storage::observed::{History, Progress};
+pub use rustwire_storage::observed::{History, Peer, Progress};
 use std::{
     io,
     sync::{

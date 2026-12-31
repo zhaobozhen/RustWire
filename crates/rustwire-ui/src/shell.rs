@@ -86,7 +86,7 @@ impl Desktop {
             Page::Settings | Page::Events | Page::Adapters | Page::Connections
         ) && self.current.is_some();
         #[cfg(target_os = "macos")]
-        let show_follow = self.monitor.record.active()
+        let show_follow = self.monitor.record.tracking()
             || self
                 .current
                 .as_ref()
@@ -259,7 +259,7 @@ impl Desktop {
         let live = live && {
             #[cfg(target_os = "macos")]
             {
-                self.monitor.record.active()
+                self.monitor.record.tracking()
             }
             #[cfg(windows)]
             {

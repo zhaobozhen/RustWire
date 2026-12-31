@@ -239,6 +239,15 @@ fn sample(_after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     )
 }
 
+#[derive(Default)]
+struct Sampler {
+    adapters: AdapterMonitor,
+    #[cfg(target_os = "macos")]
+    watch: Option<(rustwire_service::recording::History, bool)>,
+    #[cfg(target_os = "macos")]
+    peer: Option<Result<rustwire_service::recording::Peer>>,
+}
+
 #[cfg(windows)]
 fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
     let msg = match call(Request::Subscribe { after }) {
@@ -301,12 +310,23 @@ impl Desktop {
         if !qa {
             self.monitor.tray = crate::tray::Tray::attach(w)
         }
+        let mut local = Sampler {
+            #[cfg(target_os = "macos")]
+            watch: self.peer_watch(),
+            ..Default::default()
+        };
         self.monitor.subscription = Some(cx.spawn_in(w, async move |this, cx| {
-            let mut local = AdapterMonitor::default();
             let mut after = 0;
             loop {
                 let job = cx.background_spawn(async move {
-                    let (status, err) = sample(after, &mut local);
+                    let (status, err) = sample(after, &mut local.adapters);
+                    #[cfg(target_os = "macos")]
+                    {
+                        local.peer = local
+                            .watch
+                            .as_ref()
+                            .map(|(history, was_occupied)| history.peer(*was_occupied));
+                    }
                     (status, err, local)
                 });
                 let (status, err, returned) = job.await;
@@ -314,7 +334,17 @@ impl Desktop {
                 let retry = !err.is_empty() || status.generation == after;
                 after = status.generation;
                 if this
-                    .update_in(cx, |s, w, cx| s.refresh_monitor(status, err, w, cx))
+                    .update_in(cx, |s, w, cx| {
+                        #[cfg(target_os = "macos")]
+                        if let Some(result) = local.peer.take() {
+                            s.receive_peer(result, w, cx);
+                        }
+                        s.refresh_monitor(status, err, w, cx);
+                        #[cfg(target_os = "macos")]
+                        {
+                            local.watch = s.peer_watch();
+                        }
+                    })
                     .is_err()
                 {
                     break;

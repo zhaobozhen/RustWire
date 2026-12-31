@@ -120,6 +120,102 @@ async fn check(
     writeln!(report, "FAIL {name}").unwrap();
 }
 
+pub(super) async fn follow_peer(
+    cx: &mut AsyncWindowContext,
+    entity: &Entity<Desktop>,
+    folder: &std::path::Path,
+) -> String {
+    let mut report = String::new();
+    check(
+        cx,
+        entity,
+        &mut report,
+        "second desktop follows the other writer",
+        |s| {
+            s.monitor.record.peer
+                && !s.monitor.record.active()
+                && s.monitor.ok()
+                && s.monitor.follow
+                && s.is_native()
+                && !s.busy
+                && s.view.covered > 0
+        },
+    )
+    .await;
+    let first = cx.update(|_, app| entity.read(app).view.range.1).unwrap();
+    check(
+        cx,
+        entity,
+        &mut report,
+        "read-only history advances after commit",
+        |s| {
+            s.view.range.1 > first
+                && s.error.is_empty()
+                && !s.busy
+                && s.monitor.record.latest.committed.is_some()
+        },
+    )
+    .await;
+    let paused = cx
+        .update(|w, app| {
+            entity.update(app, |s, cx| {
+                s.toggle_recording(w, cx);
+                s.monitor.follow = false;
+                s.view.range.1
+            })
+        })
+        .unwrap();
+    check(
+        cx,
+        entity,
+        &mut report,
+        "pausing this desktop does not stop the writer",
+        |s| {
+            s.monitor.record.peer
+                && !s.monitor.record.active()
+                && s.view.range.1 == paused
+                && s.monitor
+                    .record
+                    .latest
+                    .bounds
+                    .is_some_and(|(_, end)| end > paused)
+        },
+    )
+    .await;
+    cx.update(|_, app| entity.update(app, |s, cx| s.preset(300, cx)))
+        .unwrap();
+    check(
+        cx,
+        entity,
+        &mut report,
+        "jump to the latest confirmed range",
+        |s| s.monitor.follow && !s.busy && s.view.range.1 > paused,
+    )
+    .await;
+    std::fs::write(folder.join("reader-ready"), "ready").unwrap();
+    check(
+        cx,
+        entity,
+        &mut report,
+        "writer exit freezes the final commit without takeover",
+        |s| {
+            !s.monitor.record.peer
+                && !s.monitor.record.active()
+                && !s.monitor.follow
+                && !s.monitor.ok()
+                && !s.busy
+                && s.error.is_empty()
+                && s.monitor
+                    .record
+                    .latest
+                    .bounds
+                    .is_some_and(|(_, end)| end == s.view.range.1)
+        },
+    )
+    .await;
+    report
+}
+
 pub(super) async fn recording(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {
     use rustwire_core::observation::TrafficKind;
     let mut report = String::new();

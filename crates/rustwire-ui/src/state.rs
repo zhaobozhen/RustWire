@@ -753,7 +753,7 @@ impl Desktop {
         if let Some(b) = &self.current {
             self.monitor.follow = self.is_native() && seconds > 0 && seconds <= 21_600;
             #[cfg(target_os = "macos")]
-            if !self.monitor.record.active() {
+            if !self.monitor.record.tracking() {
                 self.monitor.follow = false;
             }
             self.preset = seconds;

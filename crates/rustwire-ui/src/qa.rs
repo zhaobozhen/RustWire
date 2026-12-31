@@ -24,11 +24,28 @@ pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
         anyhow::ensure!(
             !scene.starts_with("service-")
                 && (!scene.starts_with("live")
-                    || matches!(scene.as_str(), "live-mac" | "live-mac-record")),
+                    || matches!(
+                        scene.as_str(),
+                        "live-mac" | "live-mac-record" | "live-mac-peer"
+                    )),
             "该联调场景需要 Windows 后台"
         );
         if scene == "live-mac" {
             check_fixture(root)?;
+        }
+        if scene == "live-mac-peer" {
+            let tmp = env::temp_dir().canonicalize()?;
+            let parent = root.parent().and_then(|p| p.canonicalize().ok());
+            anyhow::ensure!(
+                root.file_name().is_some_and(|name| name == "Library")
+                    && !root.is_symlink()
+                    && root.join("Observations/intervals.sqlite").is_file()
+                    && parent.is_some_and(|p| p.parent() == Some(tmp.as_path())
+                        && p.file_name()
+                            .and_then(|v| v.to_str())
+                            .is_some_and(|n| n.starts_with("rustwire-pair-"))),
+                "只读跟随验证需要独立临时观测库"
+            );
         }
         if scene == "live-mac-record" {
             anyhow::ensure!(
@@ -474,6 +491,11 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             #[cfg(target_os = "macos")]
             if scene == "live-mac-record" {
                 let report = macos::recording(cx, &entity).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
+            #[cfg(target_os = "macos")]
+            if scene == "live-mac-peer" {
+                let report = macos::follow_peer(cx, &entity, &folder).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
             #[cfg(target_os = "macos")]

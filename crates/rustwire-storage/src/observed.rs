@@ -59,6 +59,14 @@ pub struct Progress {
     pub elapsed_us: i64,
 }
 
+/// A reader never takes ownership of recording. Even the last frame after a
+/// writer exits must be read from one committed database transaction.
+#[derive(Debug, Default)]
+pub struct Peer {
+    pub occupied: bool,
+    pub latest: Option<Progress>,
+}
+
 impl Progress {
     pub fn rates(&self, kind: TrafficKind) -> Option<[f64; 2]> {
         let bytes = self.totals[kind as usize - 1]?;
@@ -129,33 +137,56 @@ impl History {
         Ok(file)
     }
 
+    fn local_dir(&self) -> Result<File> {
+        validate_path(&self.root)?;
+        let guard = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&self.root)?;
+        let mut stats = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+        ensure!(
+            unsafe { libc::fstatfs(guard.as_raw_fd(), stats.as_mut_ptr()) } == 0
+                && unsafe { stats.assume_init() }.f_flags & libc::MNT_LOCAL as u32 != 0,
+            "观测库必须位于本机"
+        );
+        Ok(guard)
+    }
+
     pub fn writer(&self) -> Result<Writer> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.root)?;
         let path = self.path()?;
-        let exclusive = File::options()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(&self.root)?;
-        let mut stats = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-        ensure!(
-            unsafe { libc::fstatfs(exclusive.as_raw_fd(), stats.as_mut_ptr()) } == 0
-                && unsafe { stats.assume_init() }.f_flags & libc::MNT_LOCAL as u32 != 0,
-            "观测库必须位于本机"
-        );
-        exclusive.try_lock().context("已有窗口正在写入本机观测库")?;
-        let file = File::options()
-            .create(true)
-            .truncate(false)
+        let exclusive = self.local_dir()?;
+        // Give short-lived shared lock probes a chance to leave. This runs
+        // on the writer thread, never on a view or query worker.
+        if let Err(error) = exclusive.try_lock() {
+            if !matches!(error, std::fs::TryLockError::WouldBlock) {
+                return Err(error.into());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            exclusive.try_lock().context("已有窗口正在写入本机观测库")?;
+        }
+        let created = File::options()
+            .create_new(true)
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOFOLLOW)
             .mode(0o600)
-            .open(&path)?;
-        let fresh = file.metadata()?.len() == 0;
-        drop(file);
+            .open(&path);
+        // Closing a second descriptor on an existing SQLite file can release
+        // this process's POSIX byte locks. Only create a descriptor for a new DB.
+        let fresh = match created {
+            Ok(file) => {
+                drop(file);
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                fs::metadata(&path)?.len() == 0
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut db = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -186,6 +217,59 @@ impl History {
             return Ok(None);
         }
         range(&self.reader(&Arc::default())?)
+    }
+
+    pub fn peer(&self, was_occupied: bool) -> Result<Peer> {
+        if !self.root.try_exists()? {
+            return Ok(Peer::default());
+        }
+        let guard = self.local_dir()?;
+        let occupied = match guard.try_lock_shared() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        };
+        drop(guard);
+        let mut peer = Peer {
+            occupied,
+            ..Default::default()
+        };
+        if (!occupied && !was_occupied) || !self.path()?.try_exists()? {
+            return Ok(peer);
+        }
+        let db = self.reader(&Arc::default())?;
+        let Some(bounds) = range(&db)? else {
+            return Ok(peer);
+        };
+        let (start, elapsed_us): (i64, i64) = db.query_row(
+            "SELECT t,elapsed_us FROM intervals ORDER BY t DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        ensure!(
+            (1..=2).contains(&(bounds.1 - start)) && (300_000..=1_750_000).contains(&elapsed_us),
+            "观测区间损坏"
+        );
+        // coverage is indexed by (kind,t). Point lookups avoid a full scan on
+        // every refresh and preserve the difference between absent and zero.
+        let mut query = db.prepare("SELECT rx,tx FROM coverage WHERE kind=? AND t=?")?;
+        let mut totals = [None; 3];
+        for kind in TrafficKind::ALL {
+            totals[kind as usize - 1] = query
+                .query_row(params![kind as i64, start], |row| {
+                    Ok(Bytes {
+                        rx: row.get(0)?,
+                        tx: row.get(1)?,
+                    })
+                })
+                .optional()?;
+        }
+        peer.latest = Some(Progress {
+            bounds,
+            elapsed_us,
+            totals,
+        });
+        Ok(peer)
     }
 
     fn reader(&self, cancel: &Arc<AtomicBool>) -> Result<Connection> {
@@ -610,6 +694,51 @@ mod tests {
         assert_eq!(progress.rates(TrafficKind::External), Some([800., 40.]));
         assert_eq!(progress.rates(TrafficKind::Loopback), Some([0., 0.]));
         assert_eq!(progress.rates(TrafficKind::Unknown), None);
+    }
+
+    #[test]
+    fn a_second_reader_follows_only_commits_and_does_not_take_the_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let history = History::in_library(temp.path());
+        let stop = AtomicBool::new(false);
+        assert!(!history.peer(false).unwrap().occupied);
+        assert!(!history.root.exists());
+        let mut writer = history.writer().unwrap();
+        let initial = history.peer(false).unwrap();
+        assert!(initial.occupied && initial.latest.is_none());
+        let written = writer.append(&frame(100), false, &stop).unwrap();
+        let peer = history.peer(true).unwrap();
+        assert!(peer.occupied);
+        let first = peer.latest.unwrap();
+        assert_eq!(first.bounds, written.bounds);
+        assert_eq!(first.totals, written.totals);
+        assert!(history.writer().is_err());
+        let tx = writer.db.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO intervals VALUES(101,102,101000000,102000000,1000000,0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            history.peer(true).unwrap().latest.unwrap().bounds,
+            written.bounds
+        );
+        tx.rollback().unwrap();
+        let mut last = frame(102);
+        last.deltas.retain(|d| d.kind == TrafficKind::Loopback);
+        for item in &mut last.deltas {
+            item.bytes = Bytes::default();
+        }
+        writer.append(&last, false, &stop).unwrap();
+        drop(writer);
+        let peer = history.peer(true).unwrap();
+        assert!(!peer.occupied);
+        let final_commit = peer.latest.unwrap();
+        assert_eq!(final_commit.bounds, (100, 103));
+        assert_eq!(final_commit.rates(TrafficKind::External), None);
+        assert_eq!(final_commit.rates(TrafficKind::Loopback), Some([0., 0.]));
+        assert!(history.peer(false).unwrap().latest.is_none());
+        assert!(history.writer().is_ok());
     }
 
     #[test]

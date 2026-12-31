@@ -51,6 +51,9 @@ pub const DENIED: &str = "网卡统计权限受限";
 pub const RETRY: &str = "网卡读数不可用，正在重试";
 pub const RECORDING_OFF: &str = "已停止记录";
 pub const RECORDING_ON: &str = "正在记录";
+pub const READ_ONLY: &str = "只读跟随";
+pub const PEER_HINT: &str =
+    "另一个 RustWire 窗口正在记录。此处只读显示最新数据，请从原窗口停止记录。";
 pub const SAMPLE_LIMIT: &str = "采样范围";
 pub const SNAPSHOT_LIMIT: &str = "每秒采样，部分短连接可能遗漏";
 pub const SELECTION_GAPS: &str = "当前选区";
