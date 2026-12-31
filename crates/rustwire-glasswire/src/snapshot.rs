@@ -1,12 +1,16 @@
-use crate::source::{Files, Source, fingerprint, inventory, validate_manifest};
+use crate::{
+    Cancel,
+    source::{Files, Paths, Source, fingerprint, inventory, validate_manifest},
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
 };
 use tempfile::TempDir;
 
@@ -18,10 +22,10 @@ pub(crate) struct Snapshot {
     original: PathBuf,
     single: bool,
     _scratch: Option<TempDir>,
-    _locks: Vec<File>,
+    locks: LockedFiles,
 }
 
-fn single_inventory(p: &Path) -> Result<Files> {
+fn single_inventory(p: &Path) -> Result<Paths> {
     let mut result = BTreeMap::new();
     let name = p
         .file_name()
@@ -30,15 +34,82 @@ fn single_inventory(p: &Path) -> Result<Files> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let key = format!("{name}{suffix}");
         let path = p.with_file_name(&key);
+        ensure!(!path.is_symlink(), "分片及伴随文件不可为链接");
         if !path.try_exists()? {
             continue;
         }
         ensure!(path.is_file() && !path.is_symlink(), "分片必须是普通文件");
-        let mut hash = Sha256::new();
-        let n = std::io::copy(&mut File::open(path)?, &mut hash)?;
-        result.insert(key, (n, format!("{:x}", hash.finalize())));
+        result.insert(key, path);
     }
     Ok(result)
+}
+
+type LockedFiles = BTreeMap<String, File>;
+
+fn lock_inputs(paths: &Paths) -> Result<LockedFiles> {
+    let mut locks = LockedFiles::new();
+    for (name, path) in paths {
+        ensure!(
+            !name.ends_with("-journal"),
+            "存在回滚日志，请先制作静态备份"
+        );
+        #[cfg(target_os = "macos")]
+        let file = crate::macos::read(path, true)?;
+        #[cfg(not(target_os = "macos"))]
+        let file = {
+            let mut options = File::options();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.share_mode(1);
+            }
+            let file = options.open(path).context("备份仍在写入或不可读")?;
+            #[cfg(unix)]
+            file.try_lock_shared().context("文件正被独占写入")?;
+            file
+        };
+        locks.insert(name.clone(), file);
+    }
+    Ok(locks)
+}
+
+fn hash_file(
+    mut file: &File,
+    mut destination: impl Write,
+    cancel: &Cancel,
+) -> Result<(u64, String)> {
+    file.rewind()?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        ensure!(!cancel.load(Ordering::Relaxed), "已取消");
+        let size = file.read(&mut buffer)?;
+        if size == 0 {
+            break;
+        }
+        digest.update(&buffer[..size]);
+        destination.write_all(&buffer[..size])?;
+        total = total.checked_add(size as u64).context("文件过大")?;
+    }
+    Ok((total, format!("{:x}", digest.finalize())))
+}
+
+fn hashes(paths: &Paths, locks: &LockedFiles, cancel: &Cancel) -> Result<Files> {
+    ensure!(
+        paths.keys().eq(locks.keys()),
+        "备份文件集合变化，结果已放弃"
+    );
+    let mut files = Files::new();
+    for (name, file) in locks {
+        #[cfg(target_os = "macos")]
+        crate::macos::idle(file)?;
+        files.insert(name.clone(), hash_file(file, std::io::sink(), cancel)?);
+        #[cfg(target_os = "macos")]
+        crate::macos::unchanged(file, &paths[name])?;
+    }
+    Ok(files)
 }
 
 // Only open recovered copies read/write. Never reuse shm locks from another process.
@@ -111,6 +182,7 @@ impl Snapshot {
             path.try_exists()?,
             "找不到备份，请选择包含 glasswire.db 和 stats 的文件夹"
         );
+        ensure!(!path.is_symlink(), "不接受重定向的输入");
         let single = path.is_file()
             && !path
                 .file_name()
@@ -123,6 +195,8 @@ impl Snapshot {
         } else {
             path
         };
+        #[cfg(target_os = "macos")]
+        crate::macos::check_directory(root)?;
         if single {
             let name = path
                 .file_name()
@@ -142,43 +216,24 @@ impl Snapshot {
                 "只有主库无法还原流量，请同时提供同一份备份下的 stats 文件夹"
             );
         }
-        let files = if single {
+        let paths = if single {
             single_inventory(path)?
         } else {
             inventory(root)?
         };
+        let locks = lock_inputs(&paths)?;
+        let files = hashes(&paths, &locks, cancel)?;
         let checked = if single {
             0
         } else {
             validate_manifest(root, &files)?
         };
         check()?;
-        let mut locks = Vec::new();
-        let mut paired = false;
-        for name in files.keys() {
-            ensure!(
-                !name.ends_with("-journal"),
-                "存在回滚日志，请先制作静态备份"
-            );
-            if let Some(base) = name
-                .strip_suffix("-wal")
+        let paired = files.keys().any(|name| {
+            name.strip_suffix("-wal")
                 .or_else(|| name.strip_suffix("-shm"))
-            {
-                paired |= files.contains_key(base);
-            }
-            let mut options = File::options();
-            options.read(true);
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                options.share_mode(1);
-            }
-            locks.push(
-                options
-                    .open(root.join(name))
-                    .context("备份仍在写入或不可读")?,
-            );
-        }
+                .is_some_and(|base| files.contains_key(base))
+        });
         let scratch = if paired || single {
             Some(tempfile::tempdir()?)
         } else {
@@ -202,7 +257,8 @@ impl Snapshot {
                 let to = dest(key);
                 // A newly created scratch file keeps the temp directory's permissions
                 // even if the original backup is marked read-only.
-                std::io::copy(&mut File::open(root.join(key))?, &mut File::create_new(to)?)?;
+                let copied = hash_file(&locks[key], File::create_new(to)?, cancel)?;
+                ensure!(copied == files[key], "备份在复制期间发生变化");
             }
             for key in files.keys().filter(|k| k.ends_with(".db")) {
                 if let Some((len, _)) = files.get(&format!("{key}-wal")) {
@@ -241,7 +297,8 @@ impl Snapshot {
         };
         let recovered;
         let current = if scratch.is_some() {
-            recovered = inventory(dir)?;
+            let paths = inventory(dir)?;
+            recovered = hashes(&paths, &lock_inputs(&paths)?, cancel)?;
             &recovered
         } else {
             &files
@@ -258,16 +315,17 @@ impl Snapshot {
             original: path.to_owned(),
             single,
             _scratch: scratch,
-            _locks: locks,
+            locks,
         })
     }
 
-    pub fn verify(&self) -> Result<()> {
-        let files = if self.single {
+    pub fn verify(&self, cancel: &Cancel) -> Result<()> {
+        let paths = if self.single {
             single_inventory(&self.original)?
         } else {
             inventory(&self.root)?
         };
+        let files = hashes(&paths, &self.locks, cancel)?;
         ensure!(
             fingerprint(&files) == self.source.fingerprint
                 && (self.single || validate_manifest(&self.root, &files)? == self.source.checked),

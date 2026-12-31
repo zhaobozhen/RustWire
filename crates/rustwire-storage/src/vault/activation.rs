@@ -12,9 +12,7 @@ pub(super) fn protected(reason: &str) -> bool {
 fn key(program: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(program)?;
     ensure!(
-        meta.is_file()
-            && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-            && meta.len() > 0,
+        meta.is_file() && !reparse(&meta) && meta.len() > 0,
         "服务备份文件无效"
     );
     let mut input = fs::File::open(program)?;

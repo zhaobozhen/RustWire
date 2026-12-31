@@ -1,4 +1,6 @@
 pub mod decode;
+#[cfg(target_os = "macos")]
+mod macos;
 mod plan;
 pub mod query;
 mod snapshot;
@@ -19,12 +21,12 @@ use plan::Plan;
 pub use plan::Report;
 use rusqlite::{Connection, params};
 use source::{open, uri};
-use std::{fs, path::Path};
+use std::{fs, fs::File, path::Path};
 use tempfile::TempPath;
 
 pub fn inspect(dir: &Path) -> Result<Report> {
     let preview = prepare(dir, &Cancel::default(), |_, _| {})?;
-    preview.snap.verify()?;
+    preview.snap.verify(&Cancel::default())?;
     Ok(preview.plan.report)
 }
 
@@ -125,7 +127,8 @@ fn write_batch(
     let tx = db.transaction()?;
     let db = &tx;
     if let Some(main) = &snap.main {
-        decode::dimensions(db, &open(main)?)?;
+        let metadata = open(main)?;
+        decode::dimensions(db, &metadata)?;
     }
     let r = &plan.report;
     db.execute_batch(
@@ -216,7 +219,8 @@ fn check_history(db: &Connection) -> Result<(String, String)> {
 }
 
 pub fn summary(path: &Path) -> Result<String> {
-    Ok(check_history(&open(path)?)?.1)
+    let db = open(path)?;
+    Ok(check_history(&db)?.1)
 }
 
 pub fn import(dir: &Path, output: &Path) -> Result<String> {
@@ -230,6 +234,50 @@ pub fn import_with(
     mut notify: impl FnMut(usize, usize),
 ) -> Result<String> {
     prepare(dir, cancel, |_, _| {})?.publish(output, cancel, &mut notify)
+}
+
+fn open_import_lock(output: &Path) -> Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE_ON_CLOSE: u32 = 0x04000000;
+        fs::File::options()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(DELETE_ON_CLOSE)
+            .open(output.with_extension("rwlock"))
+            .context("已有导入任务或输出目录不可写")
+    }
+    #[cfg(not(windows))]
+    {
+        use sha2::{Digest, Sha256};
+        use std::os::fd::AsRawFd;
+        let canonical_parent = fs::canonicalize(
+            output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?;
+        let name = output.file_name().unwrap_or_default().to_string_lossy();
+        let digest = Sha256::digest(format!("{}\0{name}", canonical_parent.display()).as_bytes());
+        let lock_path = std::env::temp_dir().join(format!("rustwire-import-{digest:x}.lock"));
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = fs::OpenOptions::new()
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600)
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .context("无法创建导入锁文件")?;
+        // SAFETY: flock operates on the valid file descriptor and does not take ownership.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            anyhow::bail!("已有导入任务正在使用该输出文件")
+        }
+        Ok(file)
+    }
 }
 
 impl Preview {
@@ -256,6 +304,8 @@ impl Preview {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        #[cfg(target_os = "macos")]
+        macos::check_directory(parent)?;
         let parent = fs::canonicalize(parent).context("输出目录必须已存在")?;
         ensure!(
             output.extension().is_some_and(|x| x == "sqlite"),
@@ -269,30 +319,30 @@ impl Preview {
         );
 
         if output.try_exists()? {
-            let (key, summary) = check_history(&open(output)?).context("目标已存在，拒绝覆盖")?;
+            let existing = open(output).context("目标已存在，拒绝覆盖")?;
+            let (key, summary) = check_history(&existing).context("目标已存在，拒绝覆盖")?;
             ensure!(key == source.fingerprint, "目标属于另一个批次，拒绝覆盖");
-            snap.verify()?;
+            snap.verify(cancel)?;
             return Ok(format!("此备份已经导入，新增 0 条。{summary}"));
         }
 
         ensure!(!cancel.load(Ordering::Relaxed), "已取消");
         let stage = output.with_extension(format!("{}.rwtmp", source.fingerprint));
+        #[cfg(target_os = "macos")]
+        let stage = parent.join(stage.file_name().context("暂存文件名无效")?);
         ensure!(!stage.is_symlink(), "暂存文件不可为链接");
         // Do not merge concurrent launches into one resumable job. Windows closes
         // the guard even if the process is killed.
-        #[cfg(windows)]
-        let _guard = {
-            use std::os::windows::fs::OpenOptionsExt;
-            const DELETE_ON_CLOSE: u32 = 0x04000000;
-            fs::File::options()
-                .create_new(true)
-                .write(true)
-                .share_mode(0)
-                .custom_flags(DELETE_ON_CLOSE)
-                .open(output.with_extension("rwlock"))
-                .context("已有导入任务或输出目录不可写")?
-        };
+        let _guard = open_import_lock(output)?;
         let existed = stage.try_exists()?;
+        #[cfg(target_os = "macos")]
+        macos::validate_stage(&stage)?;
+        #[cfg(target_os = "macos")]
+        let mut db = Connection::open_with_flags(
+            &stage,
+            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        #[cfg(not(target_os = "macos"))]
         let mut db = Connection::open(&stage)?;
         db.execute_batch("PRAGMA trusted_schema=OFF;")?;
         if existed && db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != 3 {
@@ -346,7 +396,7 @@ impl Preview {
         }
         ensure!(key == source.fingerprint, "批次校验不一致");
         db.close().map_err(|(_, e)| e)?;
-        snap.verify()?;
+        snap.verify(cancel)?;
         ensure!(!cancel.load(Ordering::Relaxed), "已暂停，再次导入可续传");
         source::check_sidecars(output)?;
         TempPath::try_from_path(stage)?

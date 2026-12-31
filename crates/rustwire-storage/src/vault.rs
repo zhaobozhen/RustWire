@@ -11,30 +11,42 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
-    os::windows::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
-    ptr::null_mut,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, GetDiskFreeSpaceExW,
-};
+#[cfg(windows)]
+fn reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+        != 0
+}
+
+#[cfg(not(windows))]
+fn reparse(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+fn removal_open(options: &mut fs::OpenOptions) -> &mut fs::OpenOptions {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ,
+    };
+    options
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+}
 
 const DB: &str = "vault.sqlite";
 const MAX_SNAPSHOTS: usize = 12;
 fn checked_dir(p: &Path) -> Result<()> {
     let m = fs::symlink_metadata(p)?;
-    ensure!(
-        m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-        "不支持链接目录"
-    );
+    ensure!(m.is_dir() && !reparse(&m), "不支持链接目录");
     Ok(())
 }
 fn dir(base: &Path, id: u64) -> Result<PathBuf> {
@@ -167,16 +179,15 @@ fn reserve_removal(root: &Path, files: &[PathBuf]) -> Result<Vec<fs::File>> {
     files
         .iter()
         .map(|path| {
-            let file = fs::OpenOptions::new()
-                .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(path)?;
+            let mut options = fs::OpenOptions::new();
+            #[cfg(windows)]
+            removal_open(&mut options);
+            #[cfg(not(windows))]
+            options.read(true).write(true);
+            let file = options.open(path)?;
             let meta = file.metadata()?;
             ensure!(
-                meta.is_file()
-                    && !meta.permissions().readonly()
-                    && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                meta.is_file() && !meta.permissions().readonly() && !reparse(&meta),
                 "不可移除的快照文件"
             );
             Ok(file)
@@ -223,7 +234,11 @@ fn copy_digest(paths: &[PathBuf], to: Option<&Path>, cancel: &AtomicBool) -> Res
         sum: digest.finalize().to_vec(),
     })
 }
+#[cfg(windows)]
 fn space(dir: &Path) -> Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let path: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
     // SAFETY: path is NUL-terminated and free is an output u64.
@@ -232,6 +247,20 @@ fn space(dir: &Path) -> Result<u64> {
         "无法查询剩余空间"
     );
     Ok(free)
+}
+
+#[cfg(unix)]
+fn space(dir: &Path) -> Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY: c_path is a valid NUL-terminated directory and stat points to caller-owned storage.
+    ensure!(
+        unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } == 0,
+        "无法查询剩余空间"
+    );
+    let stat = unsafe { stat.assume_init() };
+    Ok(u64::from(stat.f_bavail).saturating_mul(stat.f_frsize))
 }
 fn verify(root: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
     for file in files(root)? {

@@ -3,8 +3,7 @@ use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
-    io,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -26,6 +25,7 @@ pub(crate) struct Part {
 pub(crate) fn uri(path: &Path) -> Result<String> {
     let abs = fs::canonicalize(path)?;
     let s = abs.to_str().context("路径不是有效的 Unicode")?;
+    #[cfg(windows)]
     let s = s.strip_prefix(r"\\?\").unwrap_or(s).replace('\\', "/");
     ensure!(
         !s.starts_with("//") && !s.starts_with("UNC/"),
@@ -49,29 +49,62 @@ pub(crate) fn check_sidecars(path: &Path) -> Result<()> {
         let mut side = path.as_os_str().to_owned();
         side.push(suffix);
         ensure!(
-            !Path::new(&side).try_exists()?,
+            !Path::new(&side).is_symlink() && !Path::new(&side).try_exists()?,
             "存在配套 {suffix}，请提供已安全关闭且合并日志的副本；不要手动删除日志"
         );
     }
     Ok(())
 }
 
-pub(crate) fn open(path: &Path) -> Result<Connection> {
+pub(crate) struct ReadDb {
+    db: Connection,
+    #[cfg(target_os = "macos")]
+    _locked: fs::File,
+}
+
+impl std::ops::Deref for ReadDb {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.db
+    }
+}
+
+pub(crate) fn open(path: &Path) -> Result<ReadDb> {
+    #[cfg(target_os = "macos")]
+    let locked = crate::macos::read(path, false)?;
     check_static(path)?;
     let db = Connection::open_with_flags(
         uri(path)?,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
-    Ok(db)
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::unchanged(&locked, path)?;
+        check_sidecars(path)?;
+    }
+    Ok(ReadDb {
+        db,
+        #[cfg(target_os = "macos")]
+        _locked: locked,
+    })
 }
 
 pub(crate) type Files = BTreeMap<String, (u64, String)>;
 
-pub(crate) fn inventory(dir: &Path) -> Result<Files> {
-    let mut files = Files::new();
+pub(crate) type Paths = BTreeMap<String, PathBuf>;
+
+pub(crate) fn inventory(dir: &Path) -> Result<Paths> {
+    let mut files = Paths::new();
     for folder in ["", "stats"] {
-        let parent = dir.join(folder);
+        let parent = if folder.is_empty() {
+            dir.to_owned()
+        } else {
+            dir.join(folder)
+        };
+        #[cfg(target_os = "macos")]
+        crate::macos::check_directory(&parent)?;
         ensure!(!parent.is_symlink(), "不接受重定向的目录");
         for entry in fs::read_dir(&parent).context("需要 glasswire.db 和 stats/ 完整备份目录")?
         {
@@ -90,14 +123,7 @@ pub(crate) fn inventory(dir: &Path) -> Result<Files> {
             } else {
                 format!("stats/{name}")
             };
-            let mut hash = Sha256::new();
-            let n = io::copy(&mut File::open(entry.path())?, &mut hash)?;
-            ensure!(
-                files
-                    .insert(key, (n, format!("{:x}", hash.finalize())))
-                    .is_none(),
-                "发现重复文件"
-            );
+            ensure!(files.insert(key, entry.path()).is_none(), "发现重复文件");
         }
     }
     Ok(files)
@@ -105,10 +131,11 @@ pub(crate) fn inventory(dir: &Path) -> Result<Files> {
 
 pub(crate) fn validate_manifest(dir: &Path, files: &Files) -> Result<usize> {
     let path = dir.join("SHA256.csv");
+    ensure!(!path.is_symlink(), "清单不能是符号链接");
     if !path.try_exists()? {
         return Ok(0);
     }
-    ensure!(!path.is_symlink(), "清单不能是符号链接");
+    ensure!(path.is_file(), "清单必须是普通文件");
     let mut reader = csv::Reader::from_path(path)?;
     let headers = reader.headers()?;
     let col = |s: &str| {

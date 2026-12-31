@@ -226,7 +226,7 @@ fn committed_wal_restores_only_on_copy() {
     let shard = add(&src, 1, 0, &[(0, 2, 5)]);
     let active = Connection::open(&shard).unwrap();
     active.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE traffic_stats SET inbound_bytes=47;").unwrap();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     assert!(inspect(&src).is_err());
     let saved = tmp.path().join("offline");
     fs::create_dir_all(saved.join("stats")).unwrap();
@@ -550,4 +550,95 @@ fn cancelled_navigator_does_not_open_an_obsolete_file() {
             .contains("取消")
     );
     assert!(!path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_import_for_same_output_is_refused() {
+    let (tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(1, 1, 1)]);
+    // Simulate a concurrent import holding the same advisory lock on the lock file.
+    let lock_path = {
+        use sha2::{Digest, Sha256};
+        let parent = fs::canonicalize(out.parent().unwrap()).unwrap();
+        let digest = Sha256::digest(
+            format!(
+                "{}\0{}",
+                parent.display(),
+                out.file_name().unwrap().to_str().unwrap()
+            )
+            .as_bytes(),
+        );
+        std::env::temp_dir().join(format!("rustwire-import-{digest:x}.lock"))
+    };
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    use std::os::fd::AsRawFd;
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+    assert!(import(&src, &out).is_err());
+    assert!(!out.exists());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    drop(held);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn active_sqlite_writer_is_refused_before_reading_with_immutable() {
+    let (_tmp, src, out) = fixture();
+    let shard = add(&src, 1, 0, &[(1, 41, 5)]);
+    let active = Connection::open(&shard).unwrap();
+    active.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    assert!(inspect(&src).is_err());
+    drop(active);
+    import(&src, &out).unwrap();
+    let writer = Connection::open(&out).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    assert!(summary(&out).is_err());
+    drop(writer);
+    summary(&out).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn paths_keep_native_backslashes_and_dangling_sidecars_fail_closed() {
+    use std::os::unix::fs::symlink;
+    let (tmp, src, _) = fixture();
+    let shard = add(&src, 1, 0, &[(1, 41, 5)]);
+    let native = tmp.path().join(r"folder\name#测试?");
+    fs::create_dir(&native).unwrap();
+    let out = native.join("test.sqlite");
+    import(&src, &out).unwrap();
+    summary(&out).unwrap();
+    let link = tmp.path().join("redirect");
+    symlink(&src, &link).unwrap();
+    assert!(inspect(&link).is_err());
+    symlink("missing", native.join("test.sqlite-wal")).unwrap();
+    assert!(summary(&out).is_err());
+    symlink("missing", shard.with_extension("db-shm")).unwrap();
+    assert!(inspect(&shard).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn symlink_and_hardlink_staging_files_cannot_modify_another_file() {
+    let (tmp, src, out) = fixture();
+    add(&src, 1, 0, &[(1, 41, 5)]);
+    let stop = Cancel::default();
+    let preview = prepare(&src, &stop, |_, _| {}).unwrap();
+    let stage = out.with_extension(format!("{}.rwtmp", preview.fingerprint()));
+    let other = tmp.path().join("keep");
+    fs::write(&other, []).unwrap();
+    fs::hard_link(&other, &stage).unwrap();
+    assert!(preview.publish(&out, &stop, |_, _| {}).is_err());
+    assert_eq!(fs::metadata(&other).unwrap().len(), 0);
+    assert!(!out.exists());
+    fs::remove_file(&stage).unwrap();
+    std::os::unix::fs::symlink(&other, &stage).unwrap();
+    assert!(import(&src, &out).is_err());
+    assert_eq!(fs::metadata(&other).unwrap().len(), 0);
 }

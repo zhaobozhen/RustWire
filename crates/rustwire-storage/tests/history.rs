@@ -672,6 +672,7 @@ fn a_catalog_write_failure_does_not_leave_published_directories() {
     assert_eq!((v.rx, v.tx), (10, 3));
 }
 
+#[cfg(windows)]
 #[test]
 fn failed_forget_preserves_the_snapshot_and_its_catalog_entry() {
     use rustwire_core::Operation;
@@ -838,4 +839,48 @@ fn damaged_paired_history_cannot_replace_the_current_set() {
     std::fs::write(base.join("traffic-202401.sqlite"), b"damaged").unwrap();
     assert!(Activation::prepare(base, Some(&image)).is_err());
     assert_eq!(Reader::open(base).unwrap().query(&filter()).unwrap().rx, 20);
+}
+
+#[cfg(unix)]
+#[test]
+fn readonly_snapshot_file_cannot_be_forgotten_on_unix() {
+    use rustwire_core::Operation;
+    use rustwire_storage::backups;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.record(&tick(T)).unwrap();
+    let stop = std::sync::Arc::default();
+    store.maintain(Operation::Backup, &stop, |_| {}).unwrap();
+    let slot = backups(dir.path()).unwrap()[0].slot;
+    let root = dir.path().join(format!("set-{slot}"));
+    let file = root.join("traffic-202401.sqlite");
+    let original_mode = file.metadata().unwrap().permissions().mode();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(
+        store
+            .maintain(Operation::Forget { slot }, &stop, |_| {})
+            .is_err()
+    );
+    assert_eq!(backups(dir.path()).unwrap().len(), 1);
+    assert!(file.is_file() && root.join("index.sqlite").is_file());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(original_mode)).unwrap();
+    store
+        .maintain(Operation::Restore { slot }, &stop, |_| {})
+        .unwrap();
+    store
+        .maintain(Operation::Forget { slot }, &stop, |_| {})
+        .unwrap();
+    assert!(!root.exists());
+    assert_eq!(store.count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_snapshot_directory_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), dir.path().join("set-99")).unwrap();
+    assert!(Store::open(&dir.path().join("set-99")).is_err());
 }
