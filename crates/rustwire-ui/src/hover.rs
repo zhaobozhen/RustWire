@@ -5,7 +5,7 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{AppContext, Context};
-use rustwire_core::{Filter, Sample};
+use rustwire_core::{Entry, Filter, Sample};
 use rustwire_glasswire::{Cancel, query};
 use std::{sync::atomic::Ordering, time::Duration};
 
@@ -57,7 +57,7 @@ impl Target {
 pub struct Probe {
     target: Option<Target>,
     stop: Cancel,
-    pub rows: Vec<(String, f64)>,
+    pub rows: Vec<(Entry, f64)>,
 }
 impl Probe {
     pub fn clear(&mut self) {
@@ -119,7 +119,7 @@ impl Desktop {
                             2 => e.tx as f64,
                             _ => e.rx as f64 + e.tx as f64,
                         };
-                        (bytes > 0.).then_some((e.name, bytes))
+                        (bytes > 0.).then_some((e, bytes))
                     })
                     .take(5)
                     .collect::<Vec<_>>(),
@@ -130,6 +130,8 @@ impl Desktop {
                 let _ = this.update(cx, |s, cx| {
                     if !guard.load(Ordering::Relaxed) {
                         s.probe.rows = rows;
+                        #[cfg(target_os = "macos")]
+                        s.refresh_live_icons(cx);
                         cx.notify();
                     }
                 });

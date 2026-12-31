@@ -99,6 +99,9 @@ impl Desktop {
                 bar.child(p.sep()).child(
                     p.button("clear-scope", true)
                         .tooltip(move |w, cx| Tooltip::new(title.clone()).build(w, cx))
+                        .when_some(self.row_icon(e), |button, image| {
+                            button.child(img(image.clone()).size(px(16.)).flex_shrink_0())
+                        })
                         .max_w(px((width
                             - if side {
                                 530.

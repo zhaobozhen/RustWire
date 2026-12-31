@@ -450,12 +450,29 @@ impl Desktop {
                             .child(label(heading, p.muted))
                             .child(label(measure, p.muted)),
                     );
-                    for (name, bytes) in self.probe.rows.iter().take(slots) {
+                    let leaders = self.probe.rows.iter().take(slots);
+                    let show_icons = leaders
+                        .clone()
+                        .any(|(entry, _)| self.row_icon(entry).is_some());
+                    for (entry, bytes) in leaders {
                         tip = tip.child(
                             row()
                                 .gap(px(6.))
                                 .text_size(px(12.))
-                                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                .when(show_icons, |line| {
+                                    if let Some(image) = self.row_icon(entry) {
+                                        line.child(img(image.clone()).size(px(14.)).flex_shrink_0())
+                                    } else {
+                                        line.child(icon(I::AppWindow, 14.).text_color(p.muted))
+                                    }
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(entry.name.clone()),
+                                )
                                 .child(div().flex_shrink_0().child(amount(*bytes))),
                         );
                     }

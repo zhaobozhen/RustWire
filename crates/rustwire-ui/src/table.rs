@@ -176,7 +176,7 @@ impl Desktop {
                             .into_any_element()
                     } else {
                         icon(
-                            if entry.app.is_some() {
+                            if !self.filter.hosts {
                                 I::AppWindow
                             } else {
                                 I::Globe
@@ -193,14 +193,15 @@ impl Desktop {
                             .child(title),
                     )
                     .when(layout.inline_hint && !entry.detail.is_empty(), |s| {
-                        let hint = if entry.app.is_some() {
-                            entry
-                                .detail
-                                .rsplit_once('\\')
-                                .map(|(a, _)| a.rsplit('\\').next().unwrap_or(""))
-                                .unwrap_or("")
-                        } else {
-                            entry.detail.split(" · ").next().unwrap_or("")
+                        let hint = match &self.current.as_ref().map(|batch| &batch.origin) {
+                            _ if entry.app.is_none() => {
+                                entry.detail.split(" · ").next().unwrap_or("")
+                            }
+                            #[cfg(target_os = "macos")]
+                            Some(crate::monitor::Origin::Observed(_, _)) => {
+                                crate::live_icons::app_hint(&entry.detail)
+                            }
+                            _ => entry.detail.rsplit('\\').nth(1).unwrap_or(""),
                         };
                         s.child(
                             label(hint.to_owned(), p.muted)
