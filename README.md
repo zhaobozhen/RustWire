@@ -17,23 +17,54 @@
 
 </div>
 
-![Example: select one minute on the chart to see the top app and its remote endpoint](docs/images/traffic.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/traffic-dark.webp">
+  <img src="docs/images/en/traffic-light.webp" width="100%" alt="RustWire · Traffic timeline and usage by app">
+</picture>
 
-Select a spike to see which apps transferred data. Double-click an app to find its hosts, or a host to find its apps. Recorded history stays searchable after the process exits.
+Select a spike to rank apps and hosts, even after a process exits. Export the filtered results to CSV.
 
 <a name="features"></a>
 ## ✨ Features
 
+[4K screenshots · Windows · Synthetic data](docs/images/en)
+
 <table>
 <tr>
-<td width="50%" valign="top"><b>Traffic timeline</b><br>Zoom, pan, and rank apps or hosts for any recorded interval. Export all matching rows to CSV.</td>
-<td width="50%" valign="top"><b>Connections</b><br>Filter by process, IP, domain, port (<code>:443</code>), or protocol. Identify known services and public DNS providers offline.</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/hosts-dark.webp">
+  <img src="docs/images/en/hosts-light.webp" width="100%" alt="RustWire · Hosts">
+</picture>
+<br><b>Hosts</b><br>See the service, DNS candidates, IP, and region. Double-click a host to find its apps.
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/map-dark.webp">
+  <img src="docs/images/en/map-light.webp" width="100%" alt="RustWire · World map">
+</picture>
+<br><b>World map</b><br>Arcs show median TCP round-trip time by region. Hover for individual readings. No active probes.
+</td>
 </tr>
 <tr>
-<td valign="top"><b>World map</b><br>See active connections and median TCP round-trip time by region. Hover for individual readings. No active probes.</td>
-<td valign="top"><b>GlassWire import</b><br>Drop a static backup containing <code>glasswire.db</code> and <code>stats/</code>. Only complete intervals before local history are added. Later gaps stay visible.</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/connections-dark.webp">
+  <img src="docs/images/en/connections-light.webp" width="100%" alt="RustWire · Connections">
+</picture>
+<br><b>Connections</b><br>Filter by process, IP, port, or protocol. Inspect socket state and transfer rates.
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/en/events-dark.webp">
+  <img src="docs/images/en/events-light.webp" width="100%" alt="RustWire · Events">
+</picture>
+<br><b>Events</b><br>Track first connections, new hosts, traffic spikes, and monthly usage alerts with the Windows service.
+</td>
 </tr>
 </table>
+
+**GlassWire import:** Drop a static backup containing `glasswire.db` and `stats/`. Only complete intervals before local history are added. Later gaps stay visible.
 
 <a name="start"></a>
 ## 🚀 Get started

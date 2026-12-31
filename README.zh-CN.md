@@ -17,23 +17,54 @@
 
 </div>
 
-![示意图：选中曲线上的一分钟，查看下载量最高的应用及其远端地址](docs/images/traffic.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh-CN/traffic-dark.webp">
+  <img src="docs/images/zh-CN/traffic-light.webp" width="100%" alt="RustWire · 流量时间轴与应用排行">
+</picture>
 
-选中流量峰值，查看当时哪些应用在收发数据。双击应用查远端，双击远端反查应用。应用退出后仍可查询已记录的历史。
+拖选流量峰值，查看当时的应用和远端排行。应用退出后仍可反查历史，筛选结果可导出为 CSV。
 
 <a name="features"></a>
 ## ✨ 功能
 
+[Windows 实机截图 · 合成数据 · 4K 原图](docs/images/zh-CN)
+
 <table>
 <tr>
-<td width="50%" valign="top"><b>流量时间轴</b><br>缩放、平移或拖选时段，查看应用与远端排行。支持将全部筛选结果导出为 CSV。</td>
-<td width="50%" valign="top"><b>连接</b><br>按进程、IP、域名、端口（<code>:443</code>）或协议筛选。离线识别常见服务和公共 DNS。</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh-CN/hosts-dark.webp">
+  <img src="docs/images/zh-CN/hosts-light.webp" width="100%" alt="RustWire · 远端">
+</picture>
+<br><b>远端</b><br>查看品牌、DNS 候选、IP 和地区，反查与该地址通信的应用。
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh-CN/map-dark.webp">
+  <img src="docs/images/zh-CN/map-light.webp" width="100%" alt="RustWire · 世界地图">
+</picture>
+<br><b>世界地图</b><br>弧线标注各地区 TCP 往返延迟中位数。悬停查看单条连接读数，不主动探测。
+</td>
 </tr>
 <tr>
-<td valign="top"><b>世界地图</b><br>按地区查看当前连接及 TCP 往返延迟中位数，悬停查看单条连接读数。不主动探测。</td>
-<td valign="top"><b>GlassWire 导入</b><br>拖入包含 <code>glasswire.db</code> 和 <code>stats/</code> 的静态备份。只补充本机历史开始前的完整时段，不回填后续空档。</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh-CN/connections-dark.webp">
+  <img src="docs/images/zh-CN/connections-light.webp" width="100%" alt="RustWire · 连接">
+</picture>
+<br><b>连接</b><br>按进程、IP、端口或协议筛选，查看连接状态和收发速率。
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh-CN/events-dark.webp">
+  <img src="docs/images/zh-CN/events-light.webp" width="100%" alt="RustWire · 事件">
+</picture>
+<br><b>事件</b><br>查看首次联网、新主机、流量突增和月度配额提醒。需要配套 Windows 服务。
+</td>
 </tr>
 </table>
+
+**GlassWire 导入**：拖入包含 `glasswire.db` 和 `stats/` 的静态备份。只补充本机历史开始前的完整时段，不回填后续空档。
 
 <a name="start"></a>
 ## 🚀 快速开始
