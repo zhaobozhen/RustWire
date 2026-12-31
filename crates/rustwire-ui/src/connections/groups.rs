@@ -134,6 +134,7 @@ impl Connections {
 
     pub(super) fn select(&mut self, i: usize) {
         self.cancel_lookup();
+        self.detail_scroll.set_offset(Point::default());
         self.stale = false;
         self.active_group = None;
         self.picked = None;

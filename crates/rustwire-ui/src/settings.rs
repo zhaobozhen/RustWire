@@ -807,22 +807,10 @@ impl Desktop {
                         .child(crate::SHORTCUT_HELP),
                 )
         };
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(
-                col()
-                    .id("settings-scroll")
-                    .overflow_y_scroll()
-                    .items_center()
-                    .size_full()
-                    .track_scroll(&self.settings_scroll)
-                    .child(content),
-            )
-            .child(
-                gpui_component::scroll::Scrollbar::vertical(&self.settings_scroll)
-                    .viewport_from_layout(),
-            )
+        p.scroll_column(
+            &self.settings_scroll,
+            col().id("settings-scroll").items_center().child(content),
+        )
+        .flex_1()
     }
 }

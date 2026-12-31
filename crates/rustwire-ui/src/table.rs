@@ -6,7 +6,6 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{prelude::*, *};
-use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 use rustwire_glasswire::query::{Entry, PAGE};
 
@@ -424,12 +423,8 @@ impl Desktop {
         let row_data = self.displayed_row();
         let mut panel = col()
             .id("detail")
-            .overflow_y_scroll()
             .border_l_1()
             .border_color(p.stroke)
-            .h_full()
-            .w(px(width))
-            .flex_shrink_0()
             .px(px(14.))
             .py(px(10.))
             .gap(px(10.));
@@ -664,7 +659,10 @@ impl Desktop {
                 }
             }
         }
-        panel
+        p.scroll_column(&self.detail_scroll, panel)
+            .h_full()
+            .w(px(width))
+            .flex_shrink_0()
     }
     pub fn ranking(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let panel_width = (width * 0.28).clamp(258., 348.);
@@ -778,7 +776,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .child(Scrollbar::vertical(&self.scroll).viewport_from_layout()),
+                    .child(p.scrollbar(&self.scroll)),
             );
         }
         p.panel()

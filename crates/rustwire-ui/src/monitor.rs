@@ -143,6 +143,7 @@ pub struct Monitor {
     pub delayed: bool,
     pub subscription: Option<Task<()>>,
     pub chosen: Option<u64>,
+    pub adapter_scroll: ScrollHandle,
     pub samples: VecDeque<Status>,
     pub fault: String,
     pub tray: Option<crate::tray::Tray>,
@@ -737,11 +738,7 @@ impl Desktop {
             );
             body = body.child(panel);
         }
-        let mut list = col()
-            .id("adapter-list")
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0();
+        let mut list = col().id("adapter-list");
         for (i, nic) in interfaces.iter().enumerate() {
             let id = nic.luid;
             let active = selected.is_some_and(|s| s.luid == id);
@@ -752,7 +749,8 @@ impl Desktop {
                     .h(px(33.))
                     .flex_shrink_0()
                     .gap(px(6.))
-                    .px(px(9.))
+                    .pl(px(9.))
+                    .pr(px(15.))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .when(active, |s| s.bg(p.soft).text_color(p.accent))
@@ -809,7 +807,8 @@ impl Desktop {
         }
         let title = p
             .table_head()
-            .px(px(10.))
+            .pl(px(10.))
+            .pr(px(16.))
             .h(px(34.))
             .child(text::interfaces(status.interfaces.len()))
             .when(width > 790., |s| {
@@ -826,7 +825,7 @@ impl Desktop {
                 .min_h_0()
                 .flex_1()
                 .child(title)
-                .child(list),
+                .child(p.scroll_column(&self.monitor.adapter_scroll, list).flex_1()),
         )
     }
 }

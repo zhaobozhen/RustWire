@@ -3,6 +3,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Icon, Sizable, Theme, ThemeMode,
     input::{Input, InputState},
+    scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
 };
 use gpui_kit_assets::IconName;
 
@@ -104,6 +105,41 @@ fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 impl Skin {
+    // Preserve each call site's element ID so simultaneous list and inspector
+    // scrollbars never share hover or drag state. Use the scrolled element's
+    // bounds, not the absolute sibling's layout box in a block container.
+    #[track_caller]
+    pub fn scrollbar(self, handle: &(impl ScrollbarHandle + Clone)) -> Scrollbar {
+        Scrollbar::vertical(handle)
+            .mode(ScrollbarMode::Always)
+            .styles(|style| {
+                style
+                    .track(|track| track.width(px(11.)).bg(transparent_black()))
+                    .track_hover(|track| track.bg(self.track.opacity(0.55)))
+                    .thumb(|thumb| {
+                        thumb
+                            .width(px(5.))
+                            .inset(px(2.))
+                            .min_length(px(28.))
+                            .radius(px(4.))
+                            .bg(self.muted.opacity(0.60))
+                    })
+                    .thumb_hover(|thumb| thumb.width(px(7.)).bg(self.muted))
+                    .thumb_active(|thumb| thumb.width(px(7.)).bg(self.accent))
+            })
+    }
+
+    // Keep the track outside the scrolling content. Wheel, keyboard focus
+    // and thumb dragging all operate on the same viewport and offset.
+    #[track_caller]
+    pub fn scroll_column(self, handle: &ScrollHandle, column: Stateful<Div>) -> Div {
+        div()
+            .relative()
+            .min_h_0()
+            .child(column.size_full().overflow_y_scroll().track_scroll(handle))
+            .child(self.scrollbar(handle))
+    }
+
     pub fn apply(mode: ThemeMode, window: &mut Window, cx: &mut App) {
         Theme::change(mode, Some(window), cx);
         // GPUI Kit resets its own palette on each switch. Keep native inputs,

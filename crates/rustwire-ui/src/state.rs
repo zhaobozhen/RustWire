@@ -124,6 +124,7 @@ pub struct Desktop {
     pub scope: Option<Entry>,
     pub connection_scope: Option<crate::connection_history::ConnectionScope>,
     pub scroll: UniformListScrollHandle,
+    pub detail_scroll: ScrollHandle,
     pub settings_scroll: ScrollHandle,
     pub hover: Option<f32>,
     pub probe: crate::hover::Probe,
@@ -259,6 +260,7 @@ impl Desktop {
             scope: None,
             connection_scope: None,
             scroll: UniformListScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
             settings_scroll: ScrollHandle::new(),
             hover: None,
             probe: Default::default(),
@@ -606,6 +608,7 @@ impl Desktop {
         .detach()
     }
     pub fn select_row(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.detail_scroll.set_offset(Point::default());
         self.detail_stop.store(true, Ordering::Relaxed);
         self.selected = index;
         if index.is_some() {

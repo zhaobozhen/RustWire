@@ -10,7 +10,7 @@ use groups::{Group, Item};
 use crate::state::Page;
 use crate::{format::*, skin::*, state::Desktop};
 use gpui::{prelude::*, *};
-use gpui_component::{input::InputState, scroll::Scrollbar};
+use gpui_component::input::InputState;
 use gpui_kit_assets::IconName as I;
 #[cfg(windows)]
 use rustwire_collector::connections;
@@ -45,7 +45,8 @@ pub struct Connections {
     rates: bool,
     updated: i64,
     seq: u64,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) detail_scroll: ScrollHandle,
 }
 
 // Match ordinary connection terms first. For a tagged address the label
@@ -375,6 +376,7 @@ impl Desktop {
                 if selected && e.click_count() == 1 {
                     model.picked = None
                 } else {
+                    model.detail_scroll.set_offset(Point::default());
                     model.picked = Some(item.clone());
                     model.stale = false
                 }
@@ -480,9 +482,8 @@ impl Desktop {
         );
         let mut panel = col()
             .id("socket-detail")
-            .overflow_y_scroll()
-            .when(wide, |s| s.h_full().w(px(296.)).border_l_1())
-            .when(!wide, |s| s.w_full().h(px(177.)).border_t_1())
+            .when(wide, |s| s.border_l_1())
+            .when(!wide, |s| s.border_t_1())
             .border_color(p.stroke)
             .p(px(14.))
             .gap(px(9.))
@@ -576,7 +577,8 @@ impl Desktop {
                     .child(label(format!("↑ {}", rate(b.tx as f64)), p.up_text)),
             );
         }
-        panel
+        p.scroll_column(&self.connections.detail_scroll, panel)
+            .size_full()
     }
     fn refresh_controls(&self, toolbar: Div, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let m = &self.connections;
@@ -861,7 +863,7 @@ impl Desktop {
                         .size_full()
                         .track_scroll(&m.scroll),
                     )
-                    .child(Scrollbar::vertical(&m.scroll).viewport_from_layout()),
+                    .child(p.scrollbar(&m.scroll)),
             )
         }
         let mut main = div()

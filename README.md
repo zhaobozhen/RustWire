@@ -124,7 +124,7 @@ cargo run --release --locked -p rustwire-package -- \
 1. 打开「流量」。默认显示最近五分钟，点「全部」或按 `0` 查看包括导入数据的完整历史。
 2. 悬停查看时间桶内用量前五名，单击固定时间点，拖选峰值所在区间。应用和主机排行会同步更新。用滚轮缩放、Shift 拖动平移、双击查看全部、右键返回最近区间。
    拖动下方概览条中的滑块平移时间范围，拖动左右边缘调整跨度。拖动时主图和时间刻度即时预览，上一份排行淡显。松开后按落点查询准确用量和排行；粗粒度记录仍对齐完整时间桶。
-3. 单击应用或远端所在行的任意位置查看详情，再次单击取消选中。双击应用反查远端地址，双击远端地址反查应用。搜索支持名称、路径、IP、域名、`app:`、`host:`、`:443` 和 `#6`。普通关键词只筛选列表，端口和协议可限定统计范围。
+3. 单击应用或远端所在行的任意位置查看详情，再次单击取消选中。双击应用反查远端地址，双击远端地址反查应用。搜索支持名称、路径、IP、域名、`app:`、`host:`、`:443` 和 `#6`。普通关键词只筛选列表，端口和协议可限定统计范围。 列表内容超出可视区时，右侧常显滚动条。拖动滑块连续滚动，单击轨道跳转。分页排行只在当前页内滚动，主列表和详情面板可独立操作。
 4. 按 `Esc` 取消选区或反查，`End` 回到最新五分钟。暂停跟随只影响画面，后台仍可写入。
 
 「自定义」按系统本地时间选择。仅填日期时包含结束日，精确到秒时不包含结束时刻。夏令时重复时刻可输入带时差的 ISO 时间。日历色条表示实际覆盖时长。历史已降精度时按可确认的时间桶统计，空档与零流量分开显示，网卡字节不与应用字节相加，回环另计。
@@ -246,6 +246,7 @@ cat .local/qa-mac/tests.log
 用 `cargo run --release --locked -p rustwire-collector --example macos_observe -- 45` 在本机回环上核对双向 TCP、UDP 与网卡计数。请将这种受控传输与日常记录分开。界面回归另有以下模式。
 
 - 两端可用 `dashboard` 同时检查采集状态、未读圆点和居中搜索框，用 `events` 检查无搜索框的标题，用 `connections-loading` 检查连接加载态。
+- `ui-qa` 使用 `--endpoints` 合成样本时，设置 `RUSTWIRE_QA_SCROLL=1`，用 `all`、`apps`、`endpoints`、`nics-many`、`connections`、`events`、`settings`、`endpoint-host`、`conn-detail`、`rules` 测试滚动，查看 `scroll.log`。窗口要足够矮以使内容溢出，例如 `rules` 用 900×480，`conn-detail` 用 900×670，设置和排行详情用 960×680。`world-many` 另在 `tests.log` 核对地图浮窗内的拖动和滚轮。
 - `mac-processes`、`mac-sockets`、`mac-adapters` 和 `mac-fault` 使用合成数据，可检查布局、键盘和错误提示。`mac-start`、`mac-keep`、`mac-health`、`mac-loading`、`mac-stopped`、`mac-events` 补充初次打开、关窗开关、诊断、加载、停止和事件不可用状态。`mac-views` 验证三种视图的切换和键盘返回。
 - `world`、`world-focus`、`world-keys`、`world-empty`、`world-fault`、`world-static`、`world-paused` 和 `world-motion` 只在合成库上验证连接地图。`world-rtt-off`、`world-stale` 分别检查关闭延迟和过期时的显示。`world-hover`、`world-popup`、`world-theme` 与 `world-many` 覆盖浮窗、主题切换及长列表。`world-motion` 设 `RUSTWIRE_QA_FRAMES=1` 可以导出 6 秒的定时回放。真实 `live-mac` 只检查筛选后的连接数和地图分类、暂停与返回，不截图。
 - 在 `sample` 命令的输出目录后追加 `--regions`，用 `regions`、`region-detail` 和 `region-search` 核对不同地址、国旗、域名副标题、搜索命中、明细及收发量对账。地址只用作合成输入，不发起网络请求。

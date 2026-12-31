@@ -4,6 +4,7 @@ mod macos;
 mod motion;
 mod navigator;
 mod readouts;
+pub(crate) mod scrollbars;
 use crate::state::{Desktop, Page};
 use gpui::*;
 use std::{env, path::PathBuf, time::Duration};
@@ -351,7 +352,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             s.connections.replace(data, true);
                             s.page = Page::Connections;
                         }
-                        "dashboard" | "nics" | "nics-select" | "diagnostics" | "legacy-info" => {
+                        "dashboard" | "nics" | "nics-select" | "nics-many" | "diagnostics" | "legacy-info" => {
                             s.alerts.unread = scene == "dashboard";
                             let m = &mut s.monitor;
                             m.available = true;
@@ -395,7 +396,16 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             if let Some(b) = s.current.as_mut() {
                                 b.origin = crate::monitor::Origin::Native { legacy: false }
                             }
-                            if matches!(scene.as_str(), "nics" | "nics-select") {
+                            if scene == "nics-many" {
+                                let template = m.status.interfaces[3].clone();
+                                for id in 5..=35 {
+                                    let mut nic = template.clone();
+                                    nic.name = format!("测试网卡 {id:02}");
+                                    nic.luid = id;
+                                    m.status.interfaces.push(nic);
+                                }
+                            }
+                            if matches!(scene.as_str(), "nics" | "nics-select" | "nics-many") {
                                 s.page = Page::Adapters
                             } else if matches!(scene.as_str(), "diagnostics" | "legacy-info") {
                                 let info = &mut s.monitor.status;
@@ -733,6 +743,11 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
             // A keyboard workflow can finish on the first frame of a transition.
             // Only the dedicated motion fixture uses a controlled frame clock.
             if scene != "motion" {
+                settle(cx, &entity).await;
+            }
+            if env::var_os("RUSTWIRE_QA_SCROLL").is_some()
+                && let Some(report) = scrollbars::exercise(cx, &entity, &scene) {
+                std::fs::write(folder.join("scroll.log"), report).unwrap();
                 settle(cx, &entity).await;
             }
             let capture = cx.update(|w, cx| {

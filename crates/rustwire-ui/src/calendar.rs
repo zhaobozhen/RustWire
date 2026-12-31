@@ -17,6 +17,7 @@ pub struct DayCoverage {
 
 #[derive(Default)]
 pub struct Calendar {
+    scroll: ScrollHandle,
     pub coverage: Option<DayCoverage>,
     pub month: i32,
     pub through_latest: bool,
@@ -111,6 +112,7 @@ impl DayCoverage {
 
 impl Calendar {
     pub fn open(&mut self, span: (i64, i64)) {
+        self.scroll.set_offset(Point::default());
         let from = local_day(span.0);
         let to = local_day(span.1 - 1);
         self.selected = Some((from, to));
@@ -432,13 +434,14 @@ impl Desktop {
         } else {
             &self.date_error
         };
-        col()
-            .id("date-picker")
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0()
-            .pt(px(6.))
-            .child(self.picker_content(p, compact, tools, fields, grid, caption))
+        p.scroll_column(
+            &self.calendar.scroll,
+            col()
+                .id("date-picker")
+                .pt(px(6.))
+                .child(self.picker_content(p, compact, tools, fields, grid, caption)),
+        )
+        .flex_1()
     }
 
     fn picker_content(

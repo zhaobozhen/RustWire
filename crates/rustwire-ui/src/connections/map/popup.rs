@@ -7,7 +7,6 @@ use crate::{
     strings::{common, map as text},
 };
 use gpui::{prelude::*, *};
-use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 
 const ROW: f32 = 48.;
@@ -190,6 +189,7 @@ impl Desktop {
                     let mut old = selected.clone();
                     old.bytes = None;
                     old.rtt_us = None;
+                    model.detail_scroll.set_offset(Point::default());
                     model.picked = Some(old);
                     model.stale = true;
                 }
@@ -305,7 +305,7 @@ impl Desktop {
                     .min_h_0()
                     .mx(px(1.))
                     .child(list)
-                    .child(Scrollbar::vertical(&m.popup_scroll).viewport_from_layout()),
+                    .child(p.scrollbar(&m.popup_scroll)),
             );
         let panel = if cx.reduce_motion() {
             panel.into_any_element()

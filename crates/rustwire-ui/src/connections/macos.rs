@@ -6,7 +6,6 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{prelude::*, *};
-use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 use rustwire_collector::macos::{MacObserver, Observation, ProcessSample};
 use std::{
@@ -433,7 +432,7 @@ impl Desktop {
                     .size_full()
                     .track_scroll(&view.scroll),
                 )
-                .child(Scrollbar::vertical(&view.scroll).viewport_from_layout());
+                .child(palette.scrollbar(&view.scroll));
         }
         palette
             .panel()

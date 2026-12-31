@@ -498,6 +498,21 @@ async fn popup_checks(
         return;
     }
     if scene == "world-many" {
+        let drag = cx
+            .update(|w, app| {
+                let handle = entity
+                    .read(app)
+                    .connections
+                    .map
+                    .popup_scroll
+                    .0
+                    .borrow()
+                    .base_handle
+                    .clone();
+                crate::qa::scrollbars::drag(w, app, &handle)
+            })
+            .unwrap();
+        report.push_str(&drag);
         cx.update(|w, app| {
             w.dispatch_event(
                 PlatformInput::Scroll(ScrollEvent {

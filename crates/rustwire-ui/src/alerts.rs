@@ -6,7 +6,6 @@ use crate::{
     state::{Desktop, Page},
 };
 use gpui::{prelude::*, *};
-use gpui_component::scroll::Scrollbar;
 use gpui_kit_assets::IconName as I;
 use rustwire_core::{Alert, Feed, Filter, Kind, Policy, Reply, Request, Status};
 use std::collections::{HashSet, VecDeque};
@@ -26,7 +25,8 @@ pub struct Alerts {
     last_refresh: i64,
     before: i64,
     serial: u64,
-    scroll: UniformListScrollHandle,
+    pub(crate) scroll: UniformListScrollHandle,
+    pub(crate) rules_scroll: ScrollHandle,
     session: Session,
 }
 #[derive(Default)]
@@ -546,13 +546,11 @@ impl Desktop {
                             })),
                     ),
             );
-        col()
-            .id("event-prefs")
-            .items_center()
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0()
-            .child(stack)
+        p.scroll_column(
+            &a.rules_scroll,
+            col().id("event-prefs").items_center().child(stack),
+        )
+        .flex_1()
     }
     pub fn event_page(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> AnyElement {
         if cfg!(target_os = "macos") && !self.monitor.available {
@@ -763,7 +761,7 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .child(list)
-                    .child(Scrollbar::vertical(&a.scroll).viewport_from_layout()),
+                    .child(p.scrollbar(&a.scroll)),
             )
         }
         let msg = if !self.monitor.available {
