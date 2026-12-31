@@ -355,6 +355,14 @@ impl Desktop {
                             .cloned();
                         s.library = lib;
                         #[cfg(target_os = "macos")]
+                        if id == 1 {
+                            crate::mac_background::resume(
+                                cx,
+                                &s.library.root,
+                                &mut s.monitor.record,
+                            );
+                        }
+                        #[cfg(target_os = "macos")]
                         let batch = s.preferred_history(batch, prefer.is_some());
                         if let Some(batch) = batch {
                             s.activate(batch, w, cx);
@@ -383,7 +391,8 @@ impl Desktop {
                 #[cfg(target_os = "macos")]
                 if id == 1 {
                     let request = std::mem::take(&mut s.monitor.record.requested);
-                    s.monitor.stopped = s.prefs.observation_off && !request;
+                    s.monitor.stopped =
+                        s.prefs.observation_off && !request && !s.monitor.record.active();
                     if request {
                         s.toggle_recording(w, cx);
                     }

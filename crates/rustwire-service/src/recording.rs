@@ -45,6 +45,15 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.worker.thread().unpark();
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.worker.is_finished()
+    }
+
     pub fn start(history: History) -> io::Result<Self> {
         let state = Arc::new(Mutex::new(State::default()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -78,8 +87,7 @@ impl Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.worker.thread().unpark();
+        self.request_stop();
     }
 }
 

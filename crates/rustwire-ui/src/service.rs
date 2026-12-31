@@ -18,6 +18,7 @@ impl crate::state::Desktop {
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use crate::mac_background;
     use crate::strings::{common, macos as text};
     use crate::{library::Batch, monitor::Origin, state::Transfer};
     use crate::{
@@ -28,11 +29,13 @@ mod imp {
     use gpui_kit_assets::IconName as I;
     use rustwire_core::observation::TrafficKind;
     use rustwire_service::recording::{History, Peer, Problem, Recorder, State};
+    use std::rc::Rc;
 
     #[derive(Default)]
     pub struct Recording {
         pub requested: bool,
-        pub job: Option<Recorder>,
+        pub job: Option<Rc<Recorder>>,
+        pub keep: bool,
         pub peer: bool,
         pub latest: State,
         pub pending: bool,
@@ -84,11 +87,20 @@ mod imp {
             if !self.fresh() {
                 return text::WAITING.into();
             }
-            text::RECORDING_ON.into()
+            (if self.keep {
+                text::BACKGROUND
+            } else {
+                text::RECORDING_ON
+            })
+            .into()
         }
 
-        pub fn stop(&mut self) {
-            self.job = None;
+        fn stop(&mut self, cx: &mut App) {
+            if let Some(job) = self.job.take() {
+                mac_background::disable(cx, &job);
+                job.request_stop();
+            }
+            self.keep = false;
             self.peer = false;
             self.pending = false;
             self.latest.observation = None;
@@ -154,6 +166,9 @@ mod imp {
             let joining = !record.peer;
             let previous = record.latest.bounds;
             record.peer = peer.occupied;
+            if record.peer {
+                record.keep = false;
+            }
             if let Some(commit) = &peer.latest {
                 record.latest.bounds = Some(commit.bounds);
             }
@@ -233,16 +248,37 @@ mod imp {
                 .or(archive)
         }
 
+        pub(crate) fn stop_recording(&mut self, cx: &mut Context<Self>) {
+            self.monitor.record.stop(cx);
+            self.monitor.follow = false;
+            self.connections.cancel();
+            cx.notify();
+        }
+
+        pub(crate) fn toggle_background(&mut self, cx: &mut Context<Self>) {
+            let record = &mut self.monitor.record;
+            if self.loading || record.peer {
+                return;
+            }
+            record.keep = !record.keep;
+            if let Some(job) = &record.job {
+                if !record.keep {
+                    mac_background::disable(cx, job);
+                } else if !mac_background::enable(cx, &self.library.root, job) {
+                    record.keep = false;
+                    self.toast(text::MENU_FAILURE, cx);
+                }
+            }
+            cx.notify();
+        }
+
         pub(crate) fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             if self.monitor.record.peer {
                 self.toast(text::PEER_HINT, cx);
                 return;
             }
             if self.monitor.record.active() {
-                self.monitor.record.stop();
-                self.monitor.follow = false;
-                self.connections.cancel();
-                cx.notify();
+                self.stop_recording(cx);
                 return;
             }
             if self.loading || self.library.root.as_os_str().is_empty() {
@@ -250,7 +286,10 @@ mod imp {
             }
             #[cfg(feature = "ui-qa")]
             if std::env::var_os("RUSTWIRE_QA_DIR").is_some()
-                && std::env::var("RUSTWIRE_QA_VIEW").as_deref() != Ok("live-mac-record")
+                && !matches!(
+                    std::env::var("RUSTWIRE_QA_VIEW").as_deref(),
+                    Ok("live-mac-record" | "live-mac-background")
+                )
             {
                 return;
             }
@@ -265,10 +304,18 @@ mod imp {
             };
             match Recorder::start(History::in_library(&self.library.root)) {
                 Ok(recorder) => {
-                    record.job = Some(recorder);
+                    let job = Rc::new(recorder);
+                    record.job = Some(job.clone());
                     record.pending = true;
+                    if record.keep && !mac_background::enable(cx, &self.library.root, &job) {
+                        record.keep = false;
+                        self.toast(text::MENU_FAILURE, cx);
+                    }
                 }
-                Err(_) => record.latest.problem = Some(Problem::Start),
+                Err(_) => {
+                    record.keep = false;
+                    record.latest.problem = Some(Problem::Start);
+                }
             }
             cx.notify()
         }
@@ -282,6 +329,8 @@ mod imp {
                 next.bounds = next.bounds.or(record.latest.bounds);
                 record.latest = next;
                 if record.latest.finished {
+                    mac_background::disable(cx, job);
+                    record.keep = false;
                     record.job = None;
                     record.pending = false;
                 }
@@ -339,8 +388,7 @@ mod imp {
             self.prefs.observation_off = stopped;
             self.monitor.subscription = None;
             if stopped {
-                self.monitor.record.stop();
-                self.monitor.follow = false;
+                self.stop_recording(cx);
             }
             self.monitor.samples.clear();
             self.monitor.status = Default::default();
@@ -446,7 +494,35 @@ mod imp {
                     ),
                 )
             });
+            if !record.peer {
+                let keep = record.keep;
+                controls = controls.child(
+                    palette
+                        .button("keep-recording", keep)
+                        .child(
+                            row()
+                                .continuous(3.)
+                                .size(px(14.))
+                                .justify_center()
+                                .border_1()
+                                .border_color(if keep { palette.accent } else { palette.muted })
+                                .when(keep, |mark| {
+                                    mark.bg(palette.accent)
+                                        .child(icon(I::Check, 12.).text_color(palette.on_accent))
+                                }),
+                        )
+                        .child(text::KEEP_RECORDING)
+                        .tooltip(|w, cx| LabelTip::new(text::KEEP_HINT).build(w, cx))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.focus.focus(w, cx);
+                            s.toggle_background(cx)
+                        })),
+                );
+            }
             if record.latest.bounds.is_some() {
+                if !record.peer {
+                    controls = controls.child(palette.sep());
+                }
                 for kind in TrafficKind::ALL {
                     let active = self.current.as_ref().is_some_and(|batch| matches!(batch.origin, Origin::Observed(_, current) if current == kind));
                     controls = controls.child(
@@ -460,6 +536,14 @@ mod imp {
                 }
             }
             panel = panel.child(controls);
+            if record.keep {
+                panel = panel.child(
+                    div()
+                        .text_color(palette.muted)
+                        .text_size(px(12.))
+                        .child(text::KEEP_HINT),
+                );
+            }
             if record.latest.bounds.is_some() || record.active() || record.latest.problem.is_some()
             {
                 panel = panel.child(label(

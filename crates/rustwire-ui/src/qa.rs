@@ -26,7 +26,7 @@ pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
                 && (!scene.starts_with("live")
                     || matches!(
                         scene.as_str(),
-                        "live-mac" | "live-mac-record" | "live-mac-peer"
+                        "live-mac" | "live-mac-record" | "live-mac-peer" | "live-mac-background"
                     )),
             "该联调场景需要 Windows 后台"
         );
@@ -47,7 +47,7 @@ pub fn check_source(root: Option<&std::path::Path>) -> anyhow::Result<()> {
                 "只读跟随验证需要独立临时观测库"
             );
         }
-        if scene == "live-mac-record" {
+        if matches!(scene.as_str(), "live-mac-record" | "live-mac-background") {
             anyhow::ensure!(
                 !root.try_exists()?
                     && !root.is_symlink()
@@ -131,6 +131,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
         1
     };
     let scene = env::var("RUSTWIRE_QA_VIEW").unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    if scene == "live-mac-background" {
+        return;
+    }
     let executor = cx.background_executor().clone();
     let desired = window_size(window.viewport_size());
     window.resize(desired);
@@ -1842,6 +1846,8 @@ mod tests {
             "live",
             "live-mac",
             "live-mac-record",
+            "live-mac-background",
+            "live-mac-peer",
             "live-mixed",
             "live-burst",
             "live-soak",

@@ -10,6 +10,8 @@ mod hover;
 mod legacy;
 mod library;
 mod live_icons;
+#[cfg(target_os = "macos")]
+mod mac_background;
 mod manage;
 mod monitor;
 mod motion;
@@ -224,6 +226,8 @@ fn open_main_window(cx: &mut App, launch: Launch) {
         skin::Skin::apply(ThemeMode::from(window.appearance()), window, cx);
         let desktop = cx.new(|cx| Desktop::new(launch.library, window, cx));
         #[cfg(target_os = "macos")]
+        mac_background::attach(cx, &desktop);
+        #[cfg(target_os = "macos")]
         if launch.record && !testing {
             desktop.update(cx, |desktop, _| desktop.monitor.record.requested = true);
         }
@@ -261,21 +265,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(all(feature = "ui-qa", windows))]
     let _simulation = qa_service::start()?;
     #[cfg(target_os = "macos")]
-    {
-        // --record opts in for the initial window only. In particular, reopening
-        // from the Dock must respect a stop or a window close.
-        let reopen = Launch {
-            record: false,
-            ..launch.clone()
-        };
-        app.on_reopen(move |cx| {
-            if cx.windows().is_empty() {
-                open_main_window(cx, reopen.clone());
-            } else if let Some(window) = cx.windows().first() {
-                let _ = window.update(cx, |_, window, _| window.activate_window());
-            }
-        });
-    }
+    app.on_reopen(mac_background::reopen);
     app.run(move |cx| {
         gpui_component::init(cx);
         #[cfg(target_os = "macos")]
@@ -335,12 +325,16 @@ fn main() -> anyhow::Result<()> {
         ]);
         #[cfg(target_os = "macos")]
         {
+            mac_background::install(cx, &launch);
             install_macos_menus(cx);
             cx.on_action(|_: &QuitApp, cx: &mut App| cx.quit());
             cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
         }
         #[cfg(target_os = "macos")]
-        if cfg!(feature = "ui-qa") && std::env::var_os("RUSTWIRE_QA_DIR").is_some() {
+        if cfg!(feature = "ui-qa")
+            && std::env::var_os("RUSTWIRE_QA_DIR").is_some()
+            && std::env::var("RUSTWIRE_QA_VIEW").as_deref() != Ok("live-mac-background")
+        {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit()
@@ -356,6 +350,8 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
         open_main_window(cx, launch);
+        #[cfg(all(feature = "ui-qa", target_os = "macos"))]
+        mac_background::qa::run(cx);
     });
     Ok(())
 }

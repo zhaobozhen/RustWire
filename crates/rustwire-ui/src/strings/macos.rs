@@ -52,8 +52,7 @@ pub const RETRY: &str = "网卡读数不可用，正在重试";
 pub const RECORDING_OFF: &str = "已停止记录";
 pub const RECORDING_ON: &str = "正在记录";
 pub const READ_ONLY: &str = "只读跟随";
-pub const PEER_HINT: &str =
-    "另一个 RustWire 窗口正在记录。此处只读显示最新数据，请从原窗口停止记录。";
+pub const PEER_HINT: &str = "另一实例正在记录。此处只读跟随，请在记录窗口或菜单栏中停止。";
 pub const SAMPLE_LIMIT: &str = "采样范围";
 pub const SNAPSHOT_LIMIT: &str = "每秒采样，部分短连接可能遗漏";
 pub const SELECTION_GAPS: &str = "当前选区";
@@ -62,7 +61,22 @@ pub const WAITING: &str = "等待新的本机快照…";
 pub const START_MONITOR: &str = "开启观测";
 pub const STOP_MONITOR: &str = "停止观测";
 pub const STOPPED_HINT: &str = "网卡和连接采样已停止。仍可导入、查询和导出离线历史。";
-pub const RECORDING_HINT: &str = "记录开启时，每秒采样本机连接，将可核对的字节差、应用路径、远端 IP 与端口保存在本机。关闭窗口停止写入。";
+pub const RECORDING_HINT: &str =
+    "每秒记录连接字节差、应用路径、远端 IP 和端口。默认关窗即停，退出应用始终停止记录。";
+pub const KEEP_RECORDING: &str = "关窗继续记录";
+pub const KEEP_HINT: &str = "仅本次记录有效。关窗后可从菜单栏重新打开或停止记录，退出应用即停。";
+pub const BACKGROUND: &str = "后台记录中";
+pub const MENU_FAILURE: &str = "未能创建菜单栏入口，关闭窗口将停止记录。";
+pub const OPEN: &str = "打开 RustWire";
+pub const RECORDER_ACTIVITY: &str = "RustWire 本机连接记录";
+pub const MENU_STARTING: &str = "采样中";
+pub const MENU_WARNING: &str = "RustWire · 记录中断";
+pub const DISMISS: &str = "关闭提示";
+pub const MENU_LIVE: &str = "RustWire · 后台记录中";
+pub const NO_CURRENT_RATE: &str = "外部连接 · 暂无可比读数";
+pub fn menu_rates(down: impl Display, up: impl Display) -> String {
+    format!("外部连接    ↓ {down}    ↑ {up}")
+}
 pub const STOP_RECORDING: &str = "停止记录";
 pub const START_RECORDING: &str = "开始记录";
 pub const VIEW_CONNECTIONS: &str = "查看连接";
