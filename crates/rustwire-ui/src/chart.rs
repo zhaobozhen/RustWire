@@ -176,21 +176,13 @@ impl Desktop {
                         0.,
                         1.,
                         height,
-                        p.grid,
+                        p.grid_minor,
                     );
                 }
                 for gap in &view.gaps {
                     let x = pos(gap.start, span) * width;
                     let right = pos(gap.end, span) * width;
-                    rect(
-                        w,
-                        b,
-                        x,
-                        0.,
-                        (right - x).max(2.),
-                        height,
-                        p.warning.opacity(0.16),
-                    );
+                    rect(w, b, x, 0., (right - x).max(2.), height, p.gap);
                 }
                 if down {
                     curve.paint(w, b, &view.points, p.blue, true)
@@ -201,7 +193,7 @@ impl Desktop {
                 if let Some((lo, hi)) = selection {
                     let a = pos(lo, span) * width;
                     let z = pos(hi, span) * width;
-                    rect(w, b, a, 0., (z - a).max(2.), height, p.accent.opacity(0.14));
+                    rect(w, b, a, 0., (z - a).max(2.), height, p.selection);
                     rect(w, b, a, 0., 1., height, p.accent);
                     rect(w, b, z, 0., 1., height, p.accent);
                 }
@@ -216,7 +208,7 @@ impl Desktop {
                             0.,
                             (x - d.x).abs() * width,
                             height,
-                            p.accent.opacity(0.14),
+                            p.selection,
                         );
                         rect(w, b, d.x * width, 0., 1., height, p.accent);
                     }
@@ -561,7 +553,7 @@ impl Desktop {
                 let right = pos(span.1, extent) * width;
                 let left = (pos(span.0, extent) * width).min(right - 7.).max(0.);
                 let right = right.max(left + 7.).min(width);
-                rect(w, b, left, 0., right - left, height, p.accent.opacity(0.12));
+                rect(w, b, left, 0., right - left, height, p.selection);
                 for x in [left, right - 2.] {
                     rect(w, b, x, 0., 2., height, p.accent)
                 }
@@ -579,7 +571,7 @@ impl Desktop {
             .mx(px(4.))
             .rounded(px(4.))
             .overflow_hidden()
-            .bg(p.grid)
+            .bg(p.header)
             .cursor(CursorStyle::OpenHand)
             .on_mouse_down(
                 MouseButton::Left,

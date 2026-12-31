@@ -431,7 +431,7 @@ impl Desktop {
             );
         let actions = row()
             .gap(px(10.))
-            .when(busy, |s| s.opacity(0.5))
+            .when(busy, |s| s.opacity(DISABLED_OPACITY))
             .child(
                 p.primary("pick-dir")
                     .child(icon(I::FolderOpen, 16.))
@@ -439,9 +439,7 @@ impl Desktop {
                     .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
             )
             .child(
-                p.button("pick-file", false)
-                    .bg(p.raised)
-                    .border_color(p.stroke)
+                p.secondary("pick-file")
                     .child("选择数据库文件")
                     .on_click(cx.listener(|s, _, w, cx| s.choose(false, w, cx))),
             )

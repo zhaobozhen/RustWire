@@ -202,13 +202,9 @@ impl Desktop {
                     .items_center()
                     .justify_center()
                     .text_color(if !enabled {
-                        p.muted.opacity(0.35)
+                        p.disabled_text
                     } else if edge {
-                        if p.dark {
-                            rgb(0x111c28).into()
-                        } else {
-                            white()
-                        }
+                        p.on_accent
                     } else if seconds > 0 {
                         p.fg
                     } else {
@@ -250,7 +246,7 @@ impl Desktop {
                                         .w(relative(fraction.max(0.075)))
                                         .rounded_full()
                                         .bg(if edge {
-                                            white()
+                                            p.on_accent
                                         } else if uncertain {
                                             p.warning
                                         } else {
@@ -327,7 +323,7 @@ impl Desktop {
             let next = (last + delta).clamp(month(lo) + count - 1, month(hi));
             tools = tools.child(
                 p.glyph(("month", i), name, tip, false)
-                    .when(next == last, |s| s.opacity(0.4))
+                    .when(next == last, |s| s.opacity(DISABLED_OPACITY))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.calendar.month = next;
                         cx.notify()
@@ -373,7 +369,7 @@ impl Desktop {
                     .when(compact, |s| s.h(px(24.)))
                     .justify_start()
                     .child(title)
-                    .when(!available, |s| s.opacity(0.38).cursor_default())
+                    .when(!available, |s| s.opacity(DISABLED_OPACITY).cursor_default())
                     .when(available, |s| {
                         s.on_click(cx.listener(move |s, _, w, cx| s.choose_day(day, true, w, cx)))
                     }),

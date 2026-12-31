@@ -627,13 +627,7 @@ impl Desktop {
                 })),
             );
         toolbar = self.refresh_controls(toolbar, p, width, cx);
-        let mut header = row()
-            .h(px(30.))
-            .flex_shrink_0()
-            .px(px(11.))
-            .gap_0()
-            .border_b_1()
-            .border_color(p.stroke);
+        let mut header = p.table_head().h(px(30.)).px(px(11.));
         let mut cols = connection_columns(work, None);
         cols.insert(0, ("应用".into(), 0.));
         for (i, (title, w)) in cols.into_iter().enumerate() {
@@ -656,7 +650,7 @@ impl Desktop {
                     .when(w > 0., |v| v.w(px(w)).flex_shrink_0())
                     .cursor_pointer()
                     .hover(move |v| v.bg(p.hover))
-                    .child(label(title, p.muted))
+                    .child(label(title, if m.sort == index { p.fg } else { p.muted }))
                     .when(m.sort == index, |v| {
                         v.child(
                             icon(if m.reverse { I::ArrowDown } else { I::ArrowUp }, 12.)

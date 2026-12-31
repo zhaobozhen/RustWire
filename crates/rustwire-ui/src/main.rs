@@ -31,7 +31,7 @@ mod table;
 mod tray;
 
 use gpui::{prelude::*, *};
-use gpui_component::{Root, Theme, ThemeMode, TitleBar};
+use gpui_component::{Root, ThemeMode, TitleBar};
 use state::Desktop;
 use std::path::PathBuf;
 
@@ -207,7 +207,7 @@ fn open_main_window(cx: &mut App, launch: Launch) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title("RustWire");
-        Theme::change(ThemeMode::from(window.appearance()), Some(window), cx);
+        skin::Skin::apply(ThemeMode::from(window.appearance()), window, cx);
         let desktop = cx.new(|cx| Desktop::new(launch.library, window, cx));
         #[cfg(target_os = "macos")]
         if launch.record && !testing {

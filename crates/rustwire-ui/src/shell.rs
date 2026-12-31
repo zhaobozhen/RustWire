@@ -10,6 +10,8 @@ use gpui_kit_assets::IconName as I;
 impl Desktop {
     fn title(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let search_width = (width * 0.38).clamp(228., 460.);
+        // The native traffic lights already reserve 80 points to our left.
+        let leading = if cfg!(target_os = "macos") { 80. } else { 10. };
         TitleBar::new()
             .bg(p.bg)
             .border_color(p.bg)
@@ -18,12 +20,12 @@ impl Desktop {
                 row()
                     .gap(px(9.))
                     .pl(px(5.))
-                    .w(px((width - search_width) * 0.5 - 10.))
+                    .w(px(((width - search_width) * 0.5 - leading).max(110.)))
                     .child(img(self.brand.clone()).size(px(23.)).flex_shrink_0())
                     .child(
                         div()
                             .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child("RustWire"),
                     ),
             )
@@ -212,9 +214,7 @@ impl Desktop {
             )
             .when(reading, |bar| {
                 bar.child(p.sep()).child(
-                    p.button("open-import", false)
-                        .bg(p.raised)
-                        .border_color(p.stroke)
+                    p.secondary("open-import")
                         .child(icon(I::FolderOpen, 16.))
                         .when(!compact, |s| s.child("导入"))
                         .tooltip(|w, cx| Tooltip::new(crate::TIP_IMPORT).build(w, cx))
@@ -225,7 +225,7 @@ impl Desktop {
 
     fn metrics(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let v = &self.view;
-        let mut strip = row().h(px(40.)).gap(px(4.)).flex_shrink_0();
+        let mut strip = row().h(px(40.)).gap(px(6.)).flex_shrink_0();
         let cursor = self.hover.is_some() && self.drag.is_none();
         let reading = self.hover_sample();
         let live = self.is_native()
@@ -265,19 +265,19 @@ impl Desktop {
         .into_iter()
         .enumerate()
         {
+            let text_ink = if idx == 0 { p.down_text } else { p.up_text };
             strip = strip.child(
                 p.button(("metric", idx), false)
-                    .gap(px(8.))
-                    .when(active, |s| {
-                        s.bg(ink.opacity(if p.dark { 0.19 } else { 0.12 }))
-                    })
-                    .when(!active, |s| s.opacity(0.6))
-                    .child(sq(ink))
+                    .gap(px(5.))
+                    .when(active, |s| s.bg(p.metric_tint(ink)).text_color(text_ink))
+                    .when(!active, |s| s.text_color(p.muted).border_color(p.stroke))
+                    .child(icon(if idx == 0 { I::ArrowDown } else { I::ArrowUp }, 14.))
                     .child(title)
                     .child(
                         div()
-                            .w(px(78.))
+                            .w(px(84.))
                             .text_right()
+                            .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if cursor {
                                 reading
@@ -319,13 +319,22 @@ impl Desktop {
             );
         }
         strip
-            .child(row().gap(px(9.)).px(px(10.)).child("区间合计").child(
-                div().font_weight(FontWeight::SEMIBOLD).child(if missing {
-                    "—".into()
-                } else {
-                    amount(v.rx as f64 + v.tx as f64)
-                }),
-            ))
+            .child(
+                row()
+                    .gap(px(9.))
+                    .px(px(8.))
+                    .child(label("区间合计", p.muted))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(14.))
+                            .child(if missing {
+                                "—".into()
+                            } else {
+                                amount(v.rx as f64 + v.tx as f64)
+                            }),
+                    ),
+            )
             .child(fill_space())
             .when(width > 990., |s| {
                 s.child(label(format!("有记录 {}", duration(v.covered)), p.muted).mr(px(12.)))
@@ -506,13 +515,7 @@ impl Desktop {
             .flex_shrink_0()
             .justify_center()
             .cursor(CursorStyle::ResizeUpDown)
-            .child(
-                div()
-                    .rounded_full()
-                    .bg(p.muted.opacity(0.3))
-                    .w(px(40.))
-                    .h(px(3.)),
-            )
+            .child(div().rounded_full().bg(p.grip).w(px(40.)).h(px(3.)))
             .hover(move |s| s.bg(p.hover))
             .on_mouse_down(
                 MouseButton::Left,
@@ -648,6 +651,7 @@ impl Render for Desktop {
                 "Segoe UI"
             })
             .text_size(px(13.))
+            .font_features(tabular_numbers())
             .line_height(px(19.))
             .id("workspace")
             .key_context("RustWire")

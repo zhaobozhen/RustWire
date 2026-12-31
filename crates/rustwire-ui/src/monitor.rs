@@ -735,7 +735,14 @@ impl Desktop {
             .size_full();
             panel = panel
                 .child(title)
-                .child(div().flex_1().min_h_0().bg(p.grid).child(plot))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .rounded(px(5.))
+                        .bg(p.header)
+                        .child(plot),
+                )
                 .child(
                     row()
                         .justify_between()
@@ -802,10 +809,10 @@ impl Desktop {
                     })),
             );
         }
-        let title = row()
+        let title = p
+            .table_head()
             .px(px(13.))
             .h(px(34.))
-            .flex_shrink_0()
             .child(format!("网络接口  {}", status.interfaces.len()))
             .child(fill_space())
             .when(width > 720., |s| {
@@ -820,7 +827,6 @@ impl Desktop {
                 .min_h_0()
                 .flex_1()
                 .child(title)
-                .child(p.line())
                 .child(list),
         )
     }

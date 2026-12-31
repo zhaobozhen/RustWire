@@ -342,26 +342,28 @@ impl Desktop {
     pub(super) fn process_page(&self, palette: Skin, width: f32, cx: &mut Context<Self>) -> Div {
         let model = &self.connections;
         let view = &model.mac;
-        let toolbar = row()
-            .h(px(46.))
-            .px(px(12.))
-            .gap(px(4.))
-            .flex_shrink_0()
-            .child(palette.button("sockets", false).child("‹ 连接").on_click(
-                cx.listener(|desktop, _, window, cx| desktop.open_sockets(None, window, cx)),
-            ))
-            .child(
-                div()
-                    .ml(px(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("进程  {}", count(view.order.len() as i64))),
-            );
-        let mut header = row()
-            .h(px(30.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(palette.stroke)
-            .flex_shrink_0();
+        let toolbar =
+            row()
+                .h(px(46.))
+                .px(px(12.))
+                .gap(px(4.))
+                .flex_shrink_0()
+                .child(
+                    palette
+                        .secondary("sockets")
+                        .child(icon(I::ChevronLeft, 14.))
+                        .child("连接")
+                        .on_click(cx.listener(|desktop, _, window, cx| {
+                            desktop.open_sockets(None, window, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .ml(px(8.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("进程  {}", count(view.order.len() as i64))),
+                );
+        let mut header = palette.table_head().h(px(30.)).px(px(12.));
         for (index, title, size) in [
             (5, "进程名称", 0.),
             (1, "PID", 70.),
@@ -376,13 +378,20 @@ impl Desktop {
                     .px(px(5.))
                     .gap(px(4.))
                     .h_full()
-                    .when(size == 0., |line| line.flex_1().min_w_0())
+                    .when(size == 0., |line| line.flex_1().min_w_0().pl(px(22.)))
                     .when(size > 0., |line| {
                         line.w(px(size)).justify_end().flex_shrink_0()
                     })
                     .cursor_pointer()
                     .hover(move |line| line.bg(palette.hover))
-                    .child(label(title, palette.muted))
+                    .child(label(
+                        title,
+                        if view.sort == index {
+                            palette.fg
+                        } else {
+                            palette.muted
+                        },
+                    ))
                     .when(view.sort == index, |line| {
                         let ascending = matches!(index, 1 | 5) != view.reverse;
                         line.child(
@@ -518,7 +527,7 @@ impl Desktop {
             line = line.child(
                 label(
                     value.map_or_else(|| "未知".into(), |speed| rate(speed as f64)),
-                    ink,
+                    if value.is_some() { ink } else { palette.muted },
                 )
                 .w(px(width))
                 .flex_shrink_0()

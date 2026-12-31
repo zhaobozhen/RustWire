@@ -4,7 +4,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Theme, ThemeMode,
+    ThemeMode,
     input::{InputEvent, InputState},
 };
 use rustwire_glasswire::{
@@ -266,7 +266,7 @@ impl Desktop {
             2 => ThemeMode::Dark,
             _ => w.appearance().into(),
         };
-        Theme::change(theme, Some(w), cx);
+        crate::skin::Skin::apply(theme, w, cx);
         cx.notify()
     }
     pub fn save(&mut self, cx: &mut Context<Self>) {

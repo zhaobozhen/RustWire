@@ -270,7 +270,12 @@ mod imp {
             let heading = row()
                 .gap(px(8.))
                 .child(icon(I::Activity, 17.).text_color(palette.accent))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("实时观测"))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("实时观测"),
+                )
                 .child(sq(color))
                 .child(label(monitor.state(), palette.muted))
                 .child(fill_space())
@@ -295,23 +300,28 @@ mod imp {
                             desktop.toggle_observation(window, cx)
                         })),
                 );
-            let mut panel = palette.panel().flex().flex_col().p(px(15.)).flex_shrink_0().gap(px(9.)).child(heading)
+            let mut panel = palette.panel().flex().flex_col().p(px(18.)).flex_shrink_0().gap(px(10.)).child(heading)
                 .child(div().text_color(palette.muted).text_size(px(12.)).child(
                     if stopped { "网卡和连接采样已停止。仍可导入、查询和导出离线历史。" }
                     else { "记录开启时，每秒采样本机连接，将可核对的字节差、应用路径、远端 IP 与端口保存在本机。关闭窗口停止写入。" }
                 ));
             let record = &monitor.record;
             let mut controls = row().gap(px(6.)).child(
-                palette
-                    .button("toggle-recording", record.active())
-                    .child(if record.active() {
-                        "停止记录"
-                    } else {
-                        "开始记录"
-                    })
-                    .on_click(
-                        cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
-                    ),
+                (if record.active() {
+                    palette
+                        .secondary("toggle-recording")
+                        .text_color(palette.warning)
+                } else {
+                    palette.primary("toggle-recording")
+                })
+                .child(if record.active() {
+                    "停止记录"
+                } else {
+                    "开始记录"
+                })
+                .on_click(
+                    cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
+                ),
             );
             if record.latest.bounds.is_some() {
                 for kind in TrafficKind::ALL {
@@ -343,7 +353,7 @@ mod imp {
                     .gap(px(6.))
                     .child(
                         palette
-                            .button("observe-connections", true)
+                            .secondary("observe-connections")
                             .child(icon(I::ArrowLeftRight, 15.))
                             .child("查看连接")
                             .on_click(cx.listener(|desktop, _, window, cx| {
@@ -352,7 +362,7 @@ mod imp {
                     )
                     .child(
                         palette
-                            .button("observe-adapters", false)
+                            .secondary("observe-adapters")
                             .child(icon(I::Network, 15.))
                             .child("查看网卡")
                             .on_click(cx.listener(|desktop, _, window, cx| {

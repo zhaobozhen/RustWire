@@ -15,6 +15,16 @@ struct Layout {
     ratio: bool,
     inline_hint: bool,
 }
+const SHARE_WIDTH: f32 = 148.;
+
+fn share(entry: &Entry, all: f64) -> [f32; 2] {
+    // Both lengths use the full selection as denominator, including rows
+    // hidden by search or pagination.
+    if all <= 0. {
+        return [0., 0.];
+    }
+    [entry.rx, entry.tx].map(|bytes| (bytes as f64 / all).clamp(0., 1.) as f32)
+}
 impl Layout {
     fn for_width(width: f32) -> Self {
         Self {
@@ -57,12 +67,7 @@ impl Desktop {
     }
 
     fn rank_head(&self, p: Skin, layout: Layout, cx: &mut Context<Self>) -> Div {
-        let mut head = row()
-            .px(px(9.))
-            .flex_shrink_0()
-            .h(px(29.))
-            .border_b_1()
-            .border_color(p.stroke);
+        let mut head = p.table_head().px(px(9.)).h(px(29.));
         for (id, name) in [
             (
                 3,
@@ -93,7 +98,12 @@ impl Desktop {
                     .text_color(if active { p.fg } else { p.muted })
                     .hover(move |s| s.bg(p.hover))
                     .when(id == 3, |s| s.flex_1().min_w_0())
-                    .when(id != 3, |s| s.w(px(layout.cell)).justify_end())
+                    .when(id != 3, |s| {
+                        s.w(px(layout.cell)).flex_shrink_0().justify_end()
+                    })
+                    .when(id == 1 || id == 2, |s| {
+                        s.child(sq(if id == 1 { p.blue } else { p.teal }).size(px(6.)))
+                    })
                     .child(name)
                     .when(active, |s| {
                         s.child(
@@ -112,7 +122,13 @@ impl Desktop {
             );
         }
         if layout.ratio {
-            head = head.child(label("占比", p.muted).w(px(96.)).pr(px(10.)).text_right())
+            head = head.child(
+                label("占比", p.muted)
+                    .w(px(SHARE_WIDTH))
+                    .flex_shrink_0()
+                    .pr(px(10.))
+                    .text_right(),
+            )
         }
         head
     }
@@ -131,13 +147,7 @@ impl Desktop {
             .px(px(9.))
             .cursor_pointer()
             .when(selected, |s| s.bg(p.soft))
-            .hover(move |s| {
-                s.bg(if selected {
-                    p.accent.opacity(0.16)
-                } else {
-                    p.hover
-                })
-            })
+            .hover(move |s| s.bg(if selected { p.selection } else { p.hover }))
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                 if s.busy {
                     return;
@@ -210,22 +220,13 @@ impl Desktop {
                         )
                     }),
             );
-        for (index, (v, color)) in [
-            (entry.rx as f64, p.blue),
-            (entry.tx as f64, p.teal),
-            (n, p.accent),
-        ]
-        .into_iter()
-        .enumerate()
+        for (index, v) in [entry.rx as f64, entry.tx as f64, n]
+            .into_iter()
+            .enumerate()
         {
             if !layout.both && index != 2 {
                 continue;
             }
-            let opacity = if all > 0. {
-                (v / all).sqrt() as f32 * if p.dark { 0.27 } else { 0.19 }
-            } else {
-                0.
-            };
             let exact = match index {
                 0 => quantity(entry.rx),
                 1 => quantity(entry.tx),
@@ -235,21 +236,35 @@ impl Desktop {
                 row()
                     .id(("quantity", index))
                     .w(px(layout.cell))
+                    .flex_shrink_0()
                     .justify_end()
                     .h_full()
                     .pr(px(10.))
-                    .when(!selected, |s| s.bg(color.opacity(opacity)))
-                    .when(index == 2, |s| s.font_weight(FontWeight::MEDIUM))
+                    .when(index == 2, |s| s.font_weight(FontWeight::SEMIBOLD))
                     .child(amount(v))
                     .tooltip(move |w, cx| Tooltip::new(exact.clone()).build(w, cx)),
             );
         }
         if layout.ratio {
+            let [down, up] = share(entry, all);
             body = body.child(
-                label(percent(n, all), p.muted)
-                    .w(px(96.))
+                row()
+                    .w(px(SHARE_WIDTH))
+                    .flex_shrink_0()
+                    .pl(px(12.))
                     .pr(px(10.))
-                    .text_right(),
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(5.))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(p.track)
+                            .child(div().w(relative(down)).h_full().bg(p.blue))
+                            .child(div().w(relative(up)).h_full().bg(p.teal)),
+                    )
+                    .child(label(percent(n, all), p.muted).w(px(65.)).text_right()),
             );
         }
         body
@@ -262,7 +277,7 @@ impl Desktop {
             nav = nav
                 .child(
                     p.glyph("prev-page", I::ChevronLeft, "上一页", false)
-                        .when(page == 0, |s| s.opacity(0.4))
+                        .when(page == 0, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if page > 0 {
                                 s.filter.page = page - 1;
@@ -276,7 +291,7 @@ impl Desktop {
                 ))
                 .child(
                     p.glyph("next-page", I::ChevronRight, "下一页", false)
-                        .when(!self.view.more, |s| s.opacity(0.4))
+                        .when(!self.view.more, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(|s, _, _, cx| {
                             if s.view.more {
                                 s.filter.page += 1;
@@ -514,7 +529,7 @@ impl Desktop {
                 toolbar = toolbar.child(
                     p.button(("table-view", id as usize), active)
                         .h(px(27.))
-                        .when(active, |s| s.bg(p.raised).border_color(p.stroke))
+                        .when(active, |s| s.font_weight(FontWeight::SEMIBOLD))
                         .child(caption)
                         .on_click(cx.listener(move |s, _, w, cx| s.dimension(id, w, cx))),
                 );
@@ -593,5 +608,22 @@ impl Desktop {
             .when(self.panel, |el| {
                 el.child(self.side_panel(p, panel_width, cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, share};
+
+    #[test]
+    fn direction_bars_use_the_full_selection_and_do_not_inflate_tiny_shares() {
+        let row = Entry {
+            rx: 36,
+            tx: 4,
+            ..Default::default()
+        };
+        assert_eq!(share(&row, 100.), [0.36, 0.04]);
+        assert_eq!(share(&Entry::default(), 0.), [0., 0.]);
+        assert_eq!(share(&row, 1e9), [3.6e-8, 4e-9]);
     }
 }

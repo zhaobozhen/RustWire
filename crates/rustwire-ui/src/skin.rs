@@ -1,6 +1,12 @@
 use gpui::{prelude::*, *};
-use gpui_component::{Icon, Sizable, tooltip::Tooltip};
+use gpui_component::{Icon, Sizable, Theme, ThemeMode, tooltip::Tooltip};
 use gpui_kit_assets::IconName;
+
+pub const DISABLED_OPACITY: f32 = 0.45;
+
+pub fn chart_fill(ink: Hsla, smooth: bool) -> Hsla {
+    ink.opacity(if smooth { 0.105 } else { 0.09 })
+}
 
 #[derive(Clone, Copy)]
 pub struct Skin {
@@ -8,13 +14,21 @@ pub struct Skin {
     pub bg: Hsla,
     pub panel: Hsla,
     pub raised: Hsla,
+    pub header: Hsla,
+    pub track: Hsla,
     pub fg: Hsla,
     pub muted: Hsla,
     pub accent: Hsla,
+    pub on_accent: Hsla,
     pub soft: Hsla,
     pub hover: Hsla,
     pub stroke: Hsla,
     pub grid: Hsla,
+    pub grid_minor: Hsla,
+    pub selection: Hsla,
+    pub gap: Hsla,
+    pub grip: Hsla,
+    pub disabled_text: Hsla,
     pub blue: Hsla,
     pub teal: Hsla,
     pub down_text: Hsla,
@@ -25,36 +39,87 @@ fn color(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 impl Skin {
+    pub fn apply(mode: ThemeMode, window: &mut Window, cx: &mut App) {
+        Theme::change(mode, Some(window), cx);
+        // GPUI Kit resets its own palette on each switch. Keep native inputs,
+        // tooltips and focus rings in sync with the custom drawing.
+        let skin = Self::new(mode.is_dark());
+        Theme::update(cx, |theme| {
+            let colors = &mut theme.colors;
+            colors.title_bar = skin.bg;
+            colors.foreground = skin.fg;
+            colors.background = skin.panel;
+            colors.muted_foreground = skin.muted;
+            colors.border = skin.stroke;
+            colors.input = skin.stroke;
+            colors.popover = skin.raised;
+            colors.popover_foreground = skin.fg;
+            colors.primary = skin.accent;
+            colors.primary_foreground = skin.on_accent;
+            colors.ring = skin.accent;
+            colors.selection = skin.accent.opacity(0.24);
+        });
+    }
+
     pub fn new(dark: bool) -> Self {
         let c = |light, night| color(if dark { night } else { light });
-        let accent = c(0x0067c0, 0x4cc2ff);
-        let line = c(0, 0xffffff);
+        let accent = c(0x145fc5, 0x86baff);
+        let line = c(0x193353, 0xd4e2ff);
+        let grid = line.opacity(if dark { 0.085 } else { 0.078 });
+        let warning = c(0x9a4b09, 0xffbc69);
+        let muted = c(0x58677c, 0xaebacd);
         Self {
             dark,
-            bg: c(0xf3f3f3, 0x202020),
-            panel: c(0xfafafa, 0x282828),
-            raised: c(0xffffff, 0x333333),
-            fg: c(0x1b1c22, 0xf1f2f6),
-            muted: c(0x5b5f6d, 0xb2b6bf),
+            bg: c(0xf2f5f9, 0x171a20),
+            panel: c(0xffffff, 0x20242c),
+            raised: c(0xffffff, 0x2d333e),
+            header: c(0xf6f8fb, 0x262b34),
+            track: c(0xe6ebf2, 0x394351),
+            fg: c(0x172439, 0xeff3fa),
+            muted,
+            disabled_text: muted.opacity(DISABLED_OPACITY),
+            grip: muted.opacity(0.30),
             accent,
-            soft: accent.opacity(if dark { 0.17 } else { 0.10 }),
-            hover: line.opacity(if dark { 0.065 } else { 0.045 }),
-            stroke: line.opacity(if dark { 0.12 } else { 0.09 }),
-            grid: line.opacity(if dark { 0.08 } else { 0.056 }),
-            blue: c(0x3984f6, 0x64a6ff),
-            teal: c(0x14b8a6, 0x37d5c3),
-            down_text: c(0x165fc0, 0x88bcff),
-            up_text: c(0x00776d, 0x61dfd0),
-            warning: c(0x9a4b09, 0xffbc69),
+            on_accent: c(0xffffff, 0x111c28),
+            soft: accent.opacity(if dark { 0.155 } else { 0.095 }),
+            hover: line.opacity(if dark { 0.065 } else { 0.05 }),
+            stroke: line.opacity(if dark { 0.125 } else { 0.115 }),
+            grid,
+            grid_minor: grid.opacity(0.6),
+            selection: accent.opacity(0.14),
+            gap: warning.opacity(0.16),
+            blue: c(0x2876ed, 0x72acff),
+            teal: c(0x08a592, 0x43d3bc),
+            down_text: c(0x145bbb, 0x8abfff),
+            up_text: c(0x026f62, 0x65dfc8),
+            warning,
         }
+    }
+    pub fn metric_tint(self, ink: Hsla) -> Hsla {
+        ink.opacity(if self.dark { 0.125 } else { 0.083 })
     }
     pub fn panel(self) -> Div {
         div()
             .bg(self.panel)
             .border_1()
             .border_color(self.stroke)
-            .rounded(px(8.))
+            .rounded(px(9.))
             .overflow_hidden()
+    }
+    pub fn table_head(self) -> Div {
+        row()
+            .flex_shrink_0()
+            .bg(self.header)
+            .border_b_1()
+            .border_color(self.stroke)
+            .text_color(self.muted)
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(12.))
+    }
+    pub fn secondary(self, id: impl Into<ElementId>) -> Stateful<Div> {
+        self.button(id, false)
+            .bg(self.raised)
+            .border_color(self.stroke)
     }
     pub fn button(self, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         row()
@@ -65,7 +130,7 @@ impl Skin {
             .h(px(30.))
             .px(px(9.))
             .cursor_pointer()
-            .rounded(px(5.))
+            .rounded(px(6.))
             .text_size(px(13.))
             .whitespace_nowrap()
             .text_color(if active { self.accent } else { self.fg })
@@ -109,11 +174,11 @@ impl Skin {
             .gap(px(6.))
             .h(px(30.))
             .px(px(16.))
-            .rounded(px(5.))
+            .rounded(px(6.))
             .cursor_pointer()
             .whitespace_nowrap()
             .bg(self.accent)
-            .text_color(if self.dark { color(0x00213b) } else { white() })
+            .text_color(self.on_accent)
             .hover(move |s| s.bg(self.accent.opacity(0.9)))
             .active(move |s| s.bg(self.accent.opacity(0.8)))
             .border_1()
@@ -139,6 +204,13 @@ pub fn icon(name: IconName, s: f32) -> Icon {
 pub fn row() -> Div {
     div().flex().flex_row().items_center()
 }
+pub fn tabular_numbers() -> FontFeatures {
+    // Only apply the OpenType digit feature, preserving the platform font.
+    static FEATURES: std::sync::LazyLock<FontFeatures> = std::sync::LazyLock::new(|| {
+        FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
+    });
+    FEATURES.clone()
+}
 pub fn col() -> Div {
     div().flex().flex_col()
 }
@@ -154,4 +226,39 @@ pub fn sq(ink: Hsla) -> Div {
 }
 pub fn fill_space() -> Div {
     div().flex_1().min_w_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Skin;
+    use gpui::Hsla;
+
+    fn luminance(color: Hsla) -> f32 {
+        let rgb = color.to_rgb();
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_remains_legible_on_both_palettes() {
+        for p in [Skin::new(false), Skin::new(true)] {
+            for surface in [p.panel, p.header, p.bg, p.raised] {
+                for ink in [p.fg, p.muted, p.accent, p.down_text, p.up_text, p.warning] {
+                    assert!(contrast(ink, surface) >= 4.5, "{ink:?} on {surface:?}");
+                }
+            }
+            assert!(contrast(p.accent, p.on_accent) >= 4.5);
+        }
+    }
 }

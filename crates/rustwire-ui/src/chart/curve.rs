@@ -101,7 +101,7 @@ impl Curve {
                         top,
                         right - left,
                         height - top,
-                        color.opacity(0.09),
+                        crate::skin::chart_fill(color, false),
                     );
                 }
                 continue;
@@ -141,7 +141,7 @@ impl Curve {
             has_fill = true;
         }
         if has_fill && let Ok(path) = fill.build() {
-            window.paint_path(path, color.opacity(0.105));
+            window.paint_path(path, crate::skin::chart_fill(color, true));
         }
         if !points.is_empty()
             && let Ok(path) = stroke.build()

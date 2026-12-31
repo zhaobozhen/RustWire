@@ -157,7 +157,7 @@ impl Desktop {
                 .flex_shrink_0()
                 .gap(px(6.))
                 .rounded(px(5.))
-                .text_color(if active { p.fg } else { p.muted })
+                .text_color(if active { p.accent } else { p.muted })
                 .when(!vertical || compact, |s| s.justify_center())
                 .when(vertical && !compact, |s| s.pl(px(11.)))
                 .when(vertical || compact, |s| s.child(icon(glyph, 17.)))
@@ -206,10 +206,14 @@ impl Desktop {
                             .bg(p.accent),
                     )
                 })
-                .when(disabled, |s| s.opacity(0.5))
+                .when(disabled, |s| s.opacity(DISABLED_OPACITY))
                 .tooltip(move |w, cx| {
                     Tooltip::new(if disabled {
-                        format!("{name} · 请先连接服务或导入历史")
+                        if cfg!(target_os = "macos") {
+                            format!("{name} · 请先开始记录或导入历史")
+                        } else {
+                            format!("{name} · 请先连接服务或导入历史")
+                        }
                     } else {
                         format!("{name}   {shortcut}")
                     })
