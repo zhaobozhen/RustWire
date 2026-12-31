@@ -1,50 +1,64 @@
-# RustWire 开发约定
+# Working on RustWire
 
-先读 [README](README.md) 和 [路线图](docs/ROADMAP.md) 的当前迭代，再检查 `git status --short --branch`、已有 diff 和未跟踪文件。用中文说明行为、证据和缺项。以用户最新明确决策为准，不把路线目标当成现有能力。
+RustWire is a local-first desktop network monitor. Its central workflow is to select a time range, identify the apps and hosts responsible for the traffic, and inspect their connections. Windows and macOS share a Rust 2024 workspace and a GPUI / GPUI Kit interface. Their capture guarantees differ.
 
-## 版本红线
+## Before editing
 
-- **未经用户明确同意，RustWire 永远保持三段数字 `0.x.x`。** 禁止设置、构建、打标签或发布 `1.0.0` 及更高版本，也不得用 `1.0.0-rc.*`、beta 等预发布号绕过。功能完成、双端可用、验收通过或要求发布都不构成升主版本授权。
-- 以根 `Cargo.toml` 的 `workspace.package.version` 为产品版本，成员继承，提交应用的 `Cargo.lock`。变更版本时同步核对 README、随包说明、桌面资源、服务状态、安装包和产物名称。不要借改产品版本重编号历史、第三方依赖、数据库模式或 IPC 协议。
-- Windows 产品 MSI 的 `ProductVersion` 直接使用工作区版本。以本次 `0.3.0` 为新基线，后续按 Windows Installer 字段范围递增。旧 `0.99.x` MSI 必须先卸载桌面端再回装，不能绕过降级保护。隔离生命周期测试保留独立产品标识与版本。
-- 历史上存在两个功能不同的 `0.3.0`。旧服务缺少 `recent_event`，支持持久事件和快照的 Windows 服务即使没有事件也返回数字 0。验收记录附提交号或程序哈希，不能只按产品版本判断能力和升级结果。
-- 不擅自提交、打标签、推送、签名、公证或发布。安装、升级、回退、卸载系统服务或扩展，改变系统启动行为、网络配置、重启和休眠测试均需单独明确授权。
+1. Read [README.md](README.md), then check `git status --short --branch --untracked-files=all`, `git diff` and `git diff --cached`. Inspect relevant untracked files. Preserve existing work and never stage unrelated changes.
+2. Check the owning crate, its tests and the relevant guide: [development](docs/DEVELOPMENT.md), [UI design](docs/DESIGN.md), [sync](docs/HISTORY_SYNC.md) or [Windows acceptance](docs/ACCEPTANCE.md). Verify behavior in the current tree. An old test report, a version string or a proposed feature is not proof.
+3. Follow the user's latest explicit decisions. Write repository documentation in English by default. Keep [README.zh-CN.md](README.zh-CN.md) in sync with the English README. Report to the user in Chinese unless they request another language.
 
-## 双端架构
+## Hard boundaries
 
-目标为 Windows 和 macOS 原生应用，共用一个 Rust 2024 Cargo workspace、一套 GPUI + GPUI Kit 页面和业务逻辑。Windows 是当前可运行基线。macOS 按路线逐项交付，禁止为让另一端编译而删除已有能力或降低验收标准。
+- **Keep the product version strictly numeric `0.x.x`.** Without explicit approval for a major version change, never set, build, tag or release `1.0.0` or higher, including prerelease variants. Completing features, passing tests or being asked to release does not grant that approval.
+- The source of truth is `workspace.package.version` in the root [Cargo.toml](Cargo.toml). Members inherit it. Keep the application [Cargo.lock](Cargo.lock) under version control. Check both READMEs, packaged guides, resources, service status, package names and installers on a bump. Do not renumber history, dependencies, storage schemas or IPC versions to match a product version.
+- Windows MSI `ProductVersion` is the workspace version. Increase monotonically from `0.3.0` within MSI field limits. Do not bypass downgrade checks for old `0.99.x` packages. Lifecycle fixtures must keep a separate product identity and version.
+- **Ask before committing, tagging, pushing, signing, notarizing or publishing.** Obtain separate explicit approval before installing, upgrading, rolling back or removing a service or extension, changing startup or network settings, rebooting or testing sleep. A request for code does not authorize machine changes.
+- Prefer Rust and system bindings. Before adding dependencies, check upstream versions, compatibility, licenses and build requirements. Confirm new languages, runtimes, drivers, remote services or product scope first. Do not copy Argus code, vendor patches, artwork or branding.
 
-| 边界 | 共享内容 | 各端实现 |
-| --- | --- | --- |
-| `rustwire-ui` | 时间轴、表格、筛选、反查、交互状态和后台查询调度 | GPUI 平台入口、窗口、托盘或菜单栏、图标、快捷键、区域格式、用户目录和构建资源 |
-| `rustwire-core` | 字节、时间、流量、事件、查询协议和能力描述 | 将进程身份、启动标识、端点状态和系统错误转换为共享语义 |
-| `rustwire-glasswire` / `rustwire-storage` | 离线解析、去重、SQLite 查询、事务、汇总和恢复流程 | 文件锁、路径、安全属性、可用空间与原子切换 |
-| `rustwire-collector` | 明确观测区间、来源、精度、归属与缺测 | Windows 用 ETW / IP Helper。Mac 区分系统快照与可选 Network Extension 流报告 |
-| `rustwire-service` / `rustwire-ipc` | 队列、写入、请求与应答、取消和版本兼容 | Windows 用 SCM 与受限命名管道。Mac 按需使用系统扩展与受限 XPC |
-| `rustwire-package` | 版本、空白包清单、许可与校验要求 | Windows ZIP / MSI，Mac 应用包与分发镜像 |
+## Ownership and platform boundaries
 
-- 优先在现有 crate 的平台模块和 Cargo 目标依赖中隔离系统 API。只为实际交付添加成员，不预建空模块，不复制整套页面。共享逻辑不得依赖 Win32、AppKit 或某端特有的状态编号。
-- 视图不直接访问采集 API、执行磁盘 I/O 或启动系统命令。根据后台实际能力展示功能。区分未支持、未授权、未连接、缺测和数值为零。旧服务按已验证的兼容行为降级。
-- UI 遵循 [交互设计](docs/DESIGN.md)。保留统一的信息密度和交互语义，遵循各端字体、窗口和键盘习惯。只参考 Argus，不搬运源码、vendor 补丁、素材或品牌。
-- 优先用 Rust 和系统绑定。引入依赖前查上游版本、兼容性、许可证和构建要求。新增语言、运行时、内核驱动、远程服务或扩展产品范围前先确认。
+| Crate | Responsibility |
+|---|---|
+| `rustwire-ui` | Shared pages, search, charts, selections, drill-down, CSV, settings, localization and async job scheduling. Platform modules own windows, tray/menu bar, icons, shortcuts and system integration. |
+| `rustwire-core` | Byte and time semantics, identities, events, queries, capabilities and bounded replication messages. No Win32 or AppKit state in shared data. |
+| `rustwire-collector` | Windows ETW and IP Helper; macOS interface counters and `nettop` snapshots. Report source, attribution, cadence and missing observations. |
+| `rustwire-service` | Windows SCM service, queue, writer and maintenance; macOS in-process recording worker. macOS has no persistent system extension in this implementation. |
+| `rustwire-ipc` | Restricted local Windows requests, identity checks, framing, timeouts and compatibility. |
+| `rustwire-storage` | SQLite transactions, sharding, rollups, queries, snapshots and recovery. Keep platform-specific paths, locking and file protection at the boundary. |
+| `rustwire-glasswire` | Static backup inspection, isolated recovery, deduplication, resumable import, archive queries and CLI. |
+| `rustwire-sync` | Vaults, redaction, authenticated encrypted objects, transports, protected credentials, local cache and read-only device queries. No capture or UI. |
+| `rustwire-package` | Native distribution assembly and verification: Windows MSI and macOS app/DMG. [Packaging scripts](.github/scripts/package.ps1) stage clean artifacts and checksums. |
 
-## 权限与隐私
+Use platform modules and target-specific Cargo dependencies. Do not duplicate entire pages, pre-create empty crates, disable existing behavior or weaken tests to make another target compile. Views must not call capture APIs, run system commands or perform disk/network I/O directly. Schedule work off the UI thread, support cancellation and discard stale results.
 
-- 离线查看无需提权。采集与 UI 分离，只有后台写正式采集库。IPC 限本机，双向验证调用身份，校验版本、操作、长度和超时。服务不接受任意 SQL、路径或命令。断线不得自动重放可能已执行的写操作。
-- 不干扰其他 ETW 会话。不把 Mac 系统扩展视为默认已授权，不修改防火墙，不拦截、重定向或解密流量。只记录归因所需元数据，不抓载荷，不联网补全历史，不发遥测。
-- 默认日志和诊断不含路径、主机、用户、原始 BLOB 或连接详情。真实样本、私有报告、数据库和截图不得进 Git、CI 或公开 issue。只在用户显式指定的本机目录验证真实备份，输出汇总数和一致性，不把本机路径写入项目。
+## Data correctness
 
-## 数据不变量
+- Never modify an import source. Check SHA-256, partitions and sidecars before and after reading. Reject active, unsupported or unverifiable input. Recover only on isolated copies. Never use SQLite immutable mode to ignore a WAL that may contain committed transactions.
+- Use UTC seconds and half-open intervals `[start, end)` internally. Display local civil days, time zones and regional formats. Keep exact nonnegative byte counts and check overflow. IDs may be negative; never cast an app ID to an unsigned index. PID alone is not a persistent identity. Windows path folding does not apply to native Mac paths.
+- Resolve overlapping precisions by **whole windows before filtering or aggregating**. Do not interpolate coarse buckets into seconds. For unified history, local recording wins. Imports extend only the left boundary, newest-ending first, using complete buckets. Never fill later gaps or sum overlapping sources. Keep provenance and withdrawal reversible.
+- Distinguish missing data, zero, offline, unavailable, unauthorized and unsupported. Never invent hosts, domains or process ownership. Preserve legacy `0.2.0` TCP receive bytes without assigning a peer. Count adapters, app traffic and loopback separately. DNS and brand matches are hints.
+- Never treat snapshot deltas as flow events. Resets, process reuse, sleep, disconnection and queue overflow must not create spikes. On source changes rebuild the baseline. Never attribute an entire gap to its final second.
+- Keep ranking pages consistent with one selection and snapshot. Invalidate stale responses after maintenance or a source change. Preserve idle coverage and legacy TCP splitting when changing export cursors. CSV must cover all matching pages.
+- Publish imports atomically. Failure, cancellation or disk exhaustion must not expose partial batches. Version schema changes independently; include backups, restore procedures and rollback tests. Validate upgrades on copies, keep the previous program with its matching history and never automatically merge histories across a rollback.
 
-- 永不修改源库。预检 SHA256、分片和伴随文件，核对源文件前后哈希。拒绝活动库及无法证明静态一致性的输入。不可用 immutable 忽略可能含已提交事务的 WAL。恢复仅在隔离副本执行，未支持的格式明确拒绝。
-- 使用 UTC 秒和半开区间。按系统时区、区域和本地自然日展示。字节为精确非负整数，检查溢出。应用 ID 可为负，不能转作无符号索引。PID 不是持久身份。按数据来源解释应用路径，禁止把 Windows 路径折叠规则套到 Mac 原生记录。
-- 同源多精度先按完整窗口去重，再筛选或按应用、日期、主机聚合。不能把粗粒度平均摊到秒。不同来源不得自动相加。网卡与应用字节分开，回环另计。未知应用、域名、远端和采集空档不得伪造。
-- 快照差值与逐流事件必须区分。计数器重置、进程复用、睡眠、断线和队列溢出需保留不确定性，不得把跨时段增量全记在最后一秒。保留 0.2.0 旧 TCP 接收字节，不推断其远端。
-- 来源和导入批次可追踪、可撤销。失败、取消、磁盘满不能留下可见的半批数据。模式变更要有独立版本、备份、恢复路径和回退测试。升级在副本上验证，保留上版程序及对应历史，禁止自动合并回退前后的记录。
+## Privacy and authorization
 
-## 完成条件
+- Offline viewing needs no elevation. Only the designated writer may modify a live capture store. Authenticate both IPC peers, validate versions, operations, lengths and deadlines, and reject arbitrary SQL, paths and commands. Never replay an uncertain write automatically after a disconnect.
+- Detect capabilities, not just versions. Older `0.3.0` services omit `recent_event`; a numeric `0` is a valid cursor. Publishing Windows history needs `sync_export=1`. Retain tested legacy fallbacks and include a commit or binary hash in acceptance evidence.
+- Do not disturb other ETW sessions or assume extension approval. Do not change firewall rules, intercept, redirect or decrypt traffic, capture payloads, enrich history online or send telemetry.
+- Sync is off by default. Connecting is not consent to publish. Honor cancellation before committing authorization. Missing input is not a deletion request. Publish only the effective history of this device; never combine devices, write back replicas, upload app paths/icons or mix revisions during fallback. Keep credentials and recovery keys out of Git, logs, test output and screenshots.
+- Never put real samples, private reports, databases or screenshots into Git, CI or public issues. Use only explicitly designated local directories for real backup validation; report aggregate counts and consistency only. Keep user paths, hostnames, identities, raw blobs and connection details out of default logs and diagnostics. Use synthetic fixtures for UI work and keep artifacts under ignored directories.
 
-1. 功能迭代交付可独立使用的完整流程。先复现旧行为，补合成夹具和回归测试。数据变更覆盖损坏、重复、重叠、缺失、时间边界、失败与回滚。真实数据和合成数据分开记录。
-2. Windows MSVC 执行 README 的 fmt、Clippy、测试与 Release 构建。Mac 实现落地后在原生 macOS 上对已支持的目标执行同等检查。共享逻辑两端对账。无法运行的检查写明平台、原因和补验方法，不把单端结果外推到另一端。
-3. 界面变更检查浅深色、窄窗、键盘、加载/空/错误态、图表联动，Windows 覆盖 100% / 150% DPI，Mac 覆盖 Retina 缩放和 Command 快捷键。性能结论给出构建、硬件、样本规模、时长和实测。编译、界面、采集、迁移与安装各自验收。
-4. 交付时同步更新 README 用法及路线图状态、偏差和剩余风险。复查 diff、未跟踪文件和版本一致性。报告改动范围、命令与结果、跳过项和原因、文档回写及是否可归档。
+## Interface conventions
+
+Follow [DESIGN.md](docs/DESIGN.md). Keep shared interaction semantics, platform fonts and shortcuts. Preserve the centered title/search group, minimum 800 × 480 logical window, circular indicators, square list selection, draggable scrollbars and offline SVG labels. Windows close-to-tray is distinct from quitting or stopping the service. Mac background recording is a session choice.
+
+Update English and Simplified Chinese together. Use paired labels and typed formatters in [strings](crates/rustwire-ui/src/strings.rs). Refresh input hints and native menus without discarding edits. Keep settings keys, protocol values and persisted identities independent of translated display text. The default UI remains Simplified Chinese; the documentation default is English.
+
+## Definition of done
+
+1. Reproduce the old behavior first. Deliver a usable flow with regression tests and synthetic fixtures. For data changes cover corruption, duplicates, overlap, missing data, boundaries, failure and rollback. Separate synthetic results from real-machine evidence.
+2. Follow the [verification commands](docs/DEVELOPMENT.md#checks) on Windows MSVC and native Apple silicon for supported targets. Check formatting, Clippy, tests and Release builds. Reconcile shared results across platforms; do not infer a Mac pass from Windows or vice versa. For documentation-only work check links, examples, language parity and the final diff.
+3. For UI changes check both languages and themes, narrow windows, keyboard navigation, loading/empty/error states, chart interactions, Windows 100%/150% DPI and Mac Retina/Command shortcuts. For performance claims include the build, hardware, sample size, duration and measured numbers. Treat compilation, UI, capture, migration and installation as separate checks.
+4. Update the relevant guides and both READMEs when usage changes. Recheck tracked and untracked files and version consistency. Report scope, commands, results, skipped checks with reasons and reproduction steps, remaining risks, documentation changes and whether the work can be archived.
