@@ -23,8 +23,7 @@ pub const FAILED: &str = "地图加载失败，请返回列表重试";
 pub const UNKNOWN_RATE: &str = "速率未知";
 pub const PARTIAL: &str = "部分速率";
 pub const STALE: &str = "等待新快照";
-pub const HINT: &str =
-    "蓝色流向本机，绿色流向远端。静止的灰线表示无流量或速率未知。单击标记聚焦，Esc 返回。";
+pub const HINT: &str = "蓝色流向本机，绿色流向远端。静止的灰线表示无流量或速率未知。悬停预览连接，单击固定，Esc 关闭。";
 pub const LAYERS: &str = "晨昏线按 UTC 计算，每分钟更新。位置为离线地区估算，弧线不代表实际网络路径。\nMade with Natural Earth · IP Geolocation by DB-IP (https://db-ip.com)";
 pub fn counts(regions: usize, mapped: usize, all: usize) -> String {
     format!("{regions} 个地区 · 已定位 {mapped} / {all}")

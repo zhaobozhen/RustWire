@@ -213,7 +213,7 @@ impl Desktop {
         let map = &mut self.connections.map;
         if map.picking {
             map.picking = false;
-        } else if map.selected.take().is_none() {
+        } else if map.selected.take().is_none() && map.hovered.is_none() {
             self.show_map(false, w, cx);
             return;
         }
@@ -227,13 +227,7 @@ impl Desktop {
         match key {
             "up" | "left" => map.rotate(false),
             "down" | "right" => map.rotate(true),
-            "enter" => {
-                map.selected = if map.selected.is_some() {
-                    None
-                } else {
-                    map.hovered
-                }
-            }
+            "enter" => map.pin(map.focus()),
             _ => return,
         }
         self.refresh_live_icons(cx);
@@ -363,7 +357,7 @@ impl Desktop {
             sky: map.sky.clone(),
             origin: map.origin(),
             data: data.clone(),
-            focus: map.focus(),
+            focus: map.focused().map(|route| route.country.code),
             motion: map.progress(model.paused, cx.reduce_motion()),
             current: map.current(model.paused),
         };
@@ -371,7 +365,11 @@ impl Desktop {
         let chart = canvas(
             |_, _, _| (),
             move |bounds, _, w, cx| {
-                viewport.set(bounds);
+                if viewport.replace(bounds) != bounds && scene.focus.is_some() {
+                    // The popup uses the previous layout's viewport. Refresh
+                    // after resizing even if rates are paused.
+                    w.request_animation_frame();
+                }
                 scene.draw(bounds, w, cx);
             },
         )

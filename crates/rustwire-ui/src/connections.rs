@@ -142,6 +142,10 @@ impl Connections {
         matches.sort_unstable_by(|&i, &j| {
             let x = &rows[i];
             let y = &rows[j];
+            if self.sort == Column::Rate && x.bytes.is_some() != y.bytes.is_some() {
+                // A missing measurement never outranks a confirmed zero.
+                return y.bytes.is_some().cmp(&x.bytes.is_some());
+            }
             let cmp = match self.sort {
                 Column::App => x.app_name().cmp(y.app_name()),
                 Column::Pid => x.app.pid.cmp(&y.app.pid),
@@ -394,7 +398,16 @@ impl Desktop {
                     .px(px(6.))
                     .truncate()
                     .text_size(px(12.))
-                    .text_color(if selected { p.accent } else { p.fg })
+                    .when(column == Column::Rate, |cell| {
+                        cell.text_right().font_weight(FontWeight::MEDIUM)
+                    })
+                    .text_color(if column == Column::Rate && c.bytes.is_none() {
+                        p.muted
+                    } else if selected {
+                        p.accent
+                    } else {
+                        p.fg
+                    })
                     .child(value)
                     .tooltip(move |window, cx| LabelTip::new(tip.clone()).build(window, cx)),
             )
@@ -549,6 +562,72 @@ impl Desktop {
             )
     }
 
+    // Keep the mode switch in one place across all three presentations.
+    // The second group belongs to the socket filters, not the view switch.
+    fn connection_views(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> Div {
+        let m = &self.connections;
+        let counts = width >= 810.;
+        #[cfg(target_os = "macos")]
+        let processes = m.mac.show;
+        #[cfg(windows)]
+        let processes = false;
+        let button = |id: &'static str, active: bool| {
+            p.button(id, active)
+                .h(px(27.))
+                .px(px(if width < 755. { 7. } else { 9. }))
+                .when(active, |b| {
+                    b.bg(p.raised)
+                        .border_color(p.stroke)
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!active, |b| b.text_color(p.muted))
+        };
+        let modes = row()
+            .continuous(8.)
+            .p(px(2.))
+            .bg(p.bg)
+            .gap(px(1.))
+            .flex_shrink_0()
+            .child(
+                button("connection-list", !m.in_map() && !processes)
+                    .child(if counts {
+                        text::connections(count(m.visible() as i64))
+                    } else {
+                        common::CONNECTIONS.to_owned()
+                    })
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        #[cfg(target_os = "macos")]
+                        {
+                            s.connections.mac.show = false;
+                        }
+                        s.show_map(false, w, cx)
+                    })),
+            );
+        #[cfg(target_os = "macos")]
+        let modes = modes.child(
+            button("processes", processes)
+                .child(if counts {
+                    crate::strings::macos::processes(m.process_count())
+                } else {
+                    crate::strings::macos::PROCESS.into()
+                })
+                .on_click(cx.listener(|s, _, w, cx| s.show_processes(w, cx))),
+        );
+        let modes = modes.child(
+            button("world", m.in_map())
+                .when(width >= 810., |b| b.child(icon(I::Map, 14.)))
+                .child(crate::strings::map::MAP)
+                .tooltip(|w, cx| LabelTip::new(crate::strings::map::SHOW).build(w, cx))
+                .on_click(cx.listener(|s, _, w, cx| s.show_map(!s.connections.in_map(), w, cx))),
+        );
+        row()
+            .flex_shrink_0()
+            .gap(px(3.))
+            .h(px(46.))
+            .px(px(12.))
+            .child(modes)
+    }
+
     pub fn connections_page(
         &self,
         p: Skin,
@@ -563,43 +642,7 @@ impl Desktop {
         let horizontal = width >= 990.;
         let reveal = self.motion.frame.socket;
         let work = width - if horizontal { 296. * reveal } else { 0. };
-        let mut toolbar = row()
-            .flex_shrink_0()
-            .gap(px(3.))
-            .h(px(46.))
-            .px(px(12.))
-            .child(
-                p.button("connection-list", !m.in_map())
-                    .when(width < 760., |s| s.px(px(5.)))
-                    .child(if width > 720. {
-                        text::connections(count(m.visible() as i64))
-                    } else {
-                        common::CONNECTIONS.to_owned()
-                    })
-                    .on_click(cx.listener(|s, _, w, cx| s.show_map(false, w, cx))),
-            );
-        #[cfg(target_os = "macos")]
-        {
-            let title = if width > 740. {
-                crate::strings::macos::processes(m.process_count())
-            } else {
-                crate::strings::macos::PROCESS.to_owned()
-            };
-            toolbar = toolbar.child(p.button("processes", false).child(title).on_click(
-                cx.listener(|desktop, _, window, cx| desktop.show_processes(window, cx)),
-            ));
-        }
-        toolbar = toolbar
-            .child(
-                p.button("world", m.in_map())
-                    .when(width > 765., |b| b.child(icon(I::Map, 15.)))
-                    .child(crate::strings::map::MAP)
-                    .tooltip(move |w, cx| LabelTip::new(crate::strings::map::SHOW).build(w, cx))
-                    .on_click(
-                        cx.listener(|s, _, w, cx| s.show_map(!s.connections.in_map(), w, cx)),
-                    ),
-            )
-            .child(p.sep());
+        let mut toolbar = self.connection_views(p, width, cx).child(p.sep());
         for (i, name) in [common::ALL, "TCP", "UDP", text::LISTEN, text::ESTABLISHED]
             .into_iter()
             .enumerate()
@@ -686,13 +729,23 @@ impl Desktop {
                     .gap(px(4.))
                     .when(w == 0., |v| v.flex_1().min_w_0().pl(px(22.)))
                     .when(w > 0., |v| v.w(px(w)).flex_shrink_0())
+                    .when(index == Column::Rate, |v| v.justify_end())
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(p.soft))
                     .cursor_pointer()
                     .hover(move |v| v.bg(p.hover))
                     .child(label(title, if m.sort == index { p.fg } else { p.muted }))
                     .when(m.sort == index, |v| {
                         v.child(
-                            icon(if m.reverse { I::ArrowDown } else { I::ArrowUp }, 12.)
-                                .text_color(p.accent),
+                            icon(
+                                if index.descending(m.reverse) {
+                                    I::ArrowDown
+                                } else {
+                                    I::ArrowUp
+                                },
+                                12.,
+                            )
+                            .text_color(p.accent),
                         )
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -854,6 +907,10 @@ enum Column {
 }
 
 impl Column {
+    fn descending(self, reverse: bool) -> bool {
+        (self == Self::Rate) != reverse
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::App => common::APPS,
@@ -893,12 +950,20 @@ impl Column {
 
 fn connection_columns(width: f32) -> impl Iterator<Item = (Column, f32)> {
     [
-        (Column::Pid, 67., width > 715.),
+        (Column::Pid, 67., width >= 785.),
         (Column::Protocol, 63., true),
-        (Column::Local, if width > 890. { 196. } else { 134. }, true),
-        (Column::Remote, if width > 890. { 203. } else { 145. }, true),
+        (
+            Column::Local,
+            if width >= 982. { 182. } else { 136. },
+            width >= 745.,
+        ),
+        (
+            Column::Remote,
+            if width >= 982. { 210. } else { 155. },
+            true,
+        ),
         (Column::Status, 98., true),
-        (Column::Rate, 113., width > 980.),
+        (Column::Rate, 110., true),
     ]
     .into_iter()
     .filter_map(|(column, size, visible)| visible.then_some((column, size)))
@@ -920,9 +985,9 @@ mod tests {
             columns(640.),
             [
                 Column::Protocol,
-                Column::Local,
                 Column::Remote,
-                Column::Status
+                Column::Status,
+                Column::Rate
             ]
         );
         assert_eq!(
@@ -936,6 +1001,50 @@ mod tests {
                 Column::Rate
             ]
         );
+    }
+    #[test]
+    fn rate_sort_keeps_unknown_last_and_matches_the_arrow() {
+        let mut model = Connections {
+            sort: Column::Rate,
+            ..Default::default()
+        };
+        let mut snapshot = Snapshot::default();
+        for (i, value) in [Some(0), None, Some(105)].into_iter().enumerate() {
+            snapshot.rows.push(Connection {
+                key: SocketKey {
+                    source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
+                    pid: i as u32 + 1,
+                    birth: 5,
+                    local: "192.0.2.12:123".parse().unwrap(),
+                    remote: None,
+                    protocol: 17,
+                },
+                state: rustwire_collector::connections::SocketState::Udp,
+                app: Default::default(),
+                bytes: value.map(|rx| rustwire_core::Bytes { rx, tx: 0 }),
+            });
+        }
+        model.replace(snapshot, true);
+        assert!(model.sort.descending(model.reverse));
+        let first = |model: &Connections| {
+            model
+                .visible
+                .iter()
+                .map(|v| match *v {
+                    super::Item::Socket(i, _) => i,
+                    _ => usize::MAX,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first(&model), [2, 0, 1]);
+        model.reverse = true;
+        model.filter();
+        assert!(!model.sort.descending(model.reverse));
+        assert_eq!(first(&model), [0, 2, 1]);
+        for width in [614., 744., 745., 785., 981., 982., 1200.] {
+            let used = connection_columns(width).map(|(_, w)| w).sum::<f32>();
+            assert!(width - used >= 142.);
+        }
     }
     #[test]
     fn stale_selection_is_not_rebound_to_a_reused_pid() {

@@ -24,10 +24,12 @@ pub const INSTALL_HINT: &str =
     "网卡可独立查看。按应用持续采集需安装并启动 RustWire 服务，已导入的历史不受影响。";
 pub const UNKNOWN_DOWNLOAD: &str = "下载未知";
 pub const UNKNOWN_UPLOAD: &str = "上传未知";
-pub const ADAPTER_HINT: &str = "最近 60 秒 · 网卡计数与应用流量分开统计";
+pub const ADAPTER_HINT: &str = "网卡与应用流量分开统计";
+pub const INTERFACE_TYPE: &str = "类型";
+pub const LAST_MINUTE: &str = "最近 60 秒";
 pub const PHYSICAL: &str = "物理";
 pub const VIRTUAL_OR_TUNNEL: &str = "虚拟 / 隧道";
-pub const SWITCH_ADAPTER: &str = "单击接口切换图表";
+pub const SWITCH_ADAPTER: &str = "点选网卡切换曲线";
 pub const DOWNLOAD_RATE: &str = "下载速率";
 pub const UPLOAD_RATE: &str = "上传速率";
 

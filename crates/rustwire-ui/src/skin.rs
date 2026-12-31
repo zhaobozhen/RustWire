@@ -230,6 +230,7 @@ impl Skin {
         active: bool,
     ) -> Stateful<ContinuousBox> {
         self.button(id, active)
+            .aria_label(tip)
             .w(px(32.))
             .px_0()
             .child(icon(name, 16.))

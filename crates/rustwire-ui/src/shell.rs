@@ -349,6 +349,20 @@ impl Desktop {
                 s.child(label(common::recorded(duration(v.covered)), p.muted).mr(px(12.)))
             })
             .when(width > 850., |s| s.child(p.sep()))
+            .when(width <= 790., |s| {
+                let (a, z) = self.range();
+                s.child(
+                    p.button("range-compact", false)
+                        .text_color(p.muted)
+                        .child(icon(I::CalendarDays, 15.))
+                        .when(width > 695., |button| button.child(duration(z - a)))
+                        .tooltip(move |w, cx| {
+                            LabelTip::new(common::range(stamp(a), stamp(z))).build(w, cx)
+                        })
+                        .aria_label(crate::strings::chart::CUSTOM)
+                        .on_click(cx.listener(|s, _, w, cx| s.begin_custom(w, cx))),
+                )
+            })
             .when(width > 790., |s| {
                 let (a, z) = self.range();
                 let range = if date(a) == date(z) {
@@ -414,6 +428,9 @@ impl Desktop {
                 row()
                     .continuous(5.)
                     .id("health-indicator")
+                    .aria_label(text::HEALTH)
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(p.soft))
                     .gap(px(7.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(p.hover))

@@ -200,6 +200,9 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 entity.update(cx, |s, cx| {
                     s.prefs.theme = theme;
                     s.apply_theme(window, cx);
+                    if !no_capture(&scene) {
+                        s.accent_note="合成数据".into();
+                    }
                     match scene.as_str() {
                         "events" | "rules" | "event-small" | "vault" => {
                             use rustwire_core::{Alert, Backup, Kind, Policy};
@@ -397,6 +400,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                         }
                         "apps" => s.change_page(Page::Apps, window, cx),
                         "settings" => s.change_page(Page::Settings, window, cx),
+                        #[cfg(target_os="macos")]
+                        "mac-start" | "mac-health" | "mac-keep" | "mac-events" | "mac-stopped" | "mac-loading" | "mac-views" => {
+                            macos::states(s,window,cx,&scene);
+                        }
                         "preview" | "cycle" | "import" | "problem" => {
                             s.change_page(Page::Settings, window, cx);
                             let folder = if scene == "problem" {
@@ -457,9 +464,8 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 ];
                                 if offset == 59 {
                                     s.monitor.status = st.clone();
-                                } else {
-                                    s.monitor.samples.push_back(st);
                                 }
+                                s.monitor.samples.push_back(st);
                             }
                             s.page = Page::Adapters;
                         }
@@ -498,6 +504,11 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     w.draw(cx).clear(cx)
                 })
                 .unwrap();
+            }
+            #[cfg(target_os = "macos")]
+            if scene=="mac-views" {
+                let report=macos::view_switches(cx,&entity).await;
+                std::fs::write(folder.join("tests.log"),report).unwrap();
             }
             #[cfg(target_os = "macos")]
             if scene == "live-mac-record" {

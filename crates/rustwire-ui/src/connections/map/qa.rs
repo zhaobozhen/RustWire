@@ -406,6 +406,22 @@ async fn popup_checks(
             .unwrap(),
     );
     if scene == "world-hover" {
+        send_key(cx, "escape");
+        settle(cx, entity).await;
+        check(
+            report,
+            "escape dismisses hover before the map",
+            cx.update(|_, app| {
+                let c = &entity.read(app).connections;
+                c.in_map() && c.map.focus().is_none()
+            })
+            .unwrap(),
+        );
+        cx.update(|w, app| w.simulate_mouse_move(pos, app)).unwrap();
+        settle(cx, entity).await;
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(175))
+            .await;
         return;
     }
     if scene == "world-many" {

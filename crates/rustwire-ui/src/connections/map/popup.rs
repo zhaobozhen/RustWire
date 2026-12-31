@@ -15,7 +15,7 @@ const HEADER: f32 = 40.;
 const EDGE: f32 = 9.;
 const GAP: f32 = 16.;
 
-fn placement(view: Bounds<Pixels>, spot: Point<Pixels>, count: usize) -> Bounds<Pixels> {
+pub(super) fn placement(view: Bounds<Pixels>, spot: Point<Pixels>, count: usize) -> Bounds<Pixels> {
     let toward_right = spot.x <= view.center().x;
     let room = if toward_right {
         view.right() - spot.x

@@ -17,6 +17,36 @@ use std::{
     time::Duration,
 };
 
+/// Only a shape sample inside the preference button. Both choices use
+/// the same drawing path and the same inputs as each other.
+fn curve_preview(smooth: bool, ink: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let mut samples = [rustwire_core::Sample::default(); 8];
+            for (i, rx) in [1., 2., 6., 3., 2., 8., 4., 2.].into_iter().enumerate() {
+                samples[i] = rustwire_core::Sample {
+                    time: i as i64,
+                    end: i as i64 + 1,
+                    rx,
+                    observed: 1,
+                    intervals: 1,
+                    ..Default::default()
+                };
+            }
+            crate::chart::Curve {
+                range: (0, 8),
+                ceiling: 9.,
+                smooth,
+            }
+            .paint(w, b, &samples, ink, true);
+        },
+    )
+    .w(px(33.))
+    .h(px(14.))
+    .flex_shrink_0()
+}
+
 #[derive(Clone)]
 struct Progress {
     value: Arc<AtomicUsize>,
@@ -572,6 +602,7 @@ impl Desktop {
         {
             appearance = appearance.child(
                 p.button(("theme", i), self.prefs.theme == i)
+                    .child(icon([I::Monitor, I::Sun, I::Moon][i], 14.))
                     .child(title)
                     .on_click(cx.listener(move |s, _, w, cx| s.update_theme(i, w, cx))),
             );
@@ -598,7 +629,10 @@ impl Desktop {
                         .children([chart::SMOOTH, chart::RAW].into_iter().enumerate().map(
                             |(i, title)| {
                                 let raw = i == 1;
-                                p.button(("curve-style", i), self.prefs.raw_curve == raw)
+                                let active = self.prefs.raw_curve == raw;
+                                let ink = if active { p.accent } else { p.muted };
+                                p.button(("curve-style", i), active)
+                                    .child(curve_preview(!raw, ink))
                                     .child(title)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.prefs.raw_curve != raw {

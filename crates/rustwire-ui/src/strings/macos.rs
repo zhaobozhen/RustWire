@@ -21,7 +21,7 @@ pub const UNKNOWN_START: &str = "无法确认进程启动时间，不能按 PID 
 pub const PROCESS_NAME: &str = "进程名称";
 pub const LOADING_PROCESSES: &str = "正在读取进程…";
 pub const NO_PROCESSES: &str = "没有匹配的进程";
-pub const PROCESS_HINT: &str = "进程速率来自 nettop 汇总 · 单击查看该进程的连接";
+pub const PROCESS_HINT: &str = "按进程汇总速率 · 单击进程查看连接";
 pub const PATH_MISSING: &str = "路径不可用";
 pub const STOPPED: &str = "已停止";
 pub const ADAPTER_SAMPLE: &str = "网卡读数";
@@ -62,9 +62,9 @@ pub const START_MONITOR: &str = "开启观测";
 pub const STOP_MONITOR: &str = "停止观测";
 pub const STOPPED_HINT: &str = "网卡和连接采样已停止。仍可导入、查询和导出离线历史。";
 pub const RECORDING_HINT: &str =
-    "每秒记录连接字节差、应用路径、远端 IP 和端口。默认关窗即停，退出应用始终停止记录。";
+    "开启后，每秒在本机保存可核对的收发量、应用路径、远端 IP 和端口。默认关窗即停。";
 pub const KEEP_RECORDING: &str = "关窗继续记录";
-pub const KEEP_HINT: &str = "仅本次记录有效。关窗后可从菜单栏重新打开或停止记录，退出应用即停。";
+pub const KEEP_HINT: &str = "仅本次有效。关窗后可从菜单栏重开窗口或停止记录，退出应用即停。";
 pub const BACKGROUND: &str = "后台记录中";
 pub const MENU_FAILURE: &str = "未能创建菜单栏入口，关闭窗口将停止记录。";
 pub const OPEN: &str = "打开 RustWire";

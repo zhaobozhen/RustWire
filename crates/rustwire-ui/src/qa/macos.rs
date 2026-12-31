@@ -7,6 +7,94 @@ use rustwire_collector::{
 use rustwire_core::{Bytes, Process};
 use std::{fmt::Write, time::Duration};
 
+pub(super) fn states(s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop>, scene: &str) {
+    s.accent_note = "合成数据 · 窗口状态".into();
+    match scene {
+        "mac-events" => s.change_page(Page::Events, w, cx),
+        "mac-stopped" => {
+            s.monitor.stopped = true;
+            s.page = Page::Adapters;
+        }
+        "mac-loading" => {
+            s.page = Page::Connections;
+            s.connections.loading = true;
+        }
+        "mac-start" => {
+            s.current = None;
+            s.view = Default::default();
+            s.library.batches.clear();
+            s.page = Page::Settings;
+        }
+        "mac-views" => fixtures(s, w, cx, scene),
+        _ => {
+            s.change_page(Page::Settings, w, cx);
+            s.monitor.record.latest.bounds = Some((1_798_626_300, 1_798_626_600));
+            s.monitor.diagnostics = scene == "mac-health";
+            s.monitor.record.keep = scene == "mac-keep";
+        }
+    }
+}
+
+pub(super) async fn view_switches(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) -> String {
+    let mut report = String::new();
+    let compact = cx
+        .update(|w, _| w.viewport_size().width < px(800.))
+        .unwrap();
+    let click = |cx: &mut AsyncWindowContext, x| {
+        cx.update(|w, app| {
+            let at = point(px(x), px(119.));
+            super::left(w, app, at, at, 1);
+        })
+        .unwrap();
+    };
+    click(cx, if compact { 88. } else { 128. });
+    check(
+        cx,
+        entity,
+        &mut report,
+        "select processes from connection toolbar",
+        |s| s.connections.in_process_view(),
+    )
+    .await;
+    click(cx, if compact { 129. } else { 208. });
+    check(cx, entity, &mut report, "same toolbar reaches map", |s| {
+        s.connections.in_map() && !s.connections.in_process_view()
+    })
+    .await;
+    click(cx, 47.);
+    check(
+        cx,
+        entity,
+        &mut report,
+        "same toolbar restores the socket list",
+        |s| {
+            !s.connections.in_map()
+                && !s.connections.in_process_view()
+                && s.connections.visible() > 0
+        },
+    )
+    .await;
+    super::send_key(cx, "ctrl-5");
+    check(
+        cx,
+        entity,
+        &mut report,
+        "native events explain unavailability",
+        |s| s.page == Page::Events && !s.monitor.available,
+    )
+    .await;
+    super::send_key(cx, "escape");
+    check(
+        cx,
+        entity,
+        &mut report,
+        "keyboard returns to loaded history",
+        |s| s.page == Page::History,
+    )
+    .await;
+    report
+}
+
 pub(super) fn fixtures(
     desktop: &mut Desktop,
     window: &mut Window,

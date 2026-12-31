@@ -196,6 +196,10 @@ impl Connections {
 
 impl Desktop {
     pub(crate) fn toggle_connection_groups(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.connections.in_process_view() {
+            return;
+        }
         if self.connections.in_map() {
             return;
         }

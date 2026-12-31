@@ -692,7 +692,7 @@ impl Desktop {
                 .panel()
                 .flex()
                 .flex_col()
-                .h(px(174.))
+                .h(px(184.))
                 .flex_shrink_0()
                 .p(px(12.))
                 .gap(px(8.));
@@ -745,38 +745,15 @@ impl Desktop {
                 }
             }
             let smooth = !self.prefs.raw_curve;
-            let plot = canvas(
-                |_, _, _| (),
-                move |b, _, w, _| {
-                    let lim = crate::chart::scale(&samples, true, true);
-                    for (ink, rx) in [(p.blue, true), (p.teal, false)] {
-                        crate::chart::Curve {
-                            range: (last - 60, last),
-                            ceiling: lim,
-                            smooth,
-                        }
-                        .paint(w, b, &samples, ink, rx)
-                    }
-                },
-            )
-            .size_full();
-            panel = panel
-                .child(title)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .continuous(5.)
-                        .backed_by(p.panel)
-                        .bg(p.header)
-                        .child(plot),
-                )
-                .child(
-                    row()
-                        .justify_between()
-                        .child(label(text::ADAPTER_HINT, p.muted))
-                        .child(label(self.monitor.state(), p.muted)),
-                );
+            let plot = adapter_plot(p, samples, last, smooth);
+            panel = panel.child(title).child(plot).child(
+                row()
+                    .gap(px(6.))
+                    .child(icon(I::Clock, 13.).text_color(p.muted))
+                    .child(label(text::LAST_MINUTE, p.muted))
+                    .child(fill_space())
+                    .child(label(text::ADAPTER_HINT, p.muted)),
+            );
             body = body.child(panel);
         }
         let mut list = col()
@@ -793,7 +770,7 @@ impl Desktop {
                     .h(px(33.))
                     .justify_start()
                     .child(icon(if nic.physical { I::Network } else { I::Boxes }, 15.))
-                    .child(div().truncate().flex_1().child(nic.name.clone()))
+                    .child(div().truncate().min_w_0().flex_1().child(nic.name.clone()))
                     .child(
                         label(
                             if cfg!(target_os = "macos") {
@@ -839,13 +816,14 @@ impl Desktop {
         }
         let title = p
             .table_head()
-            .px(px(13.))
+            .px(px(10.))
             .h(px(34.))
             .child(text::interfaces(status.interfaces.len()))
-            .child(fill_space())
-            .when(width > 720., |s| {
-                s.child(label(text::SWITCH_ADAPTER, p.muted).mr(px(12.)))
+            .when(width > 790., |s| {
+                s.child(label(text::SWITCH_ADAPTER, p.muted).ml(px(12.)))
             })
+            .child(fill_space())
+            .child(label(text::INTERFACE_TYPE, p.muted).w(px(86.)))
             .child(label(text::DOWNLOAD_RATE, p.muted).w(px(115.)).text_right())
             .child(label(text::UPLOAD_RATE, p.muted).w(px(115.)).text_right());
         body.child(
@@ -858,6 +836,69 @@ impl Desktop {
                 .child(list),
         )
     }
+}
+
+/// The graph and its scale use the same set of valid samples. Missing
+/// ticks stay disconnected, just like the main traffic timeline.
+fn adapter_plot(p: Skin, samples: Vec<Sample>, last: i64, smooth: bool) -> Div {
+    if samples.is_empty() {
+        return row()
+            .justify_center()
+            .flex_1()
+            .child(label(text::NEXT_READING, p.muted));
+    }
+    let ceiling = crate::chart::scale(&samples, true, true);
+    let curve = crate::chart::Curve {
+        range: (last - 60, last),
+        ceiling,
+        smooth,
+    };
+    let plot = canvas(
+        |_, _, _| (),
+        move |b, _, w, _| {
+            let width = b.size.width;
+            let height = b.size.height;
+            for i in 0..=4 {
+                let x = b.left() + (width - px(1.)) * (i as f32 / 4.);
+                w.paint_quad(fill(
+                    bounds(point(x, b.top()), size(px(1.), height)),
+                    p.grid_minor,
+                ));
+            }
+            for i in 0..=2 {
+                let y = b.top() + (height - px(1.)) * (i as f32 / 2.);
+                w.paint_quad(fill(
+                    bounds(point(b.left(), y), size(width, px(1.))),
+                    p.grid,
+                ));
+            }
+            for (ink, rx) in [(p.blue, true), (p.teal, false)] {
+                curve.paint(w, b, &samples, ink, rx)
+            }
+        },
+    )
+    .size_full();
+    let axis = col()
+        .w(px(81.))
+        .h_full()
+        .items_end()
+        .justify_between()
+        .flex_shrink_0()
+        .children(
+            [rate(ceiling), rate(ceiling * 0.5), "0".to_owned()]
+                .into_iter()
+                .map(|value| {
+                    label(value, p.muted)
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                }),
+        );
+    row()
+        .gap(px(10.))
+        .min_h_0()
+        .flex_1()
+        .child(axis)
+        .child(div().flex_1().min_w_0().h_full().py(px(7.5)).child(plot))
 }
 
 #[cfg(test)]

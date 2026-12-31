@@ -160,6 +160,7 @@ impl Desktop {
             let button = row()
                 .continuous(6.)
                 .id(("nav", id))
+                .aria_label(name)
                 .relative()
                 .h(px(if vertical { 38. } else { 34. }))
                 .w(px(width))

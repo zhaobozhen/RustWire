@@ -200,7 +200,11 @@ impl Connections {
     }
 
     pub(crate) fn process_count(&self) -> usize {
-        self.mac.processes.len()
+        if self.mac.show {
+            self.mac.order.len()
+        } else {
+            self.mac.processes.len()
+        }
     }
 }
 
@@ -350,34 +354,7 @@ impl Desktop {
     ) -> ContinuousBox {
         let model = &self.connections;
         let view = &model.mac;
-        let toolbar =
-            row()
-                .h(px(46.))
-                .px(px(12.))
-                .gap(px(4.))
-                .flex_shrink_0()
-                .child(
-                    palette
-                        .secondary("sockets")
-                        .child(icon(I::ChevronLeft, 14.))
-                        .child(common::CONNECTIONS)
-                        .on_click(cx.listener(|desktop, _, window, cx| {
-                            desktop.open_sockets(None, window, cx)
-                        })),
-                )
-                .child(
-                    div()
-                        .ml(px(8.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(text::processes(count(view.order.len() as i64))),
-                )
-                .child(
-                    palette
-                        .button("world", false)
-                        .child(icon(I::Map, 15.))
-                        .child(crate::strings::map::MAP)
-                        .on_click(cx.listener(|s, _, w, cx| s.show_map(true, w, cx))),
-                );
+        let toolbar = self.connection_views(palette, width, cx);
         let mut header = palette.table_head().h(px(30.)).px(px(12.));
         for (index, title, size) in [
             (5, text::PROCESS_NAME, 0.),
@@ -390,6 +367,8 @@ impl Desktop {
             header = header.child(
                 row()
                     .id(("process-sort", index))
+                    .tab_index(0)
+                    .focus_visible(move |s| s.bg(palette.soft))
                     .px(px(5.))
                     .gap(px(4.))
                     .h_full()
@@ -492,6 +471,10 @@ impl Desktop {
         } else {
             sample.app.path.clone()
         };
+        let bundle = crate::live_icons::app_hint(&sample.app.path);
+        let show_hint = width > 930.
+            && !bundle.is_empty()
+            && bundle.strip_suffix(".app").unwrap_or(bundle) != scope.name;
         let mut line = row()
             .id(("process-rate", index))
             .w_full()
@@ -515,9 +498,9 @@ impl Desktop {
                             .max_w(px((width - 541.).clamp(96., 248.)))
                             .child(scope.name.clone()),
                     )
-                    .when(width > 930. && !sample.app.path.is_empty(), |line| {
+                    .when(show_hint, |line| {
                         line.child(
-                            label(sample.app.path.clone(), palette.muted)
+                            label(bundle.to_owned(), palette.muted)
                                 .truncate()
                                 .min_w_0()
                                 .flex_1(),

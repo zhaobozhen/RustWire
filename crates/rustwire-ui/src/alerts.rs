@@ -556,6 +556,7 @@ impl Desktop {
     }
     pub fn event_page(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> AnyElement {
         if cfg!(target_os = "macos") && !self.monitor.available {
+            let stopped = self.monitor.stopped;
             return col()
                 .flex_1()
                 .pt(px(7.))
@@ -573,12 +574,31 @@ impl Desktop {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(text::UNAVAILABLE),
                         )
-                        .child(label(text::NO_SNAPSHOT_ALERTS, p.muted))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .text_center()
+                                .max_w(px(480.))
+                                .child(text::NO_SNAPSHOT_ALERTS),
+                        )
                         .child(
                             p.button("events-observation", true)
-                                .child(text::OPEN_SETTINGS)
-                                .on_click(cx.listener(|desktop, _, window, cx| {
-                                    desktop.change_page(Page::Settings, window, cx)
+                                .child(if stopped {
+                                    text::OPEN_SETTINGS
+                                } else {
+                                    text::OPEN_CONNECTIONS
+                                })
+                                .on_click(cx.listener(move |desktop, _, window, cx| {
+                                    desktop.change_page(
+                                        if stopped {
+                                            Page::Settings
+                                        } else {
+                                            Page::Connections
+                                        },
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         ),
                 )

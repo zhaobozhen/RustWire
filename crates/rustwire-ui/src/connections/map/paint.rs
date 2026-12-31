@@ -248,6 +248,12 @@ impl Scene {
         let home = self.origin.map(|p| project(rect, p));
         let routes = &self.data.routes;
         let mut occupied = Vec::with_capacity(16);
+        // Treat the inspector as occupied even during its fade-in. Move
+        // neighboring labels first, then omit any that cannot fit intact.
+        if let Some(route) = self.focus.and_then(|code| self.data.route(code)) {
+            let at = project(rect, route.at);
+            occupied.push(super::popup::placement(rect, at, route.sockets()).dilate(px(3.)));
+        }
         for route in routes.iter().rev() {
             let pos = project(rect, route.at);
             let selected = self.focus == Some(route.country.code);

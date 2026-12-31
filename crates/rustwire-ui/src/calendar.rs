@@ -232,6 +232,7 @@ impl Desktop {
                         text::uncovered(day)
                     };
                     cell = cell
+                        .aria_label(tip.clone())
                         .cursor_pointer()
                         .hover(move |s| s.bg(if edge { p.accent } else { p.hover }))
                         .tooltip(move |w, cx| LabelTip::new(tip.clone()).build(w, cx))
@@ -326,11 +327,15 @@ impl Desktop {
             let next = (last + delta).clamp(month(lo) + count - 1, month(hi));
             tools = tools.child(
                 p.glyph(("month", i), name, tip, false)
-                    .when(next == last, |s| s.opacity(DISABLED_OPACITY))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.calendar.month = next;
-                        cx.notify()
-                    })),
+                    .when(next == last, |s| {
+                        s.opacity(DISABLED_OPACITY).cursor_default().tab_stop(false)
+                    })
+                    .when(next != last, |s| {
+                        s.on_click(cx.listener(move |s, _, _, cx| {
+                            s.calendar.month = next;
+                            cx.notify()
+                        }))
+                    }),
             )
         }
         tools = tools.child(
@@ -372,7 +377,9 @@ impl Desktop {
                     .when(compact, |s| s.h(px(24.)))
                     .justify_start()
                     .child(title)
-                    .when(!available, |s| s.opacity(DISABLED_OPACITY).cursor_default())
+                    .when(!available, |s| {
+                        s.opacity(DISABLED_OPACITY).cursor_default().tab_stop(false)
+                    })
                     .when(available, |s| {
                         s.on_click(cx.listener(move |s, _, w, cx| s.choose_day(day, true, w, cx)))
                     }),
@@ -450,14 +457,16 @@ impl Desktop {
             .gap(px(if compact { 4. } else { 12. }))
             .child(tools)
             .child(fields)
-            .child(label(
-                caption.to_owned(),
-                if self.date_error.is_empty() {
-                    p.muted
-                } else {
-                    p.warning
-                },
-            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(if self.date_error.is_empty() {
+                        p.muted
+                    } else {
+                        p.warning
+                    })
+                    .child(caption.to_owned()),
+            )
             .child(p.line())
             .child(grid)
             .when(!compact, |s| {
