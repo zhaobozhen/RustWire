@@ -211,6 +211,16 @@ fn publish(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+fn verify_arm64(exe: &Path) -> Result<()> {
+    // Xcode 16 treats every argument after -verify_arch as an architecture.
+    run_checked(
+        Command::new("/usr/bin/lipo")
+            .arg(exe)
+            .args(["-verify_arch", "arm64"]),
+    )?;
+    Ok(())
+}
+
 fn assemble_app(cli: &Cli, dest_parent: &Path) -> Result<PathBuf> {
     let v = version()?;
     ensure!(
@@ -268,11 +278,7 @@ fn assemble_app(cli: &Cli, dest_parent: &Path) -> Result<PathBuf> {
     let source_sha = sha256_file(&exe_src)?;
     fs::copy(&exe_src, &exe)?;
     ensure!(sha256_file(&exe)? == source_sha, "打包期间主程序发生变化");
-    run_checked(
-        Command::new("/usr/bin/lipo")
-            .args(["-verify_arch", "arm64"])
-            .arg(&exe),
-    )?;
+    verify_arm64(&exe)?;
     fs::set_permissions(
         macos.join("rustwire-desktop"),
         fs::Permissions::from_mode(0o755),
@@ -504,6 +510,14 @@ mod tests {
             adhoc_sign: false,
         };
         (tmp, cli)
+    }
+
+    #[test]
+    fn architecture_check_rejects_scripts_and_recognizes_the_native_test_binary() {
+        let (_tmp, cli) = fixture();
+        assert!(verify_arm64(&cli.binary_dir.join("rustwire-desktop")).is_err());
+        #[cfg(target_arch = "aarch64")]
+        verify_arm64(&env::current_exe().unwrap()).unwrap();
     }
 
     #[test]
