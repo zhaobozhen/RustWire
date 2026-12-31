@@ -381,20 +381,20 @@ impl Desktop {
         let message = if let Some(fault) = model.fault {
             Some(fault)
         } else if map.failure {
-            Some(text::FAILED)
+            Some(text::failed())
         } else if map.world.is_none()
             || model.updated == 0
             || (data.total() == 0 && map.aggregate.is_some())
         {
-            Some(text::LOADING)
+            Some(text::loading())
         } else if map.picking {
-            Some(text::PICK)
+            Some(text::pick())
         } else if map.origin().is_none() {
-            Some(text::NO_ORIGIN)
+            Some(text::no_origin())
         } else if data.total() == 0 {
-            Some(sockets::EMPTY)
+            Some(sockets::empty())
         } else if data.mapped == 0 {
-            Some(text::NO_PUBLIC)
+            Some(text::no_public())
         } else {
             None
         };
@@ -474,7 +474,7 @@ impl Desktop {
         if let Some(route) = map.focus().and_then(|code| data.route(code)) {
             bar = bar.child(
                 label(
-                    text::country_title(&route.country.name, route.sockets()),
+                    text::country_title(route.country.name(), route.sockets()),
                     p.fg,
                 )
                 .font_weight(FontWeight::SEMIBOLD)
@@ -482,13 +482,13 @@ impl Desktop {
                 .truncate(),
             );
             if route.measured == 0 || !map.current(model.paused) {
-                bar = bar.child(label(text::UNKNOWN_RATE, p.muted));
+                bar = bar.child(label(text::unknown_rate(), p.muted));
             } else {
                 bar = bar
                     .child(label(format!("↓ {}", rate(route.rx as f64)), p.down_text))
                     .child(label(format!("↑ {}", rate(route.tx as f64)), p.up_text));
                 if route.measured < route.sockets() {
-                    bar = bar.child(label(text::PARTIAL, p.muted));
+                    bar = bar.child(label(text::partial(), p.muted));
                 }
             }
         } else {
@@ -499,10 +499,10 @@ impl Desktop {
                         .id("arc-key")
                         .gap(px(5.))
                         .child(icon(I::ArrowDown, 14.).text_color(p.down_text))
-                        .child(label(common::DOWNLOAD, p.down_text))
+                        .child(label(common::download(), p.down_text))
                         .child(icon(I::ArrowUp, 14.).text_color(p.up_text).ml(px(5.)))
-                        .child(label(common::UPLOAD, p.up_text))
-                        .tooltip(|w, cx| LabelTip::new(text::HINT).build(w, cx)),
+                        .child(label(common::upload(), p.up_text))
+                        .tooltip(|w, cx| LabelTip::new(text::hint()).build(w, cx)),
                 )
                 .child(p.sep())
                 .child(
@@ -516,9 +516,9 @@ impl Desktop {
         }
         bar = bar.child(fill_space());
         if model.paused {
-            bar = bar.child(label(sockets::PAUSED, p.muted));
+            bar = bar.child(label(sockets::paused(), p.muted));
         } else if !map.current(false) && data.mapped > 0 {
-            bar = bar.child(label(text::STALE, p.warning));
+            bar = bar.child(label(text::stale(), p.warning));
         }
         if width > 905. {
             bar = bar.child(
@@ -526,42 +526,43 @@ impl Desktop {
                     .id("map-data-source")
                     .gap(px(6.))
                     .child(icon(I::Sun, 14.).text_color(p.muted))
-                    .child(label(text::DAY_NIGHT, p.muted))
+                    .child(label(text::day_night(), p.muted))
                     .child(p.sep())
-                    .child(label(text::ESTIMATE, p.muted))
+                    .child(label(text::estimate(), p.muted))
                     .child(label(crate::strings::hosts::PROVIDER, p.muted))
-                    .tooltip(|w, cx| LabelTip::new(text::LAYERS).build(w, cx)),
+                    .tooltip(|w, cx| LabelTip::new(text::layers()).build(w, cx)),
             );
         }
         if width > 1030. && map.origin().is_some() {
             bar = bar.child(p.sep()).child(label(
                 if map.manual.is_some() {
-                    text::LOCAL_MANUAL
+                    text::local_manual()
                 } else {
-                    text::LOCAL_ZONE
+                    text::local_zone()
                 },
                 p.muted,
             ));
         }
         if map.manual.is_some() && map.zone.is_some() {
-            bar = bar.child(p.glyph("map-reset", I::Undo, text::RESET, false).on_click(
-                cx.listener(|s, _, w, cx| {
-                    let map = &mut s.connections.map;
-                    map.manual = None;
-                    map.picking = false;
-                    s.focus.focus(w, cx);
-                    cx.notify();
-                }),
-            ));
+            bar = bar.child(
+                p.glyph("map-reset", I::Undo, text::reset(), false)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        let map = &mut s.connections.map;
+                        map.manual = None;
+                        map.picking = false;
+                        s.focus.focus(w, cx);
+                        cx.notify();
+                    })),
+            );
         }
         bar = bar.child(
             p.button("map-position", map.picking)
                 .child(if map.picking {
-                    common::CANCEL
+                    common::cancel()
                 } else {
-                    text::ORIGIN
+                    text::origin()
                 })
-                .tooltip(|w, cx| LabelTip::new(text::ORIGIN_HINT).build(w, cx))
+                .tooltip(|w, cx| LabelTip::new(text::origin_hint()).build(w, cx))
                 .on_click(cx.listener(|s, _, w, cx| {
                     let map = &mut s.connections.map;
                     map.picking = !map.picking;

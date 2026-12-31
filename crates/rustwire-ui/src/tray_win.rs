@@ -63,7 +63,7 @@ unsafe extern "system" fn procedure(
             return 0;
         } else if taskbar != 0 && msg == taskbar as u32 {
             if Shell_NotifyIconW(NIM_ADD, &data(hwnd, "RustWire")) == 0
-                && !Tray(hwnd).update(text::RESTORE_WINDOW)
+                && !Tray(hwnd).update(text::restore_window())
                 && IsWindowVisible(hwnd) == 0
             {
                 // Explorer restarted but the icon could not be restored.
@@ -77,9 +77,9 @@ unsafe extern "system" fn procedure(
                     GetCursorPos(&mut pos);
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
-                        AppendMenuW(menu, MF_STRING, 1, text::SHOW_APP);
+                        AppendMenuW(menu, MF_STRING, 1, text::show_app());
                         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                        AppendMenuW(menu, MF_STRING, 2, text::QUIT_DESKTOP);
+                        AppendMenuW(menu, MF_STRING, 2, text::quit_desktop());
                         SetForegroundWindow(hwnd);
                         let choice = TrackPopupMenu(
                             menu,
@@ -278,7 +278,11 @@ impl Tray {
         for (a, b) in info.szInfoTitle.iter_mut().zip("RustWire".encode_utf16()) {
             *a = b
         }
-        for (a, b) in info.szInfo.iter_mut().zip(text::NEW_EVENTS.encode_utf16()) {
+        for (a, b) in info
+            .szInfo
+            .iter_mut()
+            .zip(text::new_events().encode_utf16())
+        {
             *a = b
         }
         unsafe {
@@ -287,6 +291,6 @@ impl Tray {
     }
     pub fn try_hide(&self) -> bool {
         // Never leave an invisible desktop with no way to reopen it.
-        self.update(text::RESTORE_WINDOW) && unsafe { ShowWindowAsync(self.0, SW_HIDE) != 0 }
+        self.update(text::restore_window()) && unsafe { ShowWindowAsync(self.0, SW_HIDE) != 0 }
     }
 }

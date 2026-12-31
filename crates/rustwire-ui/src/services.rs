@@ -12,7 +12,46 @@ pub struct Service {
     images: [OnceLock<Arc<Image>>; 2],
 }
 
+fn english_name(name: &str) -> &str {
+    match name {
+        "哔哩哔哩" => "Bilibili",
+        "腾讯" => "Tencent",
+        "微信" => "WeChat",
+        "百度" => "Baidu",
+        "知乎" => "Zhihu",
+        "淘宝" => "Taobao",
+        "小米" => "Xiaomi",
+        "华为" => "Huawei",
+        "米哈游" => "miHoYo",
+        "豆包" => "Doubao",
+        "通义千问" => "Qwen",
+        "腾讯云" => "Tencent Cloud",
+        "阿里云" => "Alibaba Cloud",
+        "微博" => "Weibo",
+        "网易云音乐" => "NetEase Cloud Music",
+        "快手" => "Kuaishou",
+        "小红书" => "RedNote",
+        "腾讯云 DNSPod" => "Tencent Cloud DNSPod",
+        _ => name,
+    }
+}
+pub fn brand(name: &'static str) -> &'static str {
+    crate::strings::choose(name, english_name(name))
+}
 impl Service {
+    pub fn display_name(&self) -> &'static str {
+        brand(self.name)
+    }
+    pub fn description(&self) -> String {
+        if crate::strings::english() {
+            self.info
+                .replace("影音", "Media")
+                .replace("网站分析", "Analytics")
+                .replace("电子邮件", "Email")
+        } else {
+            self.info.into()
+        }
+    }
     const fn new(
         name: &'static str,
         info: &'static str,
@@ -61,6 +100,7 @@ impl Service {
 
     fn matches(&self, term: &str) -> bool {
         self.name.to_ascii_lowercase().contains(term)
+            || english_name(self.name).to_ascii_lowercase().contains(term)
     }
 }
 
@@ -103,6 +143,12 @@ pub fn lookup(name: &str) -> Option<&'static Service> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn english_brand_search_keeps_domain_boundaries() {
+        assert!(matches("i0.hdslb.com", "bilibili"));
+        assert!(!matches("hdslb.com.example.org", "bilibili"));
+        assert!(matches("i0.hdslb.com", "哔哩"));
+    }
     #[test]
     fn boundaries_exact_overrides_and_shared_infrastructure() {
         for (host, expected) in [

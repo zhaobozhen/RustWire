@@ -67,9 +67,11 @@ pub(super) struct StatusMenu {
     headline: Retained<NSMenuItem>,
     detail: Retained<NSMenuItem>,
     stop: Retained<NSMenuItem>,
+    open: Retained<NSMenuItem>,
+    quit: Retained<NSMenuItem>,
     _target: Retained<RustWireRecordingTarget>,
     activity: Option<Activity>,
-    warning: Option<bool>,
+    warning: Option<(bool, bool)>,
 }
 
 impl StatusMenu {
@@ -102,23 +104,25 @@ impl StatusMenu {
             entry.setEnabled(action.is_some());
             entry
         };
-        let headline = add(text::MENU_LIVE, None);
-        let detail = add(text::MENU_STARTING, None);
+        let headline = add(text::menu_live(), None);
+        let detail = add(text::menu_starting(), None);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(text::OPEN, Some(sel!(openRustWire:)));
-        let stop = add(text::STOP_RECORDING, Some(sel!(stopRustWireRecording:)));
+        let open = add(text::open(), Some(sel!(openRustWire:)));
+        let stop = add(text::stop_recording(), Some(sel!(stopRustWireRecording:)));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add(menu::QUIT, Some(sel!(quitRustWire:)));
+        let quit = add(menu::quit(), Some(sel!(quitRustWire:)));
         item.setMenu(Some(&menu));
         let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
             NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-            &NSString::from_str(text::RECORDER_ACTIVITY),
+            &NSString::from_str(text::recorder_activity()),
         );
         Some(Self {
             item,
             headline,
             detail,
             stop,
+            open,
+            quit,
             _target: target,
             activity: Some(Activity(activity)),
             warning: None,
@@ -141,7 +145,7 @@ impl StatusMenu {
     #[cfg(feature = "ui-qa")]
     pub(super) fn live(&self) -> bool {
         self.activity.is_some()
-            && self.warning == Some(false)
+            && self.warning.is_some_and(|(warning, _)| !warning)
             && self.detail.title().to_string().contains('↓')
             && self.detail.title().to_string().contains('↑')
     }
@@ -149,17 +153,24 @@ impl StatusMenu {
     pub(super) fn refresh(&mut self, state: &State) {
         let (warning, message) = status(state, rustwire_core::now());
         let title = if warning {
-            text::MENU_WARNING
+            text::menu_warning()
         } else {
-            text::MENU_LIVE
+            text::menu_live()
         };
         if state.finished {
             self.activity = None;
-            self.stop.setTitle(&NSString::from_str(text::DISMISS));
+            self.stop.setTitle(&NSString::from_str(text::dismiss()));
         }
         self.detail.setTitle(&NSString::from_str(&message));
-        if self.warning != Some(warning) {
-            self.warning = Some(warning);
+        let current = (warning, crate::strings::english());
+        if self.warning != Some(current) {
+            self.warning = Some(current);
+            self.open.setTitle(&NSString::from_str(text::open()));
+            self.quit.setTitle(&NSString::from_str(menu::quit()));
+            if !state.finished {
+                self.stop
+                    .setTitle(&NSString::from_str(text::stop_recording()));
+            }
             let title = NSString::from_str(title);
             self.headline.setTitle(&title);
             let symbol = if warning {
@@ -187,7 +198,7 @@ fn status(state: &State, now: i64) -> (bool, String) {
         return (true, text::problem(problem).into());
     }
     if state.generation <= 1 && state.committed.is_none() {
-        return (false, text::MENU_STARTING.into());
+        return (false, text::menu_starting().into());
     }
     if let Some(p) = &state.committed
         && (0..=2).contains(&(now - p.bounds.1))
@@ -196,7 +207,7 @@ fn status(state: &State, now: i64) -> (bool, String) {
         return (false, text::menu_rates(rate(rx), rate(tx)));
     }
     // A valid partial snapshot may have no comparable external total.
-    (false, text::NO_CURRENT_RATE.into())
+    (false, text::no_current_rate().into())
 }
 
 impl Drop for StatusMenu {
@@ -214,7 +225,7 @@ mod tests {
     #[test]
     fn menu_distinguishes_zero_from_baseline_gaps_and_old_samples() {
         let mut state = State::default();
-        assert_eq!(status(&state, 100), (false, text::MENU_STARTING.into()));
+        assert_eq!(status(&state, 100), (false, text::menu_starting().into()));
         let mut totals = [None; 3];
         totals[TrafficKind::Loopback as usize - 1] = Some(Bytes { rx: 400, tx: 500 });
         state.generation = 2;
@@ -223,12 +234,12 @@ mod tests {
             elapsed_us: 1_000_000,
             totals,
         });
-        assert_eq!(status(&state, 101).1, text::NO_CURRENT_RATE);
+        assert_eq!(status(&state, 101).1, text::no_current_rate());
         state.committed.as_mut().unwrap().totals[TrafficKind::External as usize - 1] =
             Some(Bytes { rx: 0, tx: 100 });
         assert_eq!(status(&state, 102).1, text::menu_rates("0 B/s", "100 B/s"));
         for now in [99, 103] {
-            assert_eq!(status(&state, now).1, text::NO_CURRENT_RATE);
+            assert_eq!(status(&state, now).1, text::no_current_rate());
         }
         state.problem = Some(Problem::Write);
         state.finished = true;

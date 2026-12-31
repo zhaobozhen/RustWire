@@ -161,17 +161,17 @@ impl Desktop {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_center()
                 .h(px(24.))
-                .child(first.format(text::MONTH_FORMAT).to_string()),
+                .child(first.format(text::month_format()).to_string()),
         );
         let mut week = row().h(px(20.));
         for c in [
-            text::MONDAY,
-            text::TUESDAY,
-            text::WEDNESDAY,
-            text::THURSDAY,
-            text::FRIDAY,
-            text::SATURDAY,
-            text::SUNDAY,
+            text::monday(),
+            text::tuesday(),
+            text::wednesday(),
+            text::thursday(),
+            text::friday(),
+            text::saturday(),
+            text::sunday(),
         ] {
             week = week.child(label(c, p.muted).text_center().flex_1())
         }
@@ -295,7 +295,7 @@ impl Desktop {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(text::CUSTOM_RANGE),
+                    .child(text::custom_range()),
             )
             .when(width > 780., |s| {
                 s.child(label(common::range(lo, hi), p.muted))
@@ -308,11 +308,11 @@ impl Desktop {
                         .h(px(27.))
                         .child(icon(I::Activity, 14.))
                         .child(if on {
-                            text::FOLLOW_LATEST
+                            text::follow_latest()
                         } else {
-                            text::FIXED_END
+                            text::fixed_end()
                         })
-                        .tooltip(|w, cx| LabelTip::new(text::END_HINT).build(w, cx))
+                        .tooltip(|w, cx| LabelTip::new(text::end_hint()).build(w, cx))
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.calendar.through_latest = !on;
                             s.date_error.clear();
@@ -322,10 +322,10 @@ impl Desktop {
                 )
             });
         for (i, (delta, name, tip)) in [
-            (-12, I::ChevronsLeft, text::PREVIOUS_YEAR),
-            (-1, I::ChevronLeft, text::PREVIOUS_MONTH),
-            (1, I::ChevronRight, text::NEXT_MONTH),
-            (12, I::ChevronsRight, text::NEXT_YEAR),
+            (-12, I::ChevronsLeft, text::previous_year()),
+            (-1, I::ChevronLeft, text::previous_month()),
+            (1, I::ChevronRight, text::next_month()),
+            (12, I::ChevronsRight, text::next_year()),
         ]
         .into_iter()
         .enumerate()
@@ -345,7 +345,7 @@ impl Desktop {
             )
         }
         tools = tools.child(
-            p.glyph("close-picker", I::X, text::BACK_TO_CHART, false)
+            p.glyph("close-picker", I::X, text::back_to_chart(), false)
                 .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
         );
         let mut grid = row()
@@ -353,12 +353,12 @@ impl Desktop {
             .gap(px(if width > 900. { 24. } else { 10. }));
         let mut quick = col().w(px(106.)).gap(px(3.)).flex_shrink_0();
         for (i, (duration, title)) in [
-            (300, text::LAST_5_MINUTES),
-            (3600, text::LAST_HOUR),
-            (86400, text::LAST_DAY),
-            (7 * 86400, text::LAST_WEEK),
-            (30 * 86400, text::LAST_30_DAYS),
-            (0, text::ALL_RECORDS),
+            (300, text::last_5_minutes()),
+            (3600, text::last_hour()),
+            (86400, text::last_day()),
+            (7 * 86400, text::last_week()),
+            (30 * 86400, text::last_30_days()),
+            (0, text::all_records()),
         ]
         .into_iter()
         .enumerate()
@@ -375,7 +375,7 @@ impl Desktop {
             )
         }
         let today = Local::now().date_naive();
-        for (i, title) in [text::TODAY, text::YESTERDAY].into_iter().enumerate() {
+        for (i, title) in [text::today(), text::yesterday()].into_iter().enumerate() {
             let day = today - chrono::Duration::days(i as i64);
             let available = (lo..=hi).contains(&day);
             quick = quick.child(
@@ -399,17 +399,17 @@ impl Desktop {
             .gap(px(7.))
             .h(px(37.))
             .flex_shrink_0()
-            .child(label(text::FROM, p.muted))
+            .child(label(text::from(), p.muted))
             .child(
                 p.field(&self.from, Input::new(&self.from).small(), cx)
                     .w(px(176.)),
             )
-            .child(label(text::TO, p.muted))
+            .child(label(text::to(), p.muted))
             .child(
                 div()
                     .w(px(176.))
                     .when(self.calendar.through_latest, |s| {
-                        s.child(label(text::LATEST, p.accent).pl(px(9.)))
+                        s.child(label(text::latest(), p.accent).pl(px(9.)))
                     })
                     .when(!self.calendar.through_latest, |s| {
                         s.child(p.field(&self.to, Input::new(&self.to).small(), cx))
@@ -417,21 +417,21 @@ impl Desktop {
             )
             .child(
                 p.primary("confirm-time")
-                    .child(text::APPLY)
+                    .child(text::apply())
                     .on_click(cx.listener(|s, _, w, cx| s.apply_custom(w, cx))),
             )
             .child(
                 p.button("cancel-time", false)
-                    .child(common::CANCEL)
+                    .child(common::cancel())
                     .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
             );
         let caption = if self.date_error.is_empty() {
             if self.calendar.through_latest {
-                text::FOLLOW_HINT
+                text::follow_hint()
             } else if self.calendar.anchor.is_some() {
-                text::CHOOSE_END
+                text::choose_end()
             } else {
-                text::DAY_HINT
+                text::day_hint()
             }
         } else {
             &self.date_error
@@ -478,7 +478,7 @@ impl Desktop {
             .child(grid)
             .when(!compact, |s| {
                 s.child(p.line())
-                    .child(label(text::LOCAL_TIME_HINT, p.muted))
+                    .child(label(text::local_time_hint(), p.muted))
             })
     }
 }

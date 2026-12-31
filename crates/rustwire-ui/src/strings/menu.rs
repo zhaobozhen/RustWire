@@ -1,19 +1,23 @@
-pub const PREFERENCES: &str = "设置…";
-pub const HIDE: &str = "隐藏 RustWire";
-pub const QUIT: &str = "退出 RustWire";
-pub const FILE: &str = "文件";
-pub const IMPORT_BACKUP: &str = "导入 GlassWire 备份…";
-pub const CLOSE_WINDOW: &str = "关闭窗口";
-pub const VIEW: &str = "显示";
-pub const DETAILS: &str = "详情面板";
-pub const TOGGLE_NAV: &str = "切换导航位置";
-pub const EDIT: &str = "编辑";
-pub const REDO: &str = "重做";
-pub const CUT: &str = "剪切";
-pub const COPY: &str = "拷贝";
-pub const PASTE: &str = "粘贴";
-pub const SELECT_ALL: &str = "全选";
-pub const WINDOW: &str = "窗口";
-pub const MINIMIZE: &str = "最小化";
-pub const ZOOM: &str = "缩放";
-pub const UNDO: &str = "撤销";
+label!(preferences, "设置…", "Settings…");
+label!(hide, "隐藏 RustWire", "Hide RustWire");
+label!(quit, "退出 RustWire", "Quit RustWire");
+label!(file, "文件", "File");
+label!(
+    import_backup,
+    "导入 GlassWire 备份…",
+    "Import GlassWire backup…"
+);
+label!(close_window, "关闭窗口", "Close Window");
+label!(view, "显示", "View");
+label!(details, "详情面板", "Details");
+label!(toggle_nav, "切换导航位置", "Move Navigation");
+label!(edit, "编辑", "Edit");
+label!(redo, "重做", "Redo");
+label!(cut, "剪切", "Cut");
+label!(copy, "拷贝", "Copy");
+label!(paste, "粘贴", "Paste");
+label!(select_all, "全选", "Select All");
+label!(window, "窗口", "Window");
+label!(minimize, "最小化", "Minimize");
+label!(zoom, "缩放", "Zoom");
+label!(undo, "撤销", "Undo");

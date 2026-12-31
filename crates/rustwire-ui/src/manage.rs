@@ -43,11 +43,11 @@ fn output(path: &Path, extension: &str) -> Result<NamedTempFile> {
         path.extension()
             .and_then(|v| v.to_str())
             .is_some_and(|s| s.eq_ignore_ascii_case(extension)),
-        text::EXTENSION
+        text::extension()
     );
-    ensure!(!path.try_exists()?, text::EXISTS);
+    ensure!(!path.try_exists()?, text::exists());
     Ok(NamedTempFile::new_in(
-        path.parent().context(text::NO_TARGET_DIR)?,
+        path.parent().context(text::no_target_dir())?,
     )?)
 }
 
@@ -73,30 +73,30 @@ pub(crate) fn export(
     tmp.write_all(&[0xef, 0xbb, 0xbf])?;
     let mut writer = csv::Writer::from_writer(tmp.as_file_mut());
     writer.write_record([
-        text::START_UTC,
-        text::END_UTC,
-        text::SOURCE,
-        text::DIMENSION,
-        text::NAME,
-        text::APP_ID,
-        text::DETAIL,
-        text::RX_BYTES,
-        text::TX_BYTES,
+        text::start_utc(),
+        text::end_utc(),
+        text::source(),
+        text::dimension(),
+        text::name(),
+        text::app_id(),
+        text::detail(),
+        text::rx_bytes(),
+        text::tx_bytes(),
     ])?;
     filter.page = 0;
     let mut count = 0;
-    ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
+    ensure!(!stop.load(Ordering::Relaxed), text::cancelled());
     let view = origin.export_page(&filter, stop)?;
     for item in &view.rows {
-        ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
+        ensure!(!stop.load(Ordering::Relaxed), text::cancelled());
         writer.write_record([
             view.range.0.to_string(),
             view.range.1.to_string(),
             origin.source(item),
             if filter.hosts {
-                text::CSV_HOSTS
+                text::csv_hosts()
             } else {
-                common::APPS
+                common::apps()
             }
             .to_owned(),
             safe_cell(&item.name),
@@ -110,11 +110,11 @@ pub(crate) fn export(
         ])?;
         count += 1;
     }
-    ensure!(!view.more && count == view.matches, text::ROW_COUNT);
+    ensure!(!view.more && count == view.matches, text::row_count());
     writer.flush()?;
     drop(writer);
     tmp.as_file().sync_all()?;
-    ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
+    ensure!(!stop.load(Ordering::Relaxed), text::cancelled());
     tmp.persist_noclobber(to).map_err(|e| e.error)?;
     Ok(count)
 }
@@ -125,12 +125,12 @@ fn duplicate(from: &Path, to: &Path) -> Result<String> {
     let mut tmp = output(to, "sqlite")?;
     let mut src = fs::File::open(from)?;
     let bytes = std::io::copy(&mut src, tmp.as_file_mut())?;
-    ensure!(bytes == src.metadata()?.len(), text::INVALID);
+    ensure!(bytes == src.metadata()?.len(), text::invalid());
     tmp.as_file_mut().flush()?;
     tmp.as_file().sync_all()?;
     ensure!(
         query::identity(tmp.path())? == (id.clone(), span),
-        text::BATCH_INVALID
+        text::batch_invalid()
     );
     summary(tmp.path())?;
     tmp.persist_noclobber(to).map_err(|e| e.error)?;
@@ -153,7 +153,7 @@ impl Desktop {
             return;
         }
         if self.busy || self.view.covered == 0 {
-            self.toast(text::CHOOSE_RANGE, cx);
+            self.toast(text::choose_range(), cx);
             return;
         }
         self.monitor.follow = false;
@@ -220,7 +220,7 @@ impl Desktop {
             let _ = this.update(cx, |s, cx| {
                 s.management.writing = false;
                 let msg = match result {
-                    Ok(_) => text::COPY_SAVED.to_owned(),
+                    Ok(_) => text::copy_saved().to_owned(),
                     Err(e) => text::backup_failed(e),
                 };
                 s.toast(&msg, cx)
@@ -234,14 +234,14 @@ impl Desktop {
         }
         let root = self.library.root.clone();
         self.management.writing = true;
-        self.management.message = text::CHECKING_COPY.into();
+        self.management.message = text::checking_copy().into();
         cx.notify();
         let worker = cx.background_spawn(async move {
             let (id, _) = query::identity(&path)?;
             fs::create_dir_all(&root)?;
             let out = library::batch_path(&root, &id);
             if out.with_extension("withdrawn").try_exists()? {
-                bail!(text::WITHDRAWN)
+                bail!(text::withdrawn())
             }
             if out.try_exists()? {
                 summary(&out)?;
@@ -255,7 +255,7 @@ impl Desktop {
                 s.management.writing = false;
                 match result {
                     Ok(id) => {
-                        s.management.message = text::RESTORED.into();
+                        s.management.message = text::restored().into();
                         s.load_library(Some(s.library.root.clone()), Some(id), w, cx)
                     }
                     Err(e) => {
@@ -337,7 +337,7 @@ impl Desktop {
                     self.page = Page::Settings
                 }
             }
-            self.toast(&current.message, cx);
+            self.toast(crate::strings::metadata(&current.message), cx);
         }
         cx.notify()
     }
@@ -359,7 +359,7 @@ impl Desktop {
             && (!self.native_selection() || self.busy || self.view.range != (*start, *end))
         {
             self.management.confirm = None;
-            self.management.message = text::RANGE_CHANGED.into();
+            self.management.message = text::range_changed().into();
             cx.notify();
             return;
         }
@@ -378,7 +378,7 @@ impl Desktop {
                 match result {
                     Ok(Reply::Job(j)) => s.management.task = Some(j),
                     Err(e) => s.management.message = e.to_string(),
-                    _ => s.management.message = text::INCOMPATIBLE.into(),
+                    _ => s.management.message = text::incompatible().into(),
                 }
                 cx.notify();
             });
@@ -405,13 +405,13 @@ impl Desktop {
         let mut title = row()
             .gap(px(8.))
             .child(icon(I::HardDrive, 17.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::TITLE))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::title()))
             .child(fill_space());
         if !self.modern_service() {
             let note = if self.monitor.available {
-                text::LEGACY
+                text::legacy()
             } else {
-                text::START_SERVICE
+                text::start_service()
             };
             panel = panel
                 .child(title)
@@ -420,10 +420,10 @@ impl Desktop {
             let running = admin.waiting || admin.task.as_ref().is_some_and(|j| !j.finished);
             if let Some(op) = admin.confirm {
                 let msg = match op {
-                    Operation::Backup => text::BACKUP_PROMPT.into(),
+                    Operation::Backup => text::backup_prompt().into(),
                     Operation::Clear { start, end } => text::clean_prompt(stamp(start), stamp(end)),
-                    Operation::Restore { .. } => text::SWITCH_PROMPT.into(),
-                    Operation::Forget { .. } => text::REMOVE_PROMPT.into(),
+                    Operation::Restore { .. } => text::switch_prompt().into(),
+                    Operation::Forget { .. } => text::remove_prompt().into(),
                 };
                 panel = panel
                     .child(title)
@@ -433,7 +433,7 @@ impl Desktop {
                             && matches!(op, Operation::Clear { .. } | Operation::Restore { .. }),
                         |s| {
                             s.child(div().text_color(p.warning).child(
-                                "下次同步将更新其他设备可见的历史。已发布的旧密文不会自动删除。",
+                                crate::strings::choose("下次同步将更新其他设备可见的历史。已发布的旧密文不会自动删除。","Other devices will see this change after sync. Old encrypted data is not deleted."),
                             ))
                         },
                     )
@@ -442,14 +442,14 @@ impl Desktop {
                             .gap(px(8.))
                             .child(
                                 p.primary("confirm-operation")
-                                    .child(text::confirm(op.name()))
+                                    .child(text::confirm(crate::strings::metadata(op.name())))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.admin_request(Request::Manage(op), cx)
                                     })),
                             )
                             .child(
                                 p.button("cancel-operation", false)
-                                    .child(common::CANCEL)
+                                    .child(common::cancel())
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.management.confirm = None;
                                         cx.notify()
@@ -461,13 +461,13 @@ impl Desktop {
                     title = title.child(
                         p.button("snapshot-now", false)
                             .bg(p.raised)
-                            .child(text::BACKUP)
+                            .child(text::backup())
                             .on_click(cx.listener(|s, _, _, cx| s.ask(Operation::Backup, cx))),
                     );
                     if self.native_selection() && self.view.covered > 0 {
                         title = title.child(
                             p.button("clean-selection", false)
-                                .child(text::CLEAN)
+                                .child(text::clean())
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     let (start, end) = s.view.range;
                                     s.ask(Operation::Clear { start, end }, cx)
@@ -479,15 +479,15 @@ impl Desktop {
                     div()
                         .text_color(p.muted)
                         .text_size(px(12.))
-                        .child(text::DESCRIPTION),
+                        .child(text::description()),
                 );
                 if let Some(job) = &admin.task {
                     panel = panel.child(
                         row()
                             .gap(px(8.))
-                            .child(job.op.name())
+                            .child(crate::strings::metadata(job.op.name()))
                             .child(label(
-                                job.message.clone(),
+                                crate::strings::metadata(&job.message).to_owned(),
                                 if job.finished && !job.success {
                                     p.warning
                                 } else {
@@ -500,7 +500,7 @@ impl Desktop {
                                     .when(job.percent < 95, |r| {
                                         r.child(
                                             p.button("stop-backup", false)
-                                                .child(common::CANCEL)
+                                                .child(common::cancel())
                                                 .on_click(cx.listener({
                                                     let id = job.id;
                                                     move |s, _, _, cx| {
@@ -523,11 +523,11 @@ impl Desktop {
                             .child(stamp(b.created))
                             .child(label(
                                 if b.reason == BACKUP_REASON {
-                                    text::MANUAL_BACKUP.into()
+                                    text::manual_backup().into()
                                 } else if b.reason == ROLLBACK_REASON {
-                                    b.reason.clone()
+                                    crate::strings::metadata(&b.reason).to_owned()
                                 } else {
-                                    text::before(&b.reason)
+                                    text::before(crate::strings::metadata(&b.reason))
                                 },
                                 p.muted,
                             ))
@@ -539,7 +539,7 @@ impl Desktop {
                             .when(!running, |r| {
                                 r.child(
                                     p.button(("restore-set", i), false)
-                                        .child(common::RESTORE)
+                                        .child(common::restore())
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             s.ask(Operation::Restore { slot }, cx)
                                         })),
@@ -551,7 +551,7 @@ impl Desktop {
                                             p.glyph(
                                                 ("remove-set", i),
                                                 I::Trash,
-                                                text::REMOVE,
+                                                text::remove(),
                                                 false,
                                             )
                                             .on_click(
@@ -568,7 +568,7 @@ impl Desktop {
             }
         }
         if admin.writing {
-            panel = panel.child(label(text::WORKING, p.accent))
+            panel = panel.child(label(text::working(), p.accent))
         } else if !admin.message.is_empty() {
             panel = panel.child(div().child(admin.message.clone()))
         }

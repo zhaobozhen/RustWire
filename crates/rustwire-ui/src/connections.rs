@@ -55,13 +55,16 @@ fn matches_query(c: &Connection, lower: &str) -> bool {
     if c.matches(lower) {
         return true;
     }
-    let Some(tag) = crate::endpoints::remote(c.key.remote) else {
-        return false;
-    };
-    let query = lower.replace("公共 dns", "公共dns");
-    query
-        .split_whitespace()
-        .all(|term| crate::endpoints::Kind::search(term) == Some(tag.kind) || c.matches(term))
+    let tag = crate::endpoints::remote(c.key.remote);
+    let query = lower
+        .replace("公共 dns", "公共dns")
+        .replace("public dns", "dns")
+        .replace("time sync", "ntp");
+    query.split_whitespace().all(|term| {
+        tag.is_some_and(|tag| crate::endpoints::Kind::search(term) == Some(tag.kind))
+            || c.matches(term)
+            || text::status(c.status()).to_ascii_lowercase().contains(term)
+    })
 }
 
 fn matches_mode(c: &Connection, kind: usize) -> bool {
@@ -111,15 +114,15 @@ impl Connections {
             return (message.into(), palette.warning);
         }
         if self.paused {
-            return (text::PAUSED.into(), palette.muted);
+            return (text::paused().into(), palette.muted);
         }
         if self.updated == 0 {
-            return (text::LOADING.into(), palette.muted);
+            return (text::loading().into(), palette.muted);
         }
         if self.table.missing > 0 {
             return (text::partial(self.table.missing), palette.warning);
         }
-        (common::SNAPSHOT.into(), palette.teal)
+        (common::snapshot().into(), palette.teal)
     }
 
     fn includes(&self, connection: &Connection) -> bool {
@@ -405,7 +408,7 @@ impl Desktop {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(c.app_name().to_owned()),
+                    .child(crate::strings::metadata(c.app_name()).to_owned()),
             );
         for (column, w) in connection_columns(width) {
             let value = column.value(c);
@@ -471,7 +474,7 @@ impl Desktop {
             .key
             .remote
             .map(|v| v.to_string())
-            .unwrap_or_else(|| common::NO_PEER.into());
+            .unwrap_or_else(|| common::no_peer().into());
         let info = format!(
             "{}\nPID {}\n{} → {}\n{}",
             c.app_name(),
@@ -497,18 +500,18 @@ impl Desktop {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(c.app_name().to_owned()),
+                            .child(crate::strings::metadata(c.app_name()).to_owned()),
                     )
                     .child(fill_space())
                     .child(
-                        p.glyph("copy-socket", I::Copy, common::COPY_DETAIL, false)
+                        p.glyph("copy-socket", I::Copy, common::copy_detail(), false)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(info.clone()));
-                                s.toast(common::COPIED, cx)
+                                s.toast(common::copied(), cx)
                             })),
                     )
                     .child(
-                        p.glyph("dismiss-socket", I::X, common::CLOSE_DETAIL, false)
+                        p.glyph("dismiss-socket", I::X, common::close_detail(), false)
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.connections.cancel_lookup();
                                 s.connections.picked = None;
@@ -517,20 +520,20 @@ impl Desktop {
                     ),
             );
         if self.connections.stale {
-            panel = panel.child(label(text::DISAPPEARED, p.warning))
+            panel = panel.child(label(text::disappeared(), p.warning))
         }
         if self.has_connection_history() {
             panel = panel.child(
                 p.button("socket-history", true)
                     .child(icon(I::ChartSpline, 14.))
                     .child(if self.connections.lookup.is_some() {
-                        text::MATCHING
+                        text::matching()
                     } else if c.key.remote.is_some() {
-                        text::HISTORY_PEER
+                        text::history_peer()
                     } else {
-                        text::HISTORY_PROTOCOL
+                        text::history_protocol()
                     })
-                    .tooltip(|w, cx| LabelTip::new(text::HISTORY_HINT).build(w, cx))
+                    .tooltip(|w, cx| LabelTip::new(text::history_hint()).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.open_connection_history(w, cx))),
             );
         }
@@ -539,22 +542,22 @@ impl Desktop {
         }
         for (name, value) in [
             (
-                common::STATUS,
-                format!("{} · PID {}", c.status(), c.key.pid),
+                common::status(),
+                format!("{} · PID {}", text::status(c.status()), c.key.pid),
             ),
-            (text::LOCAL_ENDPOINT, local),
-            (text::PEER, peer),
+            (text::local_endpoint(), local),
+            (text::peer(), peer),
             (
-                text::STARTED,
+                text::started(),
                 c.key
                     .started_at()
                     .map(stamp)
-                    .unwrap_or_else(|| text::UNKNOWN_START.into()),
+                    .unwrap_or_else(|| text::unknown_start().into()),
             ),
             (
-                text::PATH,
+                text::path(),
                 if c.app.path.is_empty() {
-                    common::UNAVAILABLE.into()
+                    common::unavailable().into()
                 } else {
                     c.app.path.clone()
                 },
@@ -585,12 +588,14 @@ impl Desktop {
         toolbar
             .child(fill_space())
             .when(m.in_map(), |s| {
-                let text = crate::strings::map::LATENCY;
+                let text = crate::strings::map::latency_label();
                 s.child(
                     p.button("map-rtt", !m.map.hide_rtt)
                         .aria_label(text)
                         .child(text)
-                        .tooltip(|w, cx| LabelTip::new(crate::strings::map::RTT_HINT).build(w, cx))
+                        .tooltip(|w, cx| {
+                            LabelTip::new(crate::strings::map::rtt_hint()).build(w, cx)
+                        })
                         .on_click(cx.listener(|s, _, w, cx| {
                             let map = &mut s.connections.map;
                             map.hide_rtt = !map.hide_rtt;
@@ -602,9 +607,9 @@ impl Desktop {
             .when(width > if m.in_map() { 905. } else { 830. }, |s| {
                 s.child(label(
                     if m.fault.is_some() {
-                        text::NOT_UPDATED.to_owned()
+                        text::not_updated().to_owned()
                     } else if m.updated == 0 {
-                        common::READING.to_owned()
+                        common::reading().to_owned()
                     } else {
                         time(m.updated, "%H:%M:%S")
                     },
@@ -612,12 +617,16 @@ impl Desktop {
                 ))
             })
             .child(
-                p.glyph("refresh-sockets", I::RefreshCw, text::REFRESH_NOW, false)
+                p.glyph("refresh-sockets", I::RefreshCw, text::refresh_now(), false)
                     .on_click(cx.listener(|s, _, _, cx| s.refresh_connections(true, cx))),
             )
             .child(
                 p.button("pause-sockets", m.paused)
-                    .child(if m.paused { text::RESUME } else { text::PAUSE })
+                    .child(if m.paused {
+                        text::resume()
+                    } else {
+                        text::pause()
+                    })
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.focus.focus(w, cx);
                         s.pause_connections(cx)
@@ -656,7 +665,7 @@ impl Desktop {
                     .child(if counts {
                         text::connections(count(m.visible() as i64))
                     } else {
-                        common::CONNECTIONS.to_owned()
+                        common::connections().to_owned()
                     })
                     .on_click(cx.listener(|s, _, w, cx| {
                         #[cfg(target_os = "macos")]
@@ -672,15 +681,15 @@ impl Desktop {
                 .child(if counts {
                     crate::strings::macos::processes(m.process_count())
                 } else {
-                    crate::strings::macos::PROCESS.into()
+                    crate::strings::macos::process().into()
                 })
                 .on_click(cx.listener(|s, _, w, cx| s.show_processes(w, cx))),
         );
         let modes = modes.child(
             button("world", m.in_map())
                 .when(width >= 810., |b| b.child(icon(I::Map, 14.)))
-                .child(crate::strings::map::MAP)
-                .tooltip(|w, cx| LabelTip::new(crate::strings::map::SHOW).build(w, cx))
+                .child(crate::strings::map::map())
+                .tooltip(|w, cx| LabelTip::new(crate::strings::map::show()).build(w, cx))
                 .on_click(cx.listener(|s, _, w, cx| s.show_map(!s.connections.in_map(), w, cx))),
         );
         row()
@@ -706,9 +715,15 @@ impl Desktop {
         let reveal = self.motion.frame.socket;
         let work = width - if horizontal { 296. * reveal } else { 0. };
         let mut toolbar = self.connection_views(p, width, cx).child(p.sep());
-        for (i, name) in [common::ALL, "TCP", "UDP", text::LISTEN, text::ESTABLISHED]
-            .into_iter()
-            .enumerate()
+        for (i, name) in [
+            common::all(),
+            "TCP",
+            "UDP",
+            text::listen(),
+            text::established(),
+        ]
+        .into_iter()
+        .enumerate()
         {
             toolbar = toolbar.child(
                 p.button(("kind", i), m.mode == i)
@@ -728,7 +743,7 @@ impl Desktop {
                     p.glyph(
                         "group-sockets",
                         I::ListTree,
-                        crate::TIP_GROUP,
+                        crate::tip_group(),
                         m.options.grouped,
                     )
                     .on_click(cx.listener(|s, _, w, cx| s.toggle_connection_groups(w, cx))),
@@ -738,7 +753,7 @@ impl Desktop {
                 p.glyph(
                     "unowned-sockets",
                     I::EyeOff,
-                    text::HIDE_UNOWNED,
+                    text::hide_unowned(),
                     m.options.hide_unowned,
                 )
                 .on_click(cx.listener(|s, _, w, cx| {
@@ -763,7 +778,7 @@ impl Desktop {
                             .gap(px(8.))
                             .child(
                                 p.button("all-processes", true)
-                                    .child(crate::strings::macos::BACK_TO_PROCESSES)
+                                    .child(crate::strings::macos::back_to_processes())
                                     .on_click(cx.listener(|desktop, _, window, cx| {
                                         desktop.show_processes(window, cx)
                                     })),
@@ -773,7 +788,7 @@ impl Desktop {
                                 !m.mac.processes.iter().any(|item| {
                                     item.app.pid == scope.pid && item.app.created == scope.created
                                 }),
-                                |line| line.child(label(crate::strings::macos::GONE, p.warning)),
+                                |line| line.child(label(crate::strings::macos::gone(), p.warning)),
                             ),
                     )
                 });
@@ -832,9 +847,9 @@ impl Desktop {
                     .gap(px(8.))
                     .child(label(
                         m.fault.unwrap_or(if m.loading && m.updated == 0 {
-                            text::LOADING_TABLE
+                            text::loading_table()
                         } else {
-                            text::EMPTY
+                            text::empty()
                         }),
                         p.muted,
                     )),
@@ -894,25 +909,25 @@ impl Desktop {
         }
         #[cfg(windows)]
         let note = if m.table.missing > 0 {
-            crate::strings::windows::WINDOWS_INCOMPLETE
+            crate::strings::windows::windows_incomplete()
         } else if !m.rates {
-            crate::strings::windows::WINDOWS_NO_RATES
+            crate::strings::windows::windows_no_rates()
         } else {
-            crate::strings::windows::WINDOWS_RATES
+            crate::strings::windows::windows_rates()
         };
         #[cfg(target_os = "macos")]
         let note = if m.fault.is_some() {
-            crate::strings::macos::STALE
+            crate::strings::macos::stale()
         } else if m.paused && self.monitor.record.active() {
-            crate::strings::macos::PAUSED_WHILE_RECORDING
+            crate::strings::macos::paused_while_recording()
         } else if m.paused {
-            crate::strings::macos::FROZEN
+            crate::strings::macos::frozen()
         } else if self.monitor.record.active() {
-            crate::strings::macos::RECORDING
+            crate::strings::macos::recording()
         } else if !m.rates {
-            crate::strings::macos::WAITING_INTERVALS
+            crate::strings::macos::waiting_intervals()
         } else {
-            crate::strings::macos::UNRECORDED
+            crate::strings::macos::unrecorded()
         };
         p.panel()
             .flex()
@@ -933,9 +948,9 @@ impl Desktop {
                     .when(width > 820., |s| {
                         s.child(label(
                             if m.options.grouped {
-                                text::GROUPING_HINT
+                                text::grouping_hint()
                             } else {
-                                text::FILTER_HINT
+                                text::filter_hint()
                             },
                             p.muted,
                         ))
@@ -944,7 +959,7 @@ impl Desktop {
     }
 }
 pub fn search_input(w: &mut Window, cx: &mut Context<Desktop>) -> Entity<InputState> {
-    let field = cx.new(|cx| InputState::new(w, cx).placeholder(text::PLACEHOLDER));
+    let field = cx.new(|cx| InputState::new(w, cx).placeholder(text::placeholder()));
     cx.subscribe(&field, |s, v, e: &gpui_component::input::InputEvent, cx| {
         if matches!(e, gpui_component::input::InputEvent::Change) {
             s.connections.search(&v.read(cx).value());
@@ -976,19 +991,19 @@ impl Column {
 
     fn title(self) -> &'static str {
         match self {
-            Self::App => common::APPS,
+            Self::App => common::apps(),
             Self::Pid => "PID",
-            Self::Protocol => text::PROTOCOL,
-            Self::Local => text::LOCAL_ENDPOINT,
-            Self::Remote => text::REMOTE_ENDPOINT,
-            Self::Status => common::STATUS,
-            Self::Rate => text::RATE,
+            Self::Protocol => text::protocol(),
+            Self::Local => text::local_endpoint(),
+            Self::Remote => text::remote_endpoint(),
+            Self::Status => common::status(),
+            Self::Rate => text::rate(),
         }
     }
 
     fn value(self, row: &Connection) -> String {
         match self {
-            Self::App => row.app_name().to_owned(),
+            Self::App => crate::strings::metadata(row.app_name()).to_owned(),
             Self::Pid => row.key.pid.to_string(),
             Self::Protocol => match (row.key.protocol, row.key.local.is_ipv6()) {
                 (6, false) => "TCP".into(),
@@ -1001,10 +1016,10 @@ impl Column {
             Self::Remote => row
                 .key
                 .remote
-                .map_or_else(|| common::NO_PEER.into(), |peer| peer.to_string()),
-            Self::Status => row.status().to_owned(),
+                .map_or_else(|| common::no_peer().into(), |peer| peer.to_string()),
+            Self::Status => text::status(row.status()).to_owned(),
             Self::Rate => row.bytes.map_or_else(
-                || common::UNKNOWN.into(),
+                || common::unknown().into(),
                 |bytes| rate(bytes.total() as f64),
             ),
         }
@@ -1127,6 +1142,7 @@ mod tests {
             rtt_us: None,
         };
         assert!(super::matches_query(&c, "公共 dns tcp :853"));
+        assert!(super::matches_query(&c, "public dns tcp :853"));
         assert!(!super::matches_query(&c, "dns udp"));
         assert!(!super::matches_query(&c, "ntp"));
         c.key.remote = None;

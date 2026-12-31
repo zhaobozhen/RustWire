@@ -72,25 +72,25 @@ mod imp {
             }
             if self.peer {
                 return if self.fresh() {
-                    text::READ_ONLY
+                    text::read_only()
                 } else {
-                    text::WAITING
+                    text::waiting()
                 }
                 .into();
             }
             if !self.active() {
-                return text::RECORDING_OFF.into();
+                return text::recording_off().into();
             }
             if self.latest.committed.is_none() {
-                return text::BASELINE.into();
+                return text::baseline().into();
             }
             if !self.fresh() {
-                return text::WAITING.into();
+                return text::waiting().into();
             }
             (if self.keep {
-                text::BACKGROUND
+                text::background()
             } else {
-                text::RECORDING_ON
+                text::recording_on()
             })
             .into()
         }
@@ -273,7 +273,7 @@ mod imp {
                     mac_background::disable(cx, job);
                 } else if !mac_background::enable(cx, &self.library.root, job) {
                     record.keep = false;
-                    self.toast(text::MENU_FAILURE, cx);
+                    self.toast(text::menu_failure(), cx);
                 }
             }
             cx.notify();
@@ -281,7 +281,7 @@ mod imp {
 
         pub(crate) fn toggle_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             if self.monitor.record.peer {
-                self.toast(text::PEER_HINT, cx);
+                self.toast(text::peer_hint(), cx);
                 return;
             }
             if self.monitor.record.active() {
@@ -316,7 +316,7 @@ mod imp {
                     record.pending = true;
                     if record.keep && !mac_background::enable(cx, &self.library.root, &job) {
                         record.keep = false;
-                        self.toast(text::MENU_FAILURE, cx);
+                        self.toast(text::menu_failure(), cx);
                     }
                 }
                 Err(_) => {
@@ -449,7 +449,7 @@ mod imp {
                     div()
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(common::OBSERVATION),
+                        .child(common::observation()),
                 )
                 .child(dot(color))
                 .child(label(monitor.state(), palette.muted))
@@ -457,7 +457,7 @@ mod imp {
                 .child(
                     palette
                         .button("health-toggle", monitor.diagnostics)
-                        .child(common::DIAGNOSTICS)
+                        .child(common::diagnostics())
                         .on_click(cx.listener(|desktop, _, _, cx| {
                             desktop.monitor.diagnostics = !desktop.monitor.diagnostics;
                             cx.notify()
@@ -467,9 +467,9 @@ mod imp {
                     palette
                         .button("observe", stopped)
                         .child(if stopped {
-                            text::START_MONITOR
+                            text::start_monitor()
                         } else {
-                            text::STOP_MONITOR
+                            text::stop_monitor()
                         })
                         .on_click(cx.listener(|desktop, _, window, cx| {
                             desktop.toggle_observation(window, cx)
@@ -488,11 +488,11 @@ mod imp {
                         .text_color(palette.muted)
                         .text_size(px(12.))
                         .child(if stopped {
-                            text::STOPPED_HINT
+                            text::stopped_hint()
                         } else if monitor.record.peer {
-                            text::PEER_HINT
+                            text::peer_hint()
                         } else {
-                            text::RECORDING_HINT
+                            text::recording_hint()
                         }),
                 );
             let record = &monitor.record;
@@ -506,9 +506,9 @@ mod imp {
                         palette.primary("toggle-recording")
                     })
                     .child(if record.active() {
-                        text::STOP_RECORDING
+                        text::stop_recording()
                     } else {
-                        text::START_RECORDING
+                        text::start_recording()
                     })
                     .on_click(
                         cx.listener(|desktop, _, window, cx| desktop.toggle_recording(window, cx)),
@@ -532,8 +532,8 @@ mod imp {
                                         .child(icon(I::Check, 12.).text_color(palette.on_accent))
                                 }),
                         )
-                        .child(text::KEEP_RECORDING)
-                        .tooltip(|w, cx| LabelTip::new(text::KEEP_HINT).build(w, cx))
+                        .child(text::keep_recording())
+                        .tooltip(|w, cx| LabelTip::new(text::keep_hint()).build(w, cx))
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.focus.focus(w, cx);
                             s.toggle_background(cx)
@@ -562,7 +562,7 @@ mod imp {
                     div()
                         .text_color(palette.muted)
                         .text_size(px(12.))
-                        .child(text::KEEP_HINT),
+                        .child(text::keep_hint()),
                 );
             }
             if record.latest.bounds.is_some() || record.active() || record.latest.problem.is_some()
@@ -583,7 +583,7 @@ mod imp {
                         palette
                             .secondary("observe-connections")
                             .child(icon(I::ArrowLeftRight, 15.))
-                            .child(text::VIEW_CONNECTIONS)
+                            .child(text::view_connections())
                             .on_click(cx.listener(|desktop, _, window, cx| {
                                 desktop.change_page(Page::Connections, window, cx)
                             })),
@@ -592,14 +592,14 @@ mod imp {
                         palette
                             .secondary("observe-adapters")
                             .child(icon(I::Network, 15.))
-                            .child(text::VIEW_ADAPTERS)
+                            .child(text::view_adapters())
                             .on_click(cx.listener(|desktop, _, window, cx| {
                                 desktop.change_page(Page::Adapters, window, cx)
                             })),
                     )
                     .when(width > 720., |line| {
                         line.child(fill_space())
-                            .child(label(text::NO_EXTENSION, palette.muted))
+                            .child(label(text::no_extension(), palette.muted))
                     });
                 panel = panel.child(actions);
             }

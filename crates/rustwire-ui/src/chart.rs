@@ -12,15 +12,17 @@ use gpui_kit_assets::IconName as I;
 use rustwire_glasswire::query::{Filter, Sample, View};
 use std::sync::Arc;
 
-const RANGES: [(i64, &str); 7] = [
-    (300, text::FIVE_MINUTES),
-    (3600, text::HOUR),
-    (86400, text::DAY),
-    (604800, text::WEEK),
-    (2592000, text::THIRTY_DAYS),
-    (0, common::ALL),
-    (-1, text::CUSTOM),
-];
+fn time_ranges() -> [(i64, &'static str); 7] {
+    [
+        (300, text::five_minutes()),
+        (3600, text::hour()),
+        (86400, text::day()),
+        (604800, text::week()),
+        (2592000, text::thirty_days()),
+        (0, common::all()),
+        (-1, text::custom()),
+    ]
+}
 
 pub(crate) fn scale(points: &[Sample], down: bool, up: bool) -> f64 {
     let peak = points.iter().fold(0f64, |m, p| {
@@ -400,7 +402,7 @@ impl Desktop {
             .when(self.plot().covered == 0 && !self.busy, |s| {
                 s.child(
                     row().absolute().inset_0().justify_center().child(
-                        label(common::NO_SELECTION_DATA, p.muted)
+                        label(common::no_selection_data(), p.muted)
                             .bg(p.panel)
                             .px(px(10.)),
                     ),
@@ -445,17 +447,17 @@ impl Desktop {
                                 .child(label(common::recorded(duration(v.observed)), p.muted))
                                 .child(label(
                                     if merged {
-                                        text::AVERAGE_PEAK
+                                        text::average_peak()
                                     } else {
-                                        text::BUCKET_AVERAGE
+                                        text::bucket_average()
                                     },
                                     p.muted,
                                 )),
                         );
                     }
                     for (ink, name, val, sum) in [
-                        (p.blue, common::DOWNLOAD, v.rx, v.bytes_in),
-                        (p.teal, common::UPLOAD, v.tx, v.bytes_out),
+                        (p.blue, common::download(), v.rx, v.bytes_in),
+                        (p.teal, common::upload(), v.tx, v.bytes_out),
                     ] {
                         let value = if merged {
                             format!("{} / {}", rate(sum as f64 / v.observed as f64), rate(val))
@@ -472,21 +474,24 @@ impl Desktop {
                         )
                     }
                 } else {
-                    tip = tip.child(label(common::NO_RECORDS, p.muted))
+                    tip = tip.child(label(common::no_records(), p.muted))
                 }
                 if let Some(gap) = gap {
-                    tip = tip.child(label(gap.reason.clone(), p.warning));
+                    tip = tip.child(label(
+                        crate::strings::metadata(&gap.reason).to_owned(),
+                        p.warning,
+                    ));
                 }
                 if with_leaders {
                     let heading = if self.filter.app.is_some() {
-                        text::TOP_HOSTS
+                        text::top_hosts()
                     } else {
-                        text::TOP_APPS
+                        text::top_apps()
                     };
                     let measure = match (down, up) {
-                        (true, false) => text::DOWNLOAD_BYTES,
-                        (false, true) => text::UPLOAD_BYTES,
-                        _ => text::COMBINED,
+                        (true, false) => text::download_bytes(),
+                        (false, true) => text::upload_bytes(),
+                        _ => text::combined(),
                     };
                     tip = tip.child(
                         row()
@@ -518,7 +523,7 @@ impl Desktop {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(entry.name.clone()),
+                                        .child(crate::strings::metadata(&entry.name).to_owned()),
                                 )
                                 .child(div().flex_shrink_0().child(amount(*bytes))),
                         );
@@ -692,9 +697,9 @@ impl Desktop {
             .gap(px(9.))
             .flex_shrink_0()
             .child(icon(I::Activity, 16.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::RATE));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::rate()));
         if self.preview.is_some() {
-            tools = tools.child(label(text::PREVIEW, p.muted));
+            tools = tools.child(label(text::preview(), p.muted));
         } else if self.pinned.is_some() {
             let (a, b) = self.range();
             tools = tools
@@ -710,11 +715,11 @@ impl Desktop {
                 ))
                 .child(
                     p.button("zoom-pin", true)
-                        .child(text::ZOOM_SELECTION)
+                        .child(text::zoom_selection())
                         .on_click(cx.listener(|s, _, _, cx| s.span(s.range(), true, cx))),
                 )
                 .child(
-                    p.glyph("unpin", I::X, text::CLEAR_SELECTION, false)
+                    p.glyph("unpin", I::X, text::clear_selection(), false)
                         .on_click(cx.listener(|s, _, _, cx| s.unpin(cx))),
                 );
         } else if let Some(x) = self.hover {
@@ -722,31 +727,31 @@ impl Desktop {
             let point = self.hover_sample();
             tools = tools.child(label(point_caption(point, t), p.muted));
             let origin = match point {
-                None => common::NO_RECORDS,
-                Some(v) if v.intervals > 1 => text::DIRECTION_PEAKS,
-                Some(v) if v.end - v.time > 1 => text::MEAN_RATE,
-                Some(_) => text::INSTANT_RATE,
+                None => common::no_records(),
+                Some(v) if v.intervals > 1 => text::direction_peaks(),
+                Some(v) if v.end - v.time > 1 => text::mean_rate(),
+                Some(_) => text::instant_rate(),
             };
             tools = tools.child(label(origin, p.accent));
         } else if width > 812. {
-            tools = tools.child(label(text::GESTURE_HINT, p.muted));
+            tools = tools.child(label(text::gesture_hint(), p.muted));
         }
         tools = tools
             .child(fill_space())
             .child(
-                p.glyph("pan-prev", I::ChevronLeft, text::PREVIOUS_RANGE, false)
+                p.glyph("pan-prev", I::ChevronLeft, text::previous_range(), false)
                     .on_click(cx.listener(|s, _, _, cx| s.pan(-1., cx))),
             )
             .child(
-                p.glyph("pan-next", I::ChevronRight, text::NEXT_RANGE, false)
+                p.glyph("pan-next", I::ChevronRight, text::next_range(), false)
                     .on_click(cx.listener(|s, _, _, cx| s.pan(1., cx))),
             )
             .child(
-                p.glyph("zoom-out", I::ZoomOut, text::ZOOM_OUT, false)
+                p.glyph("zoom-out", I::ZoomOut, text::zoom_out(), false)
                     .on_click(cx.listener(|s, _, _, cx| s.zoom_step(2., cx))),
             )
             .child(
-                p.glyph("zoom-in", I::ZoomIn, text::ZOOM_IN, false)
+                p.glyph("zoom-in", I::ZoomIn, text::zoom_in(), false)
                     .on_click(cx.listener(|s, _, _, cx| s.zoom_step(0.5, cx))),
             );
         let mut ranges = row()
@@ -755,7 +760,7 @@ impl Desktop {
             .px(px(9.))
             .pb(px(4.))
             .gap(px(1.));
-        for (i, (seconds, label)) in RANGES.into_iter().enumerate() {
+        for (i, (seconds, label)) in time_ranges().into_iter().enumerate() {
             ranges = ranges.child(
                 p.button(
                     ("range", i),

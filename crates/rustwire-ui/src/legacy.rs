@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::atomic::Ordering};
 fn history(f: &Filter) -> Result<View> {
     match call(Request::History(f.clone()))? {
         Reply::History(v) => Ok(v),
-        _ => bail!(text::INCOMPATIBLE),
+        _ => bail!(text::incompatible()),
     }
 }
 fn all(f: &Filter, stop: &Cancel) -> Result<View> {
@@ -22,18 +22,18 @@ fn all(f: &Filter, stop: &Cancel) -> Result<View> {
     (filter.start, filter.end) = out.range;
     filter.width = 1;
     while out.more {
-        ensure!(!stop.load(Ordering::Relaxed), text::CANCELLED);
+        ensure!(!stop.load(Ordering::Relaxed), text::cancelled());
         filter.page += 1;
-        ensure!(filter.page <= 80, text::TOO_MANY_ENDPOINTS);
+        ensure!(filter.page <= 80, text::too_many_endpoints());
         let mut page = history(&filter)?;
         ensure!(
             (out.rx, out.tx, out.matches) == (page.rx, page.tx, page.matches),
-            text::WRITING
+            text::writing()
         );
         out.rows.append(&mut page.rows);
         out.more = page.more;
     }
-    ensure!(out.rows.len() == out.matches, text::MISSING_PAGE);
+    ensure!(out.rows.len() == out.matches, text::missing_page());
     Ok(out)
 }
 
@@ -50,11 +50,11 @@ fn project(mut total: View, udp: View, f: &Filter) -> Result<View> {
             .get(&(row.app, row.host.clone()))
             .copied()
             .unwrap_or(0);
-        ensure!(rx <= row.rx, text::RX_CHANGED);
+        ensure!(rx <= row.rx, text::rx_changed());
         unknown += row.rx - rx;
         row.rx = rx;
     }
-    ensure!(unknown == total.rx - udp.rx, text::RETRY_RX);
+    ensure!(unknown == total.rx - udp.rx, text::retry_rx());
     total.rows.retain(|r| r.rx > 0 || r.tx > 0);
     if restricted {
         total.rx = udp.rx;
@@ -66,7 +66,7 @@ fn project(mut total: View, udp: View, f: &Filter) -> Result<View> {
         } else {
             ensure!(
                 total.range == udp.range && total.points.len() == udp.points.len(),
-                text::CHANGED_RANGE
+                text::changed_range()
             );
             for (p, u) in total.points.iter_mut().zip(udp.points) {
                 p.rx = u.rx;
@@ -75,8 +75,8 @@ fn project(mut total: View, udp: View, f: &Filter) -> Result<View> {
         }
     } else if unknown > 0 {
         total.rows.push(Entry {
-            name: text::UNASSIGNED_RX.into(),
-            detail: text::NO_INFERRED_PEER.into(),
+            name: text::unassigned_rx().into(),
+            detail: text::no_inferred_peer().into(),
             rx: unknown,
             ..Default::default()
         });

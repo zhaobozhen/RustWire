@@ -169,9 +169,9 @@ impl Desktop {
     pub fn new(root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(text::SEARCH));
-        let from = cx.new(|cx| InputState::new(window, cx).placeholder(common::START_TIME));
-        let to = cx.new(|cx| InputState::new(window, cx).placeholder(common::END_TIME));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(text::search()));
+        let from = cx.new(|cx| InputState::new(window, cx).placeholder(common::start_time()));
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder(common::end_time()));
         cx.subscribe_in(&search, window, |s, field, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 s.search_for(field.read(cx).value().as_ref(), cx)
@@ -300,6 +300,32 @@ impl Desktop {
         let width = f32::from(window.viewport_size().width);
         (width - 134. - self.prefs.layout.sidebar(self.prefs.side, width)).max(100.) as usize
     }
+    fn apply_language(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        crate::strings::set_english(self.prefs.english);
+        #[cfg(target_os = "macos")]
+        crate::install_macos_menus(cx);
+        for (input, hint) in [
+            (&self.search, text::search()),
+            (
+                &self.connection_search,
+                crate::strings::connections::placeholder(),
+            ),
+            (&self.from, common::start_time()),
+            (&self.to, common::end_time()),
+        ] {
+            input.update(cx, |field, cx| field.set_placeholder(hint, w, cx));
+        }
+        self.cloud.refresh_language(w, cx);
+        cx.notify();
+    }
+    pub(crate) fn set_language(&mut self, english: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.prefs.english == english {
+            return;
+        }
+        self.prefs.english = english;
+        self.apply_language(w, cx);
+        self.save(cx);
+    }
     pub fn apply_theme(&self, w: &mut Window, cx: &mut Context<Self>) {
         let theme = match self.prefs.theme {
             1 => ThemeMode::Light,
@@ -331,7 +357,7 @@ impl Desktop {
             if task.await.is_err() {
                 let _ = this.update(cx, |s, cx| {
                     if s.save_generation == gen_id {
-                        s.accent_note = text::PREFERENCES_ERROR.into();
+                        s.accent_note = text::preferences_error().into();
                         cx.notify()
                     }
                 });
@@ -362,11 +388,12 @@ impl Desktop {
                     Ok((lib, prefs)) => {
                         if id == 1 {
                             s.prefs = prefs;
+                            s.apply_language(w, cx);
                             s.sync_motion_preference(cx);
                             s.connections.options = s.prefs.connections.clone();
                             if s.prefs.layout.topmost && !crate::tray::topmost(w, true) {
                                 s.prefs.layout.topmost = false;
-                                s.toast(text::TOPMOST_ERROR, cx);
+                                s.toast(text::topmost_error(), cx);
                             }
                             s.apply_theme(w, cx);
                         }
@@ -549,7 +576,7 @@ impl Desktop {
             // changes before consuming a pipe slot or scanning an archive.
             executor.timer(Duration::from_millis(100)).await;
             let (overview, intervals) = path.overview(detailed, &stop)?;
-            anyhow::ensure!(!stop.load(Ordering::Relaxed), common::QUERY_OUTDATED);
+            anyhow::ensure!(!stop.load(Ordering::Relaxed), common::query_outdated());
             let coverage =
                 intervals.and_then(|runs| crate::calendar::DayCoverage::from_runs(&runs));
             Ok::<_, anyhow::Error>((overview, coverage))
@@ -1136,7 +1163,7 @@ impl Desktop {
         if let Some(b) = &self.current {
             let anchored = self.is_native() && self.calendar.through_latest;
             if anchored && !self.monitor.ok() {
-                self.date_error = text::FOLLOW_OFFLINE.into();
+                self.date_error = text::follow_offline().into();
                 cx.notify();
                 return;
             }

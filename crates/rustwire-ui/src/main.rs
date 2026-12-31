@@ -55,32 +55,40 @@ pub(crate) const SHORTCUT_HINT_F: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+F"
 };
-pub(crate) const TIP_PANEL: &str = if cfg!(target_os = "macos") {
-    text::MAC_PANEL
-} else {
-    text::WIN_PANEL
-};
-pub(crate) const TIP_NAV: &str = if cfg!(target_os = "macos") {
-    text::MAC_NAVIGATION
-} else {
-    text::WIN_NAVIGATION
-};
-pub(crate) const TIP_GROUP: &str = if cfg!(target_os = "macos") {
-    text::MAC_GROUP
-} else {
-    text::WIN_GROUP
-};
-pub(crate) const SHORTCUT_HELP: &str = if cfg!(target_os = "macos") {
-    text::MAC_HELP
-} else {
-    text::WIN_HELP
-};
+pub(crate) fn tip_panel() -> &'static str {
+    if cfg!(target_os = "macos") {
+        text::mac_panel()
+    } else {
+        text::win_panel()
+    }
+}
+pub(crate) fn tip_nav() -> &'static str {
+    if cfg!(target_os = "macos") {
+        text::mac_navigation()
+    } else {
+        text::win_navigation()
+    }
+}
+pub(crate) fn tip_group() -> &'static str {
+    if cfg!(target_os = "macos") {
+        text::mac_group()
+    } else {
+        text::win_group()
+    }
+}
+pub(crate) fn shortcut_help() -> &'static str {
+    if cfg!(target_os = "macos") {
+        text::mac_help()
+    } else {
+        text::win_help()
+    }
+}
 pub(crate) fn topmost_tooltip(enabled: bool) -> &'static str {
     match (cfg!(target_os = "macos"), enabled) {
-        (true, false) => text::MAC_UNPIN,
-        (true, true) => text::MAC_PIN,
-        (false, false) => text::WIN_UNPIN,
-        (false, true) => text::WIN_PIN,
+        (true, false) => text::mac_unpin(),
+        (true, true) => text::mac_pin(),
+        (false, false) => text::win_unpin(),
+        (false, true) => text::win_pin(),
     }
 }
 
@@ -123,40 +131,40 @@ fn install_macos_menus(cx: &mut App) {
     use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("RustWire").items([
-            MenuItem::action(menu::PREFERENCES, Preferences),
+            MenuItem::action(menu::preferences(), Preferences),
             MenuItem::separator(),
-            MenuItem::action(menu::HIDE, HideApp),
+            MenuItem::action(menu::hide(), HideApp),
             MenuItem::separator(),
-            MenuItem::action(menu::QUIT, QuitApp),
+            MenuItem::action(menu::quit(), QuitApp),
         ]),
-        Menu::new(menu::FILE).items([
-            MenuItem::action(menu::IMPORT_BACKUP, LoadBackup),
+        Menu::new(menu::file()).items([
+            MenuItem::action(menu::import_backup(), LoadBackup),
             MenuItem::separator(),
-            MenuItem::action(menu::CLOSE_WINDOW, CloseWindow),
+            MenuItem::action(menu::close_window(), CloseWindow),
         ]),
-        Menu::new(menu::VIEW).items([
-            MenuItem::action(common::HISTORY, ShowHistory),
-            MenuItem::action(common::APPS, ShowApps),
-            MenuItem::action(common::REMOTE, ShowHosts),
-            MenuItem::action(common::CONNECTIONS, ShowConnections),
-            MenuItem::action(common::ADAPTERS, ShowAdapters),
-            MenuItem::action(common::EVENTS, ShowEvents),
+        Menu::new(menu::view()).items([
+            MenuItem::action(common::history(), ShowHistory),
+            MenuItem::action(common::apps(), ShowApps),
+            MenuItem::action(common::remote(), ShowHosts),
+            MenuItem::action(common::connections(), ShowConnections),
+            MenuItem::action(common::adapters(), ShowAdapters),
+            MenuItem::action(common::events(), ShowEvents),
             MenuItem::separator(),
-            MenuItem::action(menu::DETAILS, TogglePanel),
-            MenuItem::action(menu::TOGGLE_NAV, ToggleNavigation),
+            MenuItem::action(menu::details(), TogglePanel),
+            MenuItem::action(menu::toggle_nav(), ToggleNavigation),
         ]),
-        Menu::new(menu::EDIT).items([
-            MenuItem::os_action(menu::UNDO, Undo, OsAction::Undo),
-            MenuItem::os_action(menu::REDO, Redo, OsAction::Redo),
+        Menu::new(menu::edit()).items([
+            MenuItem::os_action(menu::undo(), Undo, OsAction::Undo),
+            MenuItem::os_action(menu::redo(), Redo, OsAction::Redo),
             MenuItem::separator(),
-            MenuItem::os_action(menu::CUT, Cut, OsAction::Cut),
-            MenuItem::os_action(menu::COPY, Copy, OsAction::Copy),
-            MenuItem::os_action(menu::PASTE, Paste, OsAction::Paste),
-            MenuItem::os_action(menu::SELECT_ALL, SelectAll, OsAction::SelectAll),
+            MenuItem::os_action(menu::cut(), Cut, OsAction::Cut),
+            MenuItem::os_action(menu::copy(), Copy, OsAction::Copy),
+            MenuItem::os_action(menu::paste(), Paste, OsAction::Paste),
+            MenuItem::os_action(menu::select_all(), SelectAll, OsAction::SelectAll),
         ]),
-        Menu::new(menu::WINDOW).items([
-            MenuItem::action(menu::MINIMIZE, MinimizeWindow),
-            MenuItem::action(menu::ZOOM, ZoomWindow),
+        Menu::new(menu::window()).items([
+            MenuItem::action(menu::minimize(), MinimizeWindow),
+            MenuItem::action(menu::zoom(), ZoomWindow),
         ]),
     ]);
 }
@@ -187,7 +195,7 @@ impl Launch {
                 let path = args
                     .next()
                     .filter(|path| !path.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!(text::LIBRARY_ARGUMENT))?;
+                    .ok_or_else(|| anyhow::anyhow!(text::library_argument()))?;
                 launch.library = Some(path.into());
             }
             #[cfg(target_os = "macos")]

@@ -24,7 +24,7 @@ fn sync(request: Option<bool>) -> Result<bool> {
         static ENABLED: AtomicBool = AtomicBool::new(false);
         if let Some(enabled) = request {
             if std::env::var("RUSTWIRE_QA_VIEW").as_deref() == Ok("autostart-error") {
-                return Err(text::LOGIN_WRITE_ERROR);
+                return Err(text::login_write_error());
             }
             ENABLED.store(enabled, Ordering::Relaxed);
         }
@@ -47,7 +47,7 @@ impl Desktop {
         let task = cx.background_spawn(async move {
             match sync(request) {
                 Ok(actual) if request.is_none_or(|wanted| wanted == actual) => (Some(actual), None),
-                Ok(actual) => (Some(actual), Some(text::LOGIN_WRITE_ERROR)),
+                Ok(actual) => (Some(actual), Some(text::login_write_error())),
                 Err(error) if request.is_some() => (sync(None).ok(), Some(error)),
                 Err(error) => (None, Some(error)),
             }

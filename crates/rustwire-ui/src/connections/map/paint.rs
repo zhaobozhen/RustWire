@@ -447,12 +447,12 @@ impl Scene {
             }
         };
         if let Some(pos) = home {
-            label(pos, common::LOCAL.into(), self.ink.origin);
+            label(pos, common::local().into(), self.ink.origin);
         }
         if let Some(route) = self.focus.and_then(|code| self.data.route(code)) {
             label(
                 project(rect, route.at),
-                route.country.name.clone(),
+                route.country.name().clone(),
                 self.ink.label,
             );
         }
@@ -461,7 +461,7 @@ impl Scene {
             if self.focus != Some(route.country.code) {
                 label(
                     project(rect, route.at),
-                    route.country.name.clone(),
+                    route.country.name().clone(),
                     if self.focus.is_some() {
                         self.ink.quiet
                     } else {

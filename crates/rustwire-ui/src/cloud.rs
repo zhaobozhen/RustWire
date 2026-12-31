@@ -3,6 +3,7 @@ mod export;
 #[cfg(feature = "ui-qa")]
 mod qa;
 mod view;
+use crate::strings::choose;
 use crate::{
     library::Batch,
     monitor::Origin,
@@ -75,30 +76,52 @@ enum Action {
 }
 
 impl Cloud {
-    pub fn new(w: &mut Window, cx: &mut Context<Desktop>) -> Self {
-        let fields = [
-            "填写专用位置",
-            "设备别名",
-            "仅用于当前存储",
-            "输入凭据",
+    fn hints(preset: Preset) -> [&'static str; 11] {
+        [
+            match preset {
+                Preset::CloudflareR2 => choose(
+                    "Cloudflare Account ID · 32 位十六进制",
+                    "Cloudflare Account ID · 32 hex digits",
+                ),
+                Preset::S3 => "https://s3.example.com",
+                Preset::WebDav => "https://example.com/dav/rustwire/",
+                _ => choose("填写专用位置", "Dedicated location"),
+            },
+            choose("设备别名", "Device name"),
+            choose("仅用于当前存储", "For this storage only"),
+            choose("输入凭据", "Enter credentials"),
             "Bucket",
             "Region",
-            "可选，例如 rustwire/",
-            "可选的会话令牌",
-            "粘贴 64 位恢复密钥",
-            "桌面应用的 Client ID（以 .apps.googleusercontent.com 结尾）",
-            "Google 桌面应用的 Client Secret",
+            choose("可选，例如 rustwire/", "Optional, e.g. rustwire/"),
+            choose("可选的会话令牌", "Optional session token"),
+            choose("粘贴 64 位恢复密钥", "Paste 64-character recovery key"),
+            choose(
+                "桌面应用的 Client ID（以 .apps.googleusercontent.com 结尾）",
+                "Desktop client ID ending in .apps.googleusercontent.com",
+            ),
+            choose(
+                "Google 桌面应用的 Client Secret",
+                "Google desktop client secret",
+            ),
         ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, text)| {
-            cx.new(|cx| {
-                InputState::new(w, cx)
-                    .placeholder(text)
-                    .masked(matches!(i, PASS | TOKEN | CODE | CLIENT_SECRET))
+    }
+    pub fn refresh_language(&self, w: &mut Window, cx: &mut Context<Desktop>) {
+        for (field, hint) in self.fields.iter().zip(Self::hints(self.preset)) {
+            field.update(cx, |input, cx| input.set_placeholder(hint, w, cx));
+        }
+    }
+    pub fn new(w: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        let fields = Self::hints(Preset::Folder)
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .placeholder(text)
+                        .masked(matches!(i, PASS | TOKEN | CODE | CLIENT_SECRET))
+                })
             })
-        })
-        .collect();
+            .collect();
         Self {
             open: false,
             menu: false,
@@ -133,7 +156,10 @@ impl Cloud {
         let backend = self.preset.backend();
         if backend == Backend::GoogleDrive {
             return self.preset.configure(
-                self.google.clone().ok_or("请先使用 Google 账号登录")?,
+                self.google.clone().ok_or(choose(
+                    "请先使用 Google 账号登录",
+                    "Sign in with Google first",
+                ))?,
                 self.jurisdiction,
             );
         }
@@ -180,13 +206,7 @@ impl Desktop {
         form.open = true;
         form.create = create;
         form.preset = preset;
-        let hint = match preset {
-            Preset::CloudflareR2 => "Cloudflare Account ID · 32 位十六进制",
-            Preset::S3 => "https://s3.example.com",
-            Preset::WebDav => "https://example.com/dav/rustwire/",
-            _ => "填写专用位置",
-        };
-        form.fields[LOCATION].update(cx, |field, cx| field.set_placeholder(hint, w, cx));
+        form.refresh_language(w, cx);
         form.set(NAME, &name, w, cx);
         if preset == Preset::AmazonS3 {
             form.set(REGION, "us-east-1", w, cx);
@@ -220,7 +240,11 @@ impl Desktop {
         c.google = None;
         c.stop = Arc::default();
         let stop = c.stop.clone();
-        c.message = "请在系统浏览器中完成 Google 授权，3 分钟内有效。".into();
+        c.message = choose(
+            "请在系统浏览器中完成 Google 授权，3 分钟内有效。",
+            "Finish signing in through your browser within 3 minutes.",
+        )
+        .into();
         let begin = cx.background_spawn(async move {
             if let Some(p) = existing {
                 return p.google_login();
@@ -261,7 +285,7 @@ impl Desktop {
                 c.busy = false;
                 c.authorizing = false;
                 if c.stop.load(Ordering::Acquire) || !c.open {
-                    c.message = "Google 登录已取消".into();
+                    c.message = choose("Google 登录已取消","Google sign-in cancelled").into();
                 } else {
                     match result {
                         Ok(None) => {
@@ -270,7 +294,7 @@ impl Desktop {
                         }
                         Ok(Some(target)) => {
                             c.google = Some(target);
-                            c.message = "Google 已授权 · 验证同步库后才会保存登录凭据".into();
+                            c.message = choose("Google 已授权 · 验证同步库后才会保存登录凭据","Google authorized · Credentials will be saved after vault verification.").into();
                         }
                         Err(e) => {
                             c.failed = true;
@@ -343,7 +367,13 @@ impl Desktop {
                     return;
                 }
                 let Some(r) = ready else {
-                    s.toast("所选历史尚未下载或校验失败，保留当前视图", cx);
+                    s.toast(
+                        choose(
+                            "所选历史尚未下载或校验失败，保留当前视图",
+                            "History unavailable or verification failed. Keeping current view.",
+                        ),
+                        cx,
+                    );
                     cx.notify();
                     return;
                 };
@@ -366,9 +396,21 @@ impl Desktop {
                 s.monitor.follow = false;
                 s.span(range, true, cx);
                 if old {
-                    s.toast("新版本尚未就绪，正在查看上个完整缓存版本", cx);
+                    s.toast(
+                        choose(
+                            "新版本尚未就绪，正在查看上个完整缓存版本",
+                            "New data is not ready. Showing a previous cached version.",
+                        ),
+                        cx,
+                    );
                 } else if shifted {
-                    s.toast("原区间超出设备记录，已定位到最后 5 分钟", cx);
+                    s.toast(
+                        choose(
+                            "原区间超出设备记录，已定位到最后 5 分钟",
+                            "Outside this device’s history. Showing the last 5 minutes.",
+                        ),
+                        cx,
+                    );
                 }
                 s.focus.focus(w, cx);
                 cx.notify()
@@ -417,7 +459,7 @@ impl Desktop {
         }
         let name = self.cloud.value(NAME, cx);
         let name = if name.trim().is_empty() {
-            "设备 1".to_string()
+            choose("设备 1", "Device 1").to_string()
         } else {
             name
         };
@@ -438,7 +480,11 @@ impl Desktop {
             && self.cloud.generated.as_ref() != Some(code)
         {
             self.cloud.failed = true;
-            self.cloud.message = "请先生成密钥，另存后粘贴相同密钥进行确认".into();
+            self.cloud.message = choose(
+                "请先生成密钥，另存后粘贴相同密钥进行确认",
+                "Generate the key, save it separately and paste it to confirm.",
+            )
+            .into();
             cx.notify();
             return;
         }
@@ -448,9 +494,9 @@ impl Desktop {
         self.cloud.busy = true;
         self.cloud.failed = false;
         self.cloud.message = if action == Action::Sync {
-            "正在核对设备与历史分块…"
+            choose("正在核对设备与历史分块…", "Checking devices and history…")
         } else {
-            "正在处理…"
+            choose("正在处理…", "Working…")
         }
         .into();
         self.cloud.stop = Arc::default();
@@ -473,7 +519,11 @@ impl Desktop {
                             }
                             let n = remaining.load(Ordering::Acquire);
                             if n > 0 {
-                                s.cloud.message = format!("正在发布 · 剩余 {n} 个时间段");
+                                s.cloud.message = if crate::strings::english() {
+                                    format!("Publishing · {n} intervals left")
+                                } else {
+                                    format!("正在发布 · 剩余 {n} 个时间段")
+                                };
                                 cx.notify();
                             }
                             true
@@ -549,13 +599,26 @@ impl Desktop {
                         c.updated = c.profile.as_ref().map_or(0, |p| p.last_sync);
                         c.message = match &c.profile {
                             None if action == Action::Restore => "",
-                            None => "已断开，云端历史未删除",
-                            Some(p) if p.paused => "已暂停 · 可查看已缓存历史",
-                            Some(p) if !p.publishing() => "设备目录已刷新 · 本机历史未发布",
-                            Some(p) if p.backend() == Backend::Folder => {
-                                "已写入同步文件夹 · 云端进度请查看网盘客户端"
-                            }
-                            _ => "存储端已确认 · 不代表其他设备已下载",
+                            None => choose(
+                                "已断开，云端历史未删除",
+                                "Disconnected. Cloud history kept.",
+                            ),
+                            Some(p) if p.paused => choose(
+                                "已暂停 · 可查看已缓存历史",
+                                "Paused · Cached history available",
+                            ),
+                            Some(p) if !p.publishing() => choose(
+                                "设备目录已刷新 · 本机历史未发布",
+                                "Devices refreshed · Not publishing local history",
+                            ),
+                            Some(p) if p.backend() == Backend::Folder => choose(
+                                "已写入同步文件夹 · 云端进度请查看网盘客户端",
+                                "Saved to folder · Check your cloud client for upload status",
+                            ),
+                            _ => choose(
+                                "存储端已确认 · 不代表其他设备已下载",
+                                "Storage confirmed · Other devices may not have downloaded it yet",
+                            ),
                         }
                         .into();
                         if start {
@@ -579,49 +642,130 @@ impl Desktop {
 // Present only known messages; never pass provider errors to a log or toast.
 fn public_error(err: &anyhow::Error) -> &'static str {
     let msg = err.to_string();
-    for safe in [
-        "请填写 Google 桌面应用的 OAuth Client ID",
-        "无法打开本机 Google 登录回调",
-        "Google 登录已取消或超时",
-        "此 Google 账号没有原同步库",
-        "Google 授权未完成或已过期，请重新登录",
-        "Google Drive 存在重名的同步对象，已停止操作",
-        "Google Drive 未启用或权限不足，请检查 API 与授权范围",
-        "Google Drive 单个加密对象超过 5 MB",
-        "Google Drive 读写或清理验证失败",
-        "Google Drive 列举不完整",
-        "需填写不含凭据的 HTTPS 地址",
-        "缺少凭据",
-        "S3 地址、区域、桶或前缀无效",
-        "请选择空的专用目录",
-        "恢复密钥应为 64 位小写十六进制",
-        "未找到同步库",
-        "恢复密钥错误或密文损坏",
-        "请先更新后台服务再发布历史",
-        "本机服务未连接，不能只发布导入部分",
-        "同步目录不能与历史库或缓存重叠",
-        "设备名称无效",
-        "部分导入不可读，本次没有发布",
-        "同一设备存在分叉，已暂停发布",
-        "发布尚未同步完整，等待重试",
-        "存储端不支持安全的条件创建，只能查看",
-        "另一个窗口正在同步",
-        "同步已暂停",
-        "操作已取消",
-        "原历史来源缺失，已保留上次同步",
-        "本机历史已修订，等待下次同步",
-        "本机服务读取失败，已保留上次同步",
-        "拒绝重解析点，请使用完整下载的本地文件",
-        "系统凭据不可用",
-        "本机历史暂不可读",
-        "同步授权已改变，请重新打开应用",
-        "此历史库已经连接，请重新打开应用",
+    for (safe, translated) in [
+        (
+            "请填写 Google 桌面应用的 OAuth Client ID",
+            "Enter your Google desktop OAuth client ID",
+        ),
+        (
+            "无法打开本机 Google 登录回调",
+            "Cannot start the local sign-in callback",
+        ),
+        (
+            "Google 登录已取消或超时",
+            "Google sign-in cancelled or timed out",
+        ),
+        (
+            "此 Google 账号没有原同步库",
+            "This Google account does not have the original vault",
+        ),
+        (
+            "Google 授权未完成或已过期，请重新登录",
+            "Google authorization incomplete or expired. Sign in again.",
+        ),
+        (
+            "Google Drive 存在重名的同步对象，已停止操作",
+            "Duplicate Drive objects detected. Sync stopped.",
+        ),
+        (
+            "Google Drive 未启用或权限不足，请检查 API 与授权范围",
+            "Drive unavailable. Check API access and permissions.",
+        ),
+        (
+            "Google Drive 单个加密对象超过 5 MB",
+            "Encrypted Drive object exceeds 5 MB",
+        ),
+        (
+            "Google Drive 读写或清理验证失败",
+            "Drive read, write or cleanup check failed",
+        ),
+        ("Google Drive 列举不完整", "Incomplete Drive listing"),
+        (
+            "需填写不含凭据的 HTTPS 地址",
+            "Use an HTTPS URL without credentials",
+        ),
+        ("缺少凭据", "Missing credentials"),
+        (
+            "S3 地址、区域、桶或前缀无效",
+            "Check the S3 URL, region, bucket and prefix",
+        ),
+        ("请选择空的专用目录", "Choose an empty folder for sync"),
+        (
+            "恢复密钥应为 64 位小写十六进制",
+            "Use a 64-character lowercase hexadecimal recovery key",
+        ),
+        ("未找到同步库", "Sync vault not found"),
+        (
+            "恢复密钥错误或密文损坏",
+            "Wrong recovery key or damaged data",
+        ),
+        (
+            "请先更新后台服务再发布历史",
+            "Update the service before publishing history",
+        ),
+        (
+            "本机服务未连接，不能只发布导入部分",
+            "Service offline. Cannot publish imports alone.",
+        ),
+        (
+            "同步目录不能与历史库或缓存重叠",
+            "Sync folder must not overlap history or cache",
+        ),
+        ("设备名称无效", "Invalid device name"),
+        (
+            "部分导入不可读，本次没有发布",
+            "Some imports are unreadable. Not published.",
+        ),
+        (
+            "同一设备存在分叉，已暂停发布",
+            "Conflicting versions from the same device. Publishing paused.",
+        ),
+        (
+            "发布尚未同步完整，等待重试",
+            "Waiting for all versions to arrive",
+        ),
+        (
+            "存储端不支持安全的条件创建，只能查看",
+            "Safe conditional writes unavailable. Read-only access only.",
+        ),
+        ("另一个窗口正在同步", "Another window is syncing"),
+        ("同步已暂停", "Sync paused"),
+        ("操作已取消", "Cancelled"),
+        (
+            "原历史来源缺失，已保留上次同步",
+            "History source missing. Previous version kept.",
+        ),
+        (
+            "本机历史已修订，等待下次同步",
+            "Local history changed. Waiting for next sync.",
+        ),
+        (
+            "本机服务读取失败，已保留上次同步",
+            "Service read failed. Previous version kept.",
+        ),
+        (
+            "拒绝重解析点，请使用完整下载的本地文件",
+            "Use fully downloaded files, not reparse points",
+        ),
+        ("系统凭据不可用", "System credentials unavailable"),
+        ("本机历史暂不可读", "Local history temporarily unavailable"),
+        (
+            "同步授权已改变，请重新打开应用",
+            "Authorization changed. Reopen RustWire.",
+        ),
+        (
+            "此历史库已经连接，请重新打开应用",
+            "Library already connected. Reopen RustWire.",
+        ),
     ] {
         if msg == safe {
-            return safe;
+            return choose(safe, translated);
         }
     }
-    "未完成 · 请检查网络、目录权限、凭据和可用空间，原有历史未覆盖"
+    choose(
+        "未完成 · 请检查网络、目录权限、凭据和可用空间，原有历史未覆盖",
+        "Check network, permissions, credentials and free space. Existing history was kept.",
+    )
 }
 
 // The UI and the worker race for a single boundary. Once claimed,

@@ -1,5 +1,6 @@
 //! Read-only composition. Each time interval has exactly one owner, chosen
 //! before any application, host, port or keyword filtering.
+use crate::strings::choose;
 use crate::{
     library::{Batch, Library},
     monitor::{Origin, Overview},
@@ -52,7 +53,13 @@ impl Part {
 
     fn label(&self) -> String {
         match &self.batch.origin {
-            Origin::Replica(r) => format!("设备 · {}", r.name()),
+            Origin::Replica(r) => {
+                if crate::strings::english() {
+                    format!("Device · {}", r.name())
+                } else {
+                    format!("设备 · {}", r.name())
+                }
+            }
             Origin::Archive(_) => format!("GlassWire · {}", &self.batch.key[..8]),
             Origin::Native { .. } => "RustWire".into(),
             #[cfg(target_os = "macos")]
@@ -115,7 +122,10 @@ impl History {
                 f.end.min(self.bounds.1)
             },
         );
-        ensure!(range.0 < range.1, "时间范围无效");
+        ensure!(
+            range.0 < range.1,
+            choose("时间范围无效", "Invalid time range")
+        );
         let mut requests = Vec::new();
         for part in &self.parts {
             check(stop)?;
@@ -241,7 +251,13 @@ impl History {
                 Origin::Archive(path) => query::timeline(path, &q, stop)?,
                 origin => origin.data(&q, stop)?,
             };
-            ensure!(v.range.1 <= part.until, "预览时间桶跨越记录边界");
+            ensure!(
+                v.range.1 <= part.until,
+                choose(
+                    "预览时间桶跨越记录边界",
+                    "Preview crosses the source boundary"
+                )
+            );
             plot.points
                 .extend(v.points.into_iter().filter(|p| p.time < p.end));
             plot.gaps.append(&mut v.gaps);
@@ -293,7 +309,13 @@ impl History {
                 origin => origin.data(&q, stop)?,
             };
             if part.id().is_some() {
-                ensure!(result.range.1 <= part.until, "导入时间桶跨越本机记录边界");
+                ensure!(
+                    result.range.1 <= part.until,
+                    choose(
+                        "导入时间桶跨越本机记录边界",
+                        "Imported interval overlaps local history"
+                    )
+                );
             }
             if global || export {
                 if let Some(all) = result.ranking.take() {
@@ -316,12 +338,15 @@ impl History {
                         !next.rows.is_empty()
                             && (result.range, result.rx, result.tx, result.matches)
                                 == (next.range, next.rx, next.tx, next.matches),
-                        "历史已变化，请重试"
+                        choose("历史已变化，请重试", "History changed. Retry.")
                     );
                     result.rows.append(&mut next.rows);
                     result.more = next.more;
                 }
-                ensure!(result.rows.len() == result.matches, "排行分页不完整");
+                ensure!(
+                    result.rows.len() == result.matches,
+                    choose("排行分页不完整", "Incomplete ranking")
+                );
             }
             for item in &mut result.rows {
                 item.contributions.push(Contribution {
@@ -353,7 +378,7 @@ impl History {
                 view.points
                     .windows(2)
                     .all(|pair| pair[0].end <= pair[1].time),
-                "统计区间重叠"
+                choose("统计区间重叠", "Overlapping intervals")
             );
             merge_rows(&mut view, rows, f, stop, export)?;
         }
@@ -426,7 +451,13 @@ impl History {
                 details.push((title, part.batch.origin.detail(&q, &key, stop)?));
             }
         }
-        ensure!(!details.is_empty(), "此区间已无可查询的明细");
+        ensure!(
+            !details.is_empty(),
+            choose(
+                "此区间已无可查询的明细",
+                "No details available for this interval"
+            )
+        );
         Ok(details)
     }
 
@@ -449,13 +480,20 @@ pub fn imported(e: &Entry) -> Option<&str> {
 }
 
 fn check(stop: &Cancel) -> Result<()> {
-    ensure!(!stop.load(Ordering::Relaxed), "查询已取消");
+    ensure!(
+        !stop.load(Ordering::Relaxed),
+        choose("查询已取消", "Query cancelled")
+    );
     Ok(())
 }
 
 fn sum(a: i64, b: i64) -> Result<i64> {
-    ensure!(a >= 0 && b >= 0, "无效统计值");
-    a.checked_add(b).context("统计合计溢出")
+    ensure!(
+        a >= 0 && b >= 0,
+        choose("无效统计值", "Invalid traffic value")
+    );
+    a.checked_add(b)
+        .context(choose("统计合计溢出", "Traffic total overflow"))
 }
 
 // Never compare source-local IDs or opaque host blobs across stores.
@@ -486,9 +524,12 @@ fn ticket_page(ticket: u64, page: usize) -> Result<View> {
     let rustwire_core::Reply::History(v) =
         crate::call(rustwire_core::Request::HistoryPage { ticket, page })?
     else {
-        anyhow::bail!("排行已过期，请重试")
+        anyhow::bail!(choose("排行已过期，请重试", "Ranking expired. Retry."))
     };
-    ensure!(v.ticket == Some(ticket), "历史已变化，请重试");
+    ensure!(
+        v.ticket == Some(ticket),
+        choose("历史已变化，请重试", "History changed. Retry.")
+    );
     Ok(v)
 }
 fn merge_rows(

@@ -158,12 +158,12 @@ impl Connections {
                 self.replace(Snapshot::default(), false);
                 self.updated = 0;
                 self.fault = Some(match error.kind() {
-                    io::ErrorKind::InvalidData => text::NETTOP_INVALID,
-                    io::ErrorKind::PermissionDenied => text::NETTOP_DENIED,
-                    io::ErrorKind::NotFound => text::NETTOP_MISSING,
-                    io::ErrorKind::TimedOut => text::NETTOP_TIMEOUT,
-                    io::ErrorKind::FileTooLarge => text::NETTOP_TOO_LARGE,
-                    _ => text::NETTOP_RETRY,
+                    io::ErrorKind::InvalidData => text::nettop_invalid(),
+                    io::ErrorKind::PermissionDenied => text::nettop_denied(),
+                    io::ErrorKind::NotFound => text::nettop_missing(),
+                    io::ErrorKind::TimedOut => text::nettop_timeout(),
+                    io::ErrorKind::FileTooLarge => text::nettop_too_large(),
+                    _ => text::nettop_retry(),
                 });
             }
         }
@@ -244,7 +244,7 @@ impl Desktop {
                     self.refresh_live_icons(cx);
                 }
             } else if recording.problem.is_some() {
-                model.apply_snapshot(Err(io::Error::other(text::INTERRUPTED)));
+                model.apply_snapshot(Err(io::Error::other(text::interrupted())));
             }
             cx.notify();
             return;
@@ -299,7 +299,7 @@ impl Desktop {
         let model = &mut self.connections;
         if let Some(selected) = &scope {
             if selected.created == 0 {
-                self.toast(text::UNKNOWN_START, cx);
+                self.toast(text::unknown_start(), cx);
                 return;
             }
             model.mac.selected = Some(selected.clone());
@@ -356,12 +356,12 @@ impl Desktop {
         let toolbar = self.connection_views(palette, width, cx);
         let mut header = palette.table_head().h(px(30.)).px(px(12.));
         for (index, title, size) in [
-            (5, text::PROCESS_NAME, 0.),
+            (5, text::process_name(), 0.),
             (1, "PID", 70.),
-            (2, common::CONNECTIONS, 65.),
-            (3, common::DOWNLOAD, 104.),
-            (4, common::UPLOAD, 104.),
-            (0, common::TOTAL, 105.),
+            (2, common::connections(), 65.),
+            (3, common::download(), 104.),
+            (4, common::upload(), 104.),
+            (0, common::total(), 105.),
         ] {
             header = header.child(
                 row()
@@ -408,9 +408,9 @@ impl Desktop {
             let msg = model
                 .fault
                 .unwrap_or(if model.loading && model.updated == 0 {
-                    text::LOADING_PROCESSES
+                    text::loading_processes()
                 } else {
-                    text::NO_PROCESSES
+                    text::no_processes()
                 });
             list = list
                 .flex()
@@ -450,7 +450,7 @@ impl Desktop {
                     .px(px(14.))
                     .h(px(30.))
                     .flex_shrink_0()
-                    .child(label(text::PROCESS_HINT, palette.muted)),
+                    .child(label(text::process_hint(), palette.muted)),
             )
     }
 
@@ -466,7 +466,7 @@ impl Desktop {
         let scope = Scope::from_sample(sample);
         let selected = scope.created != 0 && view.selected.as_ref() == Some(&scope);
         let hint = if sample.app.path.is_empty() {
-            text::PATH_MISSING.to_owned()
+            text::path_missing().to_owned()
         } else {
             sample.app.path.clone()
         };
@@ -526,7 +526,7 @@ impl Desktop {
         ] {
             line = line.child(
                 label(
-                    value.map_or_else(|| common::UNKNOWN.into(), |speed| rate(speed as f64)),
+                    value.map_or_else(|| common::unknown().into(), |speed| rate(speed as f64)),
                     if value.is_some() { ink } else { palette.muted },
                 )
                 .w(px(width))

@@ -146,21 +146,21 @@ impl Desktop {
                     p.button("follow", live)
                         .child(dot(if live { p.teal } else { p.warning }))
                         .child(if live {
-                            text::LIVE
+                            text::live()
                         } else if cfg!(target_os = "macos") && !self.monitor.ok() {
                             if self.monitor.follow {
-                                text::WAITING
+                                text::waiting()
                             } else {
-                                text::LATEST
+                                text::latest()
                             }
                         } else if !self.monitor.ok() {
-                            text::DISCONNECTED
+                            text::disconnected()
                         } else if self.monitor.delayed {
-                            text::RETRY
+                            text::retry()
                         } else {
-                            text::LATEST
+                            text::latest()
                         })
-                        .tooltip(|w, cx| LabelTip::new(text::FOLLOW_HINT).build(w, cx))
+                        .tooltip(|w, cx| LabelTip::new(text::follow_hint()).build(w, cx))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if live {
                                 s.monitor.follow = false;
@@ -190,13 +190,13 @@ impl Desktop {
             })
             .when(reading && (width > 800. || self.scope.is_none()), |bar| {
                 bar.child(
-                    p.glyph("panel", I::PanelRight, crate::TIP_PANEL, self.panel)
+                    p.glyph("panel", I::PanelRight, crate::tip_panel(), self.panel)
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
                 )
             })
             .when(side || width > 826., |bar| {
                 bar.child(
-                    p.glyph("navigation", I::PanelLeft, crate::TIP_NAV, side)
+                    p.glyph("navigation", I::PanelLeft, crate::tip_nav(), side)
                         .on_click(cx.listener(|s, _, w, cx| s.toggle_side(w, cx))),
                 )
             })
@@ -204,7 +204,7 @@ impl Desktop {
                 self.monitor.tray.is_some() && (self.scope.is_none() || width > 714.),
                 |s| {
                     s.child(
-                        p.glyph("tray", I::ArrowDownToLine, text::MINIMIZE_TRAY, false)
+                        p.glyph("tray", I::ArrowDownToLine, text::minimize_tray(), false)
                             .on_click(cx.listener(|s, _, _, _| {
                                 if let Some(tray) = &s.monitor.tray {
                                     tray.try_hide();
@@ -217,7 +217,7 @@ impl Desktop {
                 p.glyph(
                     "appearance",
                     if p.dark { I::Sun } else { I::Moon },
-                    text::TOGGLE_THEME,
+                    text::toggle_theme(),
                     false,
                 )
                 .on_click(
@@ -264,8 +264,8 @@ impl Desktop {
         };
         let missing = self.preview.is_some() || (self.is_native() && v.covered == 0);
         for (idx, (title, ink, amount, active)) in [
-            (common::DOWNLOAD, p.blue, v.rx, self.show_down),
-            (common::UPLOAD, p.teal, v.tx, self.show_up),
+            (common::download(), p.blue, v.rx, self.show_down),
+            (common::upload(), p.teal, v.tx, self.show_up),
         ]
         .into_iter()
         .enumerate()
@@ -300,7 +300,7 @@ impl Desktop {
                     .child(self.readouts[idx].element(current, animate))
                     .tooltip(move |w, cx| {
                         let summary = if missing {
-                            text::NO_OBSERVATION.into()
+                            text::no_observation().into()
                         } else {
                             text::bytes(count(amount))
                         };
@@ -328,7 +328,7 @@ impl Desktop {
                 row()
                     .gap(px(9.))
                     .px(px(8.))
-                    .child(label(common::RANGE_TOTAL, p.muted))
+                    .child(label(common::range_total(), p.muted))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -355,7 +355,7 @@ impl Desktop {
                         .tooltip(move |w, cx| {
                             LabelTip::new(common::range(stamp(a), stamp(z))).build(w, cx)
                         })
-                        .aria_label(crate::strings::chart::CUSTOM)
+                        .aria_label(crate::strings::chart::custom())
                         .on_click(cx.listener(|s, _, w, cx| s.begin_custom(w, cx))),
                 )
             })
@@ -387,9 +387,9 @@ impl Desktop {
             .child(concat!("v", env!("CARGO_PKG_VERSION")))
             .child(p.sep());
         if self.loading {
-            line = line.child(text::LOADING_LIBRARY)
+            line = line.child(text::loading_library())
         } else if self.transfer.working() {
-            line = line.child(text::PROCESSING_BACKUP)
+            line = line.child(text::processing_backup())
         } else if self.is_native() || matches!(self.page, Page::Adapters | Page::Connections) {
             let m = &self.monitor;
             let (health, ink) = if cfg!(target_os = "macos") && !m.available {
@@ -425,18 +425,18 @@ impl Desktop {
                     .continuous(5.)
                     .hover_fill(p.hover)
                     .id("health-indicator")
-                    .aria_label(text::HEALTH)
+                    .aria_label(text::health())
                     .tab_index(0)
                     .focus_visible(move |s| s.bg(p.soft))
                     .gap(px(7.))
                     .cursor_pointer()
                     .child(dot(ink))
                     .child(health)
-                    .tooltip(|w, cx| LabelTip::new(text::HEALTH).build(w, cx))
+                    .tooltip(|w, cx| LabelTip::new(text::health()).build(w, cx))
                     .on_click(cx.listener(|s, _, w, cx| s.show_health(w, cx))),
             );
             if m.delayed && self.is_native() {
-                line = line.child(label(text::DELAYED, p.warning));
+                line = line.child(label(text::delayed(), p.warning));
             }
             if m.available {
                 if !self.view.gaps.is_empty() && self.is_native() {
@@ -467,19 +467,19 @@ impl Desktop {
                         || self.filter.host.is_some()
                         || self.filter.port.is_some())
                 {
-                    line = line.child(label(text::LEGACY_RX, p.warning))
+                    line = line.child(label(text::legacy_rx(), p.warning))
                 }
             }
         } else if self.busy {
-            line = line.child(text::QUERYING)
+            line = line.child(text::querying())
         } else if let Some(b) = &self.current {
-            line = line.child(common::HISTORY).child(common::range(
+            line = line.child(common::history()).child(common::range(
                 date(self.library.extent(b).0),
                 date(b.bounds.1),
             ));
             if width > 920. && self.page != Page::Settings {
                 line = line.child(p.sep()).child(if self.view.max_step == 0 {
-                    common::NO_SELECTION_DATA.into()
+                    common::no_selection_data().into()
                 } else {
                     text::resolution(self.view.max_step)
                 })
@@ -488,20 +488,20 @@ impl Desktop {
                 && self.view.range != (self.filter.start, self.filter.end)
                 && self.view.covered > 0
             {
-                line = line.child(label(text::ALIGNED, p.warning));
+                line = line.child(label(text::aligned(), p.warning));
             }
         } else {
-            line = line.child(text::NO_LIBRARY)
+            line = line.child(text::no_library())
         }
         line.child(fill_space())
             .when(!self.accent_note.is_empty(), |s| {
                 s.child(label(self.accent_note.clone(), p.warning))
             })
             .when(width > 730., |s| {
-                s.child(label(text::LOCAL_TIME, p.muted)).child(p.sep())
+                s.child(label(text::local_time(), p.muted)).child(p.sep())
             })
             .when(!self.cloud.connected(), |s| {
-                s.child(icon(I::HardDrive, 14.)).child(text::LOCAL_ONLY)
+                s.child(icon(I::HardDrive, 14.)).child(text::local_only())
             })
             .when(self.cloud.connected(), |s| {
                 s.child(self.device_switch(p, cx))
@@ -631,10 +631,10 @@ impl Render for Desktop {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child(common::MONITOR_OFF)
+                    .child(common::monitor_off())
                     .child(
                         p.button("observe-settings", true)
-                            .child(text::OBSERVATION_SETTINGS)
+                            .child(text::observation_settings())
                             .on_click(cx.listener(|desktop, _, window, cx| {
                                 desktop.change_page(Page::Settings, window, cx)
                             })),
@@ -694,7 +694,12 @@ impl Render for Desktop {
                 );
             }
         } else {
-            main = main.child(row().flex_1().justify_center().child(text::LOADING_HISTORY))
+            main = main.child(
+                row()
+                    .flex_1()
+                    .justify_center()
+                    .child(text::loading_history()),
+            )
         }
         col()
             .size_full()
@@ -727,7 +732,7 @@ impl Render for Desktop {
                 if let [source] = paths.paths() {
                     s.choose_data(source.clone(), w, cx);
                 } else {
-                    s.transfer = crate::state::Transfer::Problem(text::SINGLE_DROP.into());
+                    s.transfer = crate::state::Transfer::Problem(text::single_drop().into());
                     cx.notify();
                 }
             }))

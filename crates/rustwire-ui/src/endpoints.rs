@@ -17,16 +17,16 @@ pub enum Kind {
 impl Kind {
     pub fn search(term: &str) -> Option<Self> {
         match term {
-            "dns" | "公共 dns" | "公共dns" => Some(Self::PublicDns),
-            "ntp" | "时间同步" => Some(Self::Time),
+            "dns" | "public dns" | "公共 dns" | "公共dns" => Some(Self::PublicDns),
+            "ntp" | "time sync" | "时间同步" => Some(Self::Time),
             _ => None,
         }
     }
 
     fn title(self, compact: bool) -> &'static str {
         match (self, compact) {
-            (Self::PublicDns, false) => text::PUBLIC_DNS,
-            (Self::Time, false) => text::TIME_SYNC,
+            (Self::PublicDns, false) => text::public_dns(),
+            (Self::Time, false) => text::time_sync(),
             (Self::PublicDns, true) => "DNS",
             (Self::Time, true) => "NTP",
         }
@@ -146,16 +146,16 @@ impl Endpoint {
             .gap(px(7.))
             .flex_shrink_0()
             .child(self.badge(p, false))
-            .child(self.provider)
-            .tooltip(|w, cx| LabelTip::new(text::ENDPOINT_HINT).build(w, cx))
+            .child(crate::services::brand(self.provider))
+            .tooltip(|w, cx| LabelTip::new(text::endpoint_hint()).build(w, cx))
     }
 
     pub fn tip(self, value: &str) -> String {
         format!(
             "{value}\n{} · {}\n{}",
             self.kind.title(false),
-            self.provider,
-            text::ENDPOINT_HINT
+            crate::services::brand(self.provider),
+            text::endpoint_hint()
         )
     }
 }

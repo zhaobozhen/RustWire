@@ -24,7 +24,7 @@ pub(crate) fn run(cx: &mut App) {
         }
         std::fs::write(folder.join("tests.log"), log).unwrap();
         cx.update(|cx| {
-            if !(completed && action(cx, menu::QUIT)) {
+            if !(completed && action(cx, menu::quit())) {
                 cx.quit();
             }
         });
@@ -156,7 +156,7 @@ async fn exercise(cx: &mut AsyncApp, report: &mut String) -> bool {
     );
     check!(
         "native menu accepts reopen",
-        cx.update(|cx| action(cx, text::OPEN))
+        cx.update(|cx| action(cx, text::open()))
     );
     check!(
         "reopen follows the very same recorder",
@@ -196,7 +196,7 @@ async fn exercise(cx: &mut AsyncApp, report: &mut String) -> bool {
     );
     check!(
         "menu stop accepted with window open",
-        cx.update(|cx| action(cx, text::STOP_RECORDING))
+        cx.update(|cx| action(cx, text::stop_recording()))
     );
     check!(
         "menu stop clears UI ownership and releases the lock",
@@ -237,7 +237,7 @@ async fn exercise(cx: &mut AsyncApp, report: &mut String) -> bool {
     close(cx);
     check!(
         "menu stop is available with no window",
-        wait(cx, closed).await && cx.update(|cx| action(cx, text::STOP_RECORDING))
+        wait(cx, closed).await && cx.update(|cx| action(cx, text::stop_recording()))
     );
     let final_end = disk(cx, &history, false, last).await;
     check!("no-window stop releases the history", final_end.is_some());

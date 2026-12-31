@@ -8,14 +8,15 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_kit_assets::IconName as I;
 
-const TABS: [(Page, &str, I); 7] = [
-    (Page::History, common::HISTORY, I::ChartSpline),
-    (Page::Apps, common::APPS, I::AppWindow),
-    (Page::Hosts, common::REMOTE, I::Globe),
-    (Page::Connections, common::CONNECTIONS, I::ArrowLeftRight),
-    (Page::Adapters, common::ADAPTERS, I::Network),
-    (Page::Events, common::EVENTS, I::Bell),
-    (Page::Settings, common::SETTINGS, I::Settings),
+type Tab = (Page, fn() -> &'static str, I);
+const TABS: [Tab; 7] = [
+    (Page::History, common::history, I::ChartSpline),
+    (Page::Apps, common::apps, I::AppWindow),
+    (Page::Hosts, common::remote, I::Globe),
+    (Page::Connections, common::connections, I::ArrowLeftRight),
+    (Page::Adapters, common::adapters, I::Network),
+    (Page::Events, common::events, I::Bell),
+    (Page::Settings, common::settings, I::Settings),
 ];
 
 pub(crate) const TAB_COUNT: usize = TABS.len();
@@ -79,9 +80,9 @@ impl Layout {
 impl Desktop {
     pub fn page_name(&self, page: Page) -> &'static str {
         if page == Page::History {
-            common::TRAFFIC
+            common::traffic()
         } else {
-            TABS[tab_index(page)].1
+            TABS[tab_index(page)].1()
         }
     }
     pub fn toggle_topmost(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -91,7 +92,7 @@ impl Desktop {
             self.save(cx);
             cx.notify()
         } else {
-            self.toast(text::PIN_FAILED, cx)
+            self.toast(text::pin_failed(), cx)
         }
     }
     pub fn layout_changed(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -124,9 +125,9 @@ impl Desktop {
                         "expand-nav",
                         I::Menu,
                         if compact {
-                            text::EXPAND_SIDEBAR
+                            text::expand_sidebar()
                         } else {
-                            text::COLLAPSE_SIDEBAR
+                            text::collapse_sidebar()
                         },
                         false,
                     )
@@ -154,6 +155,14 @@ impl Desktop {
                 side - 8.
             } else if compact {
                 32.
+            } else if crate::strings::english() {
+                match page {
+                    Page::Connections => 106.,
+                    Page::Adapters => 80.,
+                    Page::Apps | Page::Hosts => 54.,
+                    Page::Settings => 72.,
+                    _ => 62.,
+                }
             } else {
                 50.
             };
@@ -266,7 +275,7 @@ impl Desktop {
             .cursor(CursorStyle::ResizeLeftRight)
             .when(self.side_drag.is_some(), |d| d.bg(p.soft))
             .focus_visible(move |d| d.bg(p.soft))
-            .tooltip(|w, cx| LabelTip::new(text::RESIZE_HINT).build(w, cx))
+            .tooltip(|w, cx| LabelTip::new(text::resize_hint()).build(w, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {

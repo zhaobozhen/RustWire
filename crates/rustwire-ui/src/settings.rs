@@ -81,9 +81,9 @@ impl Desktop {
             directories: directory,
             multiple: false,
             prompt: Some(if directory {
-                text::CHOOSE_DIRECTORY.into()
+                text::choose_directory().into()
             } else {
-                text::CHOOSE_DATABASE.into()
+                text::choose_database().into()
             }),
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -141,7 +141,7 @@ impl Desktop {
             return;
         }
         self.settings_scroll.set_offset(Point::default());
-        let task = self.progress(text::CHECKING, cx);
+        let task = self.progress(text::checking(), cx);
         let stop = task.stop.clone();
         let cancelled = stop.clone();
         let work =
@@ -176,32 +176,56 @@ impl Desktop {
             .iter()
             .any(|b| b.key == key && b.withdrawn)
         {
-            self.transfer = Transfer::Problem(text::WITHDRAWN.into());
+            self.transfer = Transfer::Problem(text::withdrawn().into());
             cx.notify();
             return;
         }
         let root = self.library.root.clone();
         let output = library::batch_path(&root, &key);
-        let task = self.progress(text::WRITING, cx);
+        let task = self.progress(text::writing(), cx);
         let stop = task.stop.clone();
         let cancelled = stop.clone();
         let work = cx.background_spawn(async move {
-            anyhow::ensure!(!root.as_os_str().is_empty(), text::UNAVAILABLE);
+            anyhow::ensure!(!root.as_os_str().is_empty(), text::unavailable());
             std::fs::create_dir_all(&root)?;
-            preview.publish(&output, &stop, |n, t| task.report(n, t))
+            let report = preview.report();
+            let totals = (
+                report.start,
+                report.end,
+                report.rows,
+                report.received,
+                report.sent,
+            );
+            let existing = output.try_exists()?;
+            let summary = preview.publish(&output, &stop, |n, t| task.report(n, t))?;
+            Ok::<_, anyhow::Error>((summary, totals, existing))
         });
         cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |s, w, cx| {
                 match result {
-                    Ok(report) => {
-                        s.transfer = Transfer::Complete(report);
-                        s.toast(text::VERIFIED, cx);
+                    Ok((report, (start, end, rows, rx, tx), existing)) => {
+                        let display = if crate::strings::english() {
+                            let status = if existing {
+                                "Already imported. No new rows added."
+                            } else {
+                                "Import verified."
+                            };
+                            format!(
+                                "{status} {} · {}",
+                                common::range(stamp(start), stamp(end)),
+                                text::dedup_totals(count(rows), size_label(rx), size_label(tx))
+                            )
+                        } else {
+                            report
+                        };
+                        s.transfer = Transfer::Complete(display);
+                        s.toast(text::verified(), cx);
                         s.load_library(Some(s.library.root.clone()), Some(key), w, cx)
                     }
                     Err(e) => {
                         s.transfer = Transfer::Problem(if cancelled.load(Ordering::Relaxed) {
-                            text::PAUSED.into()
+                            text::paused().into()
                         } else {
                             text::publish_failed(e)
                         })
@@ -229,9 +253,9 @@ impl Desktop {
                     Ok(()) => {
                         s.transfer = Transfer::Complete(
                             if restore {
-                                text::RESTORED
+                                text::restored()
                             } else {
-                                text::WITHDRAWN_DONE
+                                text::withdrawn_done()
                             }
                             .into(),
                         );
@@ -252,35 +276,39 @@ impl Desktop {
             row()
                 .gap(px(8.))
                 .child(icon(I::Database, 16.).text_color(p.accent))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(text::PREVIEW)),
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text::preview()),
+                ),
         );
         let estimated = (r.rows as f64 * 150. + preview.source_bytes() as f64 * 0.1).max(256000.);
         for (label, v) in [
-            (text::RANGE, common::range(stamp(r.start), stamp(r.end))),
+            (text::range(), common::range(stamp(r.start), stamp(r.end))),
             (
-                text::SHARDS,
+                text::shards(),
                 text::shard_count(r.shards[0], r.shards[1], r.shards[2]),
             ),
             (
-                text::DEDUPLICATED,
+                text::deduplicated(),
                 text::dedup_totals(count(r.rows), size_label(r.received), size_label(r.sent)),
             ),
             (
-                text::OVERLAP,
+                text::overlap(),
                 text::overlap_totals(count(r.matched), count(r.finer_wins), count(r.coarser_wins)),
             ),
             (
-                text::FILES,
+                text::files(),
                 text::file_totals(
                     if r.verified_files > 0 {
                         text::manifest(r.verified_files)
                     } else {
-                        text::NO_MANIFEST.to_owned()
+                        text::no_manifest().to_owned()
                     },
                     r.orphan_files,
                 ),
             ),
-            (text::SPACE, text::estimate(amount(estimated))),
+            (text::space(), text::estimate(amount(estimated))),
         ] {
             panel = panel.child(
                 row()
@@ -289,7 +317,7 @@ impl Desktop {
             );
         }
         if !preview.has_metadata() {
-            panel = panel.child(label(text::SINGLE_PART, p.warning))
+            panel = panel.child(label(text::single_part(), p.warning))
         }
         let exists = self
             .library
@@ -302,15 +330,15 @@ impl Desktop {
                 .child(
                     p.primary("commit-import")
                         .child(if exists {
-                            text::VERIFY_OPEN
+                            text::verify_open()
                         } else {
-                            text::CONFIRM_IMPORT
+                            text::confirm_import()
                         })
                         .on_click(cx.listener(|s, _, w, cx| s.publish(w, cx))),
                 )
                 .child(
                     p.button("cancel-preview", false)
-                        .child(common::CANCEL)
+                        .child(common::cancel())
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.clear_job(cx);
                             cx.notify()
@@ -341,9 +369,9 @@ impl Desktop {
                             .child(
                                 p.button("pause", false)
                                     .child(if cancelled {
-                                        text::STOPPING
+                                        text::stopping()
                                     } else {
-                                        common::CANCEL
+                                        common::cancel()
                                     })
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.transfer.stop();
@@ -386,7 +414,7 @@ impl Desktop {
                                 .text_size(px(13.))
                                 .child(text.clone()),
                         )
-                        .child(p.glyph("dismiss", I::X, text::DISMISS, false).on_click(
+                        .child(p.glyph("dismiss", I::X, text::dismiss(), false).on_click(
                             cx.listener(|s, _, _, cx| {
                                 s.clear_job(cx);
                                 cx.notify()
@@ -399,23 +427,22 @@ impl Desktop {
                 body = body
                     .child(div().child(text::withdraw_prompt(date(b.bounds.0), date(b.bounds.1))))
                     .when(self.cloud.publishing(), |s| {
-                        s.child(
-                            div()
-                                .text_color(p.warning)
-                                .child("撤销会更新下次发布的历史，旧密文不会自动删除。"),
-                        )
+                        s.child(div().text_color(p.warning).child(crate::strings::choose(
+                            "撤销会更新下次发布的历史，旧密文不会自动删除。",
+                            "Removal updates the next sync. Old encrypted data is not deleted.",
+                        )))
                     })
                     .child(
                         row()
                             .gap(px(8.))
                             .child(
                                 p.button("withdraw", true)
-                                    .child(text::CONFIRM_WITHDRAW)
+                                    .child(text::confirm_withdraw())
                                     .on_click(cx.listener(move |s, _, w, cx| {
                                         s.toggle_batch(batch.clone(), w, cx)
                                     })),
                             )
-                            .child(p.button("leave", false).child(text::KEEP).on_click(
+                            .child(p.button("leave", false).child(text::keep()).on_click(
                                 cx.listener(|s, _, _, cx| {
                                     s.clear_job(cx);
                                     cx.notify()
@@ -435,11 +462,11 @@ impl Desktop {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(15.))
-                    .child(text::GLASSWIRE),
+                    .child(text::glasswire()),
             )
             .child(fill_space())
             .child(
-                p.glyph("close-import", I::X, common::CLOSE_DETAIL, false)
+                p.glyph("close-import", I::X, common::close_detail(), false)
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.clear_job(cx);
                         cx.notify();
@@ -451,15 +478,15 @@ impl Desktop {
             .child(
                 p.primary("pick-dir")
                     .child(icon(I::FolderOpen, 16.))
-                    .child(text::CHOOSE_FOLDER)
+                    .child(text::choose_folder())
                     .on_click(cx.listener(|s, _, w, cx| s.choose(true, w, cx))),
             )
             .child(
                 p.secondary("pick-file")
-                    .child(text::CHOOSE_FILE)
+                    .child(text::choose_file())
                     .on_click(cx.listener(|s, _, w, cx| s.choose(false, w, cx))),
             )
-            .when(width > 770., |s| s.child(label(text::DROP_HINT, p.muted)));
+            .when(width > 770., |s| s.child(label(text::drop_hint(), p.muted)));
         let mut source = p
             .panel()
             .flex()
@@ -473,7 +500,7 @@ impl Desktop {
         ) {
             source = source
                 .child(title)
-                .child(div().text_color(p.muted).child(text::SOURCE_HINT))
+                .child(div().text_color(p.muted).child(text::source_hint()))
                 .child(actions);
         }
         if !matches!(self.transfer, Transfer::Import) {
@@ -511,11 +538,11 @@ impl Desktop {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(15.))
-                            .child(text::LOCAL_LIBRARY),
+                            .child(text::local_library()),
                     )
                     .child(fill_space())
                     .child(
-                        p.glyph("refresh", I::RefreshCw, text::RELOAD_BATCHES, false)
+                        p.glyph("refresh", I::RefreshCw, text::reload_batches(), false)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 if !s.transfer.working() {
                                     s.load_library(
@@ -530,7 +557,7 @@ impl Desktop {
                     ),
             );
         if self.library.batches.is_empty() {
-            list = list.child(label(text::EMPTY_LIBRARY, p.muted))
+            list = list.child(label(text::empty_library(), p.muted))
         }
         for (i, b) in self.library.batches.iter().enumerate() {
             let toggle = b.clone();
@@ -547,7 +574,7 @@ impl Desktop {
                     .when(!b.withdrawn, |s| {
                         if let crate::monitor::Origin::Archive(file) = b.origin.clone() {
                             s.child(
-                                p.glyph(("copy-archive", i), I::Download, text::SAVE_COPY, false)
+                                p.glyph(("copy-archive", i), I::Download, text::save_copy(), false)
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.export_archive(file.clone(), cx)
                                     })),
@@ -559,9 +586,9 @@ impl Desktop {
                     .child(
                         p.button(("toggle", i), false)
                             .child(if b.withdrawn {
-                                common::RESTORE
+                                common::restore()
                             } else {
-                                common::WITHDRAW
+                                common::withdraw()
                             })
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 if busy {
@@ -587,10 +614,10 @@ impl Desktop {
                 .gap(px(6.))
                 .child(label(path.clone(), p.muted).truncate().flex_1())
                 .child(
-                    p.glyph("copy-location", I::Copy, text::COPY_DIRECTORY, false)
+                    p.glyph("copy-location", I::Copy, text::copy_directory(), false)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            s.toast(common::COPIED, cx);
+                            s.toast(common::copied(), cx);
                             cx.notify()
                         })),
                 ),
@@ -606,10 +633,10 @@ impl Desktop {
                 div()
                     .pl(px(6.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(text::APPEARANCE),
+                    .child(text::appearance()),
             )
             .child(fill_space());
-        for (i, title) in [text::SYSTEM, text::LIGHT, text::DARK]
+        for (i, title) in [text::system(), text::light(), text::dark()]
             .into_iter()
             .enumerate()
         {
@@ -622,9 +649,9 @@ impl Desktop {
         }
         let login = &self.autostart;
         let hint = if login.busy {
-            text::LOGIN_WORKING
+            text::login_working()
         } else {
-            login.notice.unwrap_or(text::LOGIN_HINT)
+            login.notice.unwrap_or(text::login_hint())
         };
         let autostart = row()
             .h(px(30.))
@@ -634,7 +661,7 @@ impl Desktop {
                 div()
                     .pl(px(6.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(text::AUTOSTART),
+                    .child(text::autostart()),
             )
             .child(
                 label(
@@ -653,7 +680,7 @@ impl Desktop {
             .when_some(login.enabled, |line, enabled| {
                 line.child(
                     Switch::new("login-start")
-                        .accessibility_label(text::AUTOSTART)
+                        .accessibility_label(text::autostart())
                         .checked(enabled)
                         .disabled(login.busy)
                         .on_change(cx.listener(|s, enabled: &bool, _, cx| {
@@ -663,98 +690,124 @@ impl Desktop {
             })
             .when(login.enabled.is_none() && !login.busy, |line| {
                 line.child(
-                    p.glyph("login-retry", I::RefreshCw, common::REFRESH, false)
+                    p.glyph("login-retry", I::RefreshCw, common::refresh(), false)
                         .on_click(cx.listener(|s, _, _, cx| s.sync_autostart(None, cx))),
                 )
             });
-        let display =
-            p.panel()
-                .flex()
-                .flex_col()
-                .p(px(18.))
-                .gap(px(10.))
-                .flex_shrink_0()
-                .child(autostart)
-                .child(p.line())
-                .child(appearance)
-                .child(p.line())
-                .child({
-                    use crate::strings::chart;
-                    row()
-                        .gap(px(4.))
-                        .child(icon(I::ChartSpline, 18.).text_color(p.accent))
-                        .child(div().pl(px(6.)).child(chart::STYLE))
-                        .when(width > 800., |line| {
-                            line.child(label(chart::SMOOTHING_HINT, p.muted).ml(px(8.)))
-                        })
-                        .child(fill_space())
-                        .children([chart::SMOOTH, chart::RAW].into_iter().enumerate().map(
-                            |(i, title)| {
-                                let raw = i == 1;
-                                let active = self.prefs.raw_curve == raw;
-                                let ink = if active { p.accent } else { p.muted };
-                                p.button(("curve-style", i), active)
-                                    .child(curve_preview(!raw, ink))
-                                    .child(title)
+        let display = p
+            .panel()
+            .flex()
+            .flex_col()
+            .p(px(18.))
+            .gap(px(10.))
+            .flex_shrink_0()
+            .child(autostart)
+            .child(p.line())
+            .child(appearance)
+            .child(p.line())
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(icon(I::Globe, 18.).text_color(p.accent))
+                    .child(
+                        div()
+                            .pl(px(4.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(text::language()),
+                    )
+                    .child(fill_space())
+                    .children([(false, "简体中文"), (true, "English")].into_iter().map(
+                        |(english, name)| {
+                            p.button(
+                                ("language", usize::from(english)),
+                                self.prefs.english == english,
+                            )
+                            .aria_label(name)
+                            .child(name)
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.set_language(english, w, cx)),
+                            )
+                        },
+                    )),
+            )
+            .child(p.line())
+            .child({
+                use crate::strings::chart;
+                row()
+                    .gap(px(4.))
+                    .child(icon(I::ChartSpline, 18.).text_color(p.accent))
+                    .child(div().pl(px(6.)).child(chart::style()))
+                    .when(width > 800., |line| {
+                        line.child(label(chart::smoothing_hint(), p.muted).ml(px(8.)))
+                    })
+                    .child(fill_space())
+                    .children([chart::smooth(), chart::raw()].into_iter().enumerate().map(
+                        |(i, title)| {
+                            let raw = i == 1;
+                            let active = self.prefs.raw_curve == raw;
+                            let ink = if active { p.accent } else { p.muted };
+                            p.button(("curve-style", i), active)
+                                .child(curve_preview(!raw, ink))
+                                .child(title)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.prefs.raw_curve != raw {
+                                        s.prefs.raw_curve = raw;
+                                        s.save(cx);
+                                        cx.notify();
+                                    }
+                                }))
+                        },
+                    ))
+            })
+            .child(p.line())
+            .child(
+                row()
+                    .gap(px(4.))
+                    .child(icon(I::Activity, 18.).text_color(p.accent))
+                    .child(div().pl(px(6.)).child(text::motion()))
+                    .when(width > 800., |line| {
+                        line.child(label(text::motion_hint(), p.muted).ml(px(8.)))
+                    })
+                    .child(fill_space())
+                    .children(
+                        [text::system(), text::motion_off()]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                let off = i == 1;
+                                p.button(("motion", i), self.prefs.reduce_motion == off)
+                                    .child(name)
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        if s.prefs.raw_curve != raw {
-                                            s.prefs.raw_curve = raw;
+                                        if s.prefs.reduce_motion != off {
+                                            s.prefs.reduce_motion = off;
+                                            s.sync_motion_preference(cx);
                                             s.save(cx);
                                             cx.notify();
                                         }
                                     }))
-                            },
-                        ))
-                })
-                .child(p.line())
-                .child(
-                    row()
-                        .gap(px(4.))
-                        .child(icon(I::Activity, 18.).text_color(p.accent))
-                        .child(div().pl(px(6.)).child(text::MOTION))
-                        .when(width > 800., |line| {
-                            line.child(label(text::MOTION_HINT, p.muted).ml(px(8.)))
-                        })
-                        .child(fill_space())
-                        .children(
-                            [text::SYSTEM, text::MOTION_OFF]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, name)| {
-                                    let off = i == 1;
-                                    p.button(("motion", i), self.prefs.reduce_motion == off)
-                                        .child(name)
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            if s.prefs.reduce_motion != off {
-                                                s.prefs.reduce_motion = off;
-                                                s.sync_motion_preference(cx);
-                                                s.save(cx);
-                                                cx.notify();
-                                            }
-                                        }))
-                                }),
-                        ),
-                )
-                .child(p.line())
-                .child(
-                    row()
-                        .gap(px(4.))
-                        .child(icon(I::PanelLeft, 18.).text_color(p.accent))
-                        .child(div().pl(px(6.)).child(text::NAVIGATION))
-                        .when(width <= 826., |s| s.child(label(text::NARROW, p.muted)))
-                        .child(fill_space())
-                        .children([text::TOP, text::SIDE].into_iter().enumerate().map(
-                            |(i, name)| {
-                                p.button(("nav-place", i), self.prefs.side == (i == 1))
-                                    .child(name)
-                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                        if s.prefs.side != (i == 1) {
-                                            s.toggle_side(w, cx)
-                                        }
-                                    }))
-                            },
-                        )),
-                );
+                            }),
+                    ),
+            )
+            .child(p.line())
+            .child(
+                row()
+                    .gap(px(4.))
+                    .child(icon(I::PanelLeft, 18.).text_color(p.accent))
+                    .child(div().pl(px(6.)).child(text::navigation()))
+                    .when(width <= 826., |s| s.child(label(text::narrow(), p.muted)))
+                    .child(fill_space())
+                    .children([text::top(), text::side()].into_iter().enumerate().map(
+                        |(i, name)| {
+                            p.button(("nav-place", i), self.prefs.side == (i == 1))
+                                .child(name)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    if s.prefs.side != (i == 1) {
+                                        s.toggle_side(w, cx)
+                                    }
+                                }))
+                        },
+                    )),
+            );
         let heading = row()
             .gap(px(10.))
             .child(
@@ -763,9 +816,9 @@ impl Desktop {
                     .line_height(px(32.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if empty {
-                        text::WELCOME
+                        text::welcome()
                     } else {
-                        common::SETTINGS
+                        common::settings()
                     }),
             )
             .child(fill_space())
@@ -773,7 +826,7 @@ impl Desktop {
                 s.child(
                     p.secondary("cloud-settings")
                         .child(icon(I::Cloud, 15.))
-                        .child("历史同步")
+                        .child(crate::strings::choose("历史同步", "History sync"))
                         .on_click(cx.listener(|s, _, w, cx| s.open_cloud(w, cx))),
                 )
             })
@@ -781,7 +834,7 @@ impl Desktop {
                 s.child(
                     p.secondary("import-history")
                         .child(icon(I::FolderOpen, 15.))
-                        .child(text::IMPORT)
+                        .child(text::import())
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.settings_scroll.set_offset(Point::default());
                             s.transfer = Transfer::Import;
@@ -793,7 +846,7 @@ impl Desktop {
                 s.child(
                     p.button("return-history", false)
                         .child(icon(I::ArrowLeft, 15.))
-                        .child(text::BACK_TO_HISTORY)
+                        .child(text::back_to_history())
                         .on_click(cx.listener(|s, _, w, cx| s.change_page(Page::History, w, cx))),
                 )
             });
@@ -819,7 +872,7 @@ impl Desktop {
                     div()
                         .text_size(px(12.))
                         .text_color(p.muted)
-                        .child(crate::SHORTCUT_HELP),
+                        .child(crate::shortcut_help()),
                 )
         };
         p.scroll_column(

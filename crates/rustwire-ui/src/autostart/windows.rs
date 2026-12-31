@@ -13,7 +13,7 @@ fn command(exe: &Path) -> Result<Vec<u16>> {
     // the path of a backup that was opened from Explorer.
     let path = exe.as_os_str().encode_wide();
     if !exe.is_absolute() || path.clone().any(|c| matches!(c, 0 | 34)) {
-        return Err(text::LOGIN_PATH);
+        return Err(text::login_path());
     }
     let value: Vec<_> = std::iter::once(34)
         .chain(path)
@@ -21,13 +21,13 @@ fn command(exe: &Path) -> Result<Vec<u16>> {
         .chain([0])
         .collect();
     if value.len() > 261 {
-        return Err(text::LOGIN_PATH);
+        return Err(text::login_path());
     }
     Ok(value)
 }
 
 pub(super) fn sync(request: Option<bool>) -> Result<bool> {
-    let exe = std::env::current_exe().map_err(|_| text::LOGIN_PATH)?;
+    let exe = std::env::current_exe().map_err(|_| text::login_path())?;
     let value = command(&exe)?;
     // SAFETY: RUN is a fixed nul-terminated registry subkey.
     unsafe { update(RUN, &value, request) }
@@ -59,8 +59,8 @@ unsafe fn update(key: PCWSTR, expected: &[u16], request: Option<bool>) -> Result
             }
             // Another installation or value type owns this name. Don't
             // overwrite or delete it even if the UI has stale state.
-            ERROR_SUCCESS | ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE => Err(text::LOGIN_CONFLICT),
-            _ => Err(text::LOGIN_READ_ERROR),
+            ERROR_SUCCESS | ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE => Err(text::login_conflict()),
+            _ => Err(text::login_read_error()),
         }
     };
     let current = read()?;
@@ -83,7 +83,7 @@ unsafe fn update(key: PCWSTR, expected: &[u16], request: Option<bool>) -> Result
         }
     };
     if status != ERROR_SUCCESS {
-        return Err(text::LOGIN_WRITE_ERROR);
+        return Err(text::login_write_error());
     }
     read()
 }
@@ -135,8 +135,8 @@ mod tests {
         let apply = |cmd: &[u16], request| unsafe { update(key.0.as_ptr(), cmd, request) };
         assert_eq!(apply(&original, None), Ok(false));
         assert_eq!(apply(&original, Some(true)), Ok(true));
-        assert_eq!(apply(&other, Some(false)), Err(text::LOGIN_CONFLICT));
-        assert_eq!(apply(&other, Some(true)), Err(text::LOGIN_CONFLICT));
+        assert_eq!(apply(&other, Some(false)), Err(text::login_conflict()));
+        assert_eq!(apply(&other, Some(true)), Err(text::login_conflict()));
         assert_eq!(apply(&original, None), Ok(true));
         assert_eq!(apply(&original, Some(false)), Ok(false));
         assert_eq!(apply(&original, None), Ok(false));

@@ -12,6 +12,7 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub observation_off: bool,
     pub theme: usize,
+    pub english: bool,
     pub side: bool,
     pub connections: crate::connections::Options,
     pub layout: crate::navigation::Layout,
@@ -40,23 +41,23 @@ pub struct Library {
 }
 fn default_path() -> Result<PathBuf> {
     let exe = env::current_exe()?;
-    let neighbor = exe.parent().context(text::EXE_MISSING)?.join("Library");
+    let neighbor = exe.parent().context(text::exe_missing())?.join("Library");
     if neighbor.is_dir() {
         return Ok(neighbor);
     }
     #[cfg(windows)]
-    let local = PathBuf::from(env::var_os("LOCALAPPDATA").context(text::DATA_DIR_MISSING)?);
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").context(text::data_dir_missing())?);
     #[cfg(target_os = "macos")]
     let local = env::var_os("HOME")
         .map(PathBuf::from)
-        .context(crate::strings::macos::HOME_MISSING)?
+        .context(crate::strings::macos::home_missing())?
         .join("Library")
         .join("Application Support");
     #[cfg(not(any(windows, target_os = "macos")))]
     let local = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .context(text::DATA_DIR_MISSING)?;
+        .context(text::data_dir_missing())?;
     Ok(local.join("RustWire").join("Library"))
 }
 
@@ -79,6 +80,7 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
         if let Ok(s) = fs::read_to_string(root.join("rustwire.ini")) {
             for line in s.lines() {
                 match line.split_once('=') {
+                    Some(("language", v)) => settings.english = v == "en",
                     Some(("appearance", v)) => {
                         settings.theme = v.parse::<usize>().unwrap_or(0).min(2)
                     }
@@ -170,10 +172,11 @@ pub fn read(root: Option<PathBuf>) -> Result<(Library, Settings)> {
 pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
     fs::create_dir_all(root)?;
     let path = root.join("rustwire.ini");
-    ensure!(!path.is_symlink(), text::SETTINGS_LINK);
+    ensure!(!path.is_symlink(), text::settings_link());
     let text = format!(
-        "appearance={}\nraw_curve={}\nreduce_motion={}\nobservation_off={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\nnotify={}\npolicy={}\n",
+        "appearance={}\nlanguage={}\nraw_curve={}\nreduce_motion={}\nobservation_off={}\nside={}\ngroup_sockets={}\nhide_unowned={}\nopen_groups={}\ntopmost={}\nside_open={}\nside_width={}\nchart_share={}\nnotify={}\npolicy={}\n",
         prefs.theme,
+        if prefs.english { "en" } else { "zh-CN" },
         usize::from(prefs.raw_curve),
         usize::from(prefs.reduce_motion),
         usize::from(prefs.observation_off),
@@ -199,7 +202,7 @@ pub fn save(root: &Path, prefs: &Settings) -> Result<()> {
 /// Withdraw without removing any records. Only a file owned by this library is eligible.
 pub fn toggle(batch: &Batch) -> Result<()> {
     let crate::monitor::Origin::Archive(path) = &batch.origin else {
-        anyhow::bail!(text::SERVICE_BATCH)
+        anyhow::bail!(text::service_batch())
     };
     let new = path.with_extension(if batch.withdrawn {
         "sqlite"
@@ -208,14 +211,14 @@ pub fn toggle(batch: &Batch) -> Result<()> {
     });
     ensure!(
         path.is_file() && !path.is_symlink() && valid_key(&batch.key),
-        text::INVALID
+        text::invalid()
     );
-    ensure!(!new.try_exists()?, text::DUPLICATE);
+    ensure!(!new.try_exists()?, text::duplicate());
     ensure!(
         query::identity(path)? == (batch.key.clone(), batch.bounds),
-        text::CHANGED
+        text::changed()
     );
-    fs::rename(path, new).context(text::IN_USE)?;
+    fs::rename(path, new).context(text::in_use())?;
     Ok(())
 }
 
@@ -228,6 +231,7 @@ mod tests {
         let root = tmp.path().join("Library");
         let mut s = Settings {
             theme: 2,
+            english: true,
             observation_off: true,
             raw_curve: true,
             reduce_motion: true,
@@ -247,6 +251,7 @@ mod tests {
         let (lib, old) = read(Some(root.clone())).unwrap();
         assert!(
             lib.batches.is_empty()
+                && old.english
                 && old.side
                 && old.observation_off
                 && old.raw_curve
@@ -258,6 +263,11 @@ mod tests {
         save(&root, &s).unwrap();
         let (_, new) = read(Some(root.clone())).unwrap();
         assert_eq!(new.theme, 2);
+        assert!(new.english);
+        for value in ["", "language=fr\n", "language=zh-CN\n"] {
+            fs::write(root.join("rustwire.ini"), value).unwrap();
+            assert!(!read(Some(root.clone())).unwrap().1.english);
+        }
         assert!(!new.side);
         assert_eq!(fs::read(path).unwrap(), b"keep");
         fs::write(

@@ -24,7 +24,7 @@ impl HostLabel {
     pub fn subtitle(&self) -> SharedString {
         self.domain
             .clone()
-            .unwrap_or_else(|| text::NO_DOMAIN.into())
+            .unwrap_or_else(|| text::no_domain().into())
     }
 
     pub fn for_entry(source: &Origin, entry: &Entry, needle: &str) -> Self {
@@ -113,11 +113,17 @@ pub enum Region {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Country {
     pub code: &'static str,
-    pub name: SharedString,
+    names: [SharedString; 2],
     pub flag: Option<Arc<Image>>,
 }
 
-fn flag_svg(code: &str) -> Option<&'static str> {
+impl Country {
+    pub fn name(&self) -> &SharedString {
+        &self.names[usize::from(crate::strings::english())]
+    }
+}
+
+fn region_assets(code: &str) -> Option<(&'static str, [&'static str; 2])> {
     include!(concat!(env!("OUT_DIR"), "/flags.rs"))
 }
 
@@ -133,12 +139,12 @@ fn entry_ip(source: &Origin, entry: &Entry) -> Option<IpAddr> {
 impl Region {
     pub fn name(self) -> SharedString {
         match self {
-            Self::Country(c) => c.name.clone(),
-            Self::Lan => text::LAN.into(),
-            Self::Loopback => text::LOOPBACK.into(),
-            Self::Shared => text::SHARED.into(),
-            Self::Reserved => text::RESERVED.into(),
-            Self::Unknown => common::UNKNOWN.into(),
+            Self::Country(c) => c.name().clone(),
+            Self::Lan => text::lan().into(),
+            Self::Loopback => text::loopback().into(),
+            Self::Shared => text::shared().into(),
+            Self::Reserved => text::reserved().into(),
+            Self::Unknown => common::unknown().into(),
         }
     }
 
@@ -203,7 +209,8 @@ fn country(code: &'static str) -> Option<&'static Country> {
     }
     let index = usize::from(a - b'A') * 26 + usize::from(b - b'A');
     Some(LABELS[index].get_or_init(|| {
-        let flag = flag_svg(code).map(|svg| {
+        let assets = region_assets(code);
+        let flag = assets.map(|(svg, _)| {
             // Retain the viewBox, but let GPUI decode at icon size, not 640×480.
             let svg = svg.replacen("<svg ", r#"<svg width="20" height="15" "#, 1);
             Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
@@ -211,42 +218,11 @@ fn country(code: &'static str) -> Option<&'static Country> {
         Country {
             code,
             flag,
-            name: localized(code)
-                .filter(|name| !name.is_empty())
-                .map_or_else(|| code.into(), Into::into),
+            names: assets
+                .map_or([code, code], |(_, names)| names)
+                .map(SharedString::from),
         }
     }))
-}
-
-#[cfg(target_os = "macos")]
-fn localized(code: &str) -> Option<String> {
-    use objc2_foundation::{NSLocale, NSString};
-    objc2::rc::autoreleasepool(|_| {
-        let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str("zh-Hans"));
-        locale
-            .localizedStringForCountryCode(&NSString::from_str(code))
-            .map(|value| value.to_string())
-    })
-}
-
-#[cfg(windows)]
-fn localized(code: &str) -> Option<String> {
-    use windows_sys::Win32::Globalization::{GEO_FRIENDLYNAME, GetGeoInfoEx};
-    let tag: Vec<_> = code.encode_utf16().chain([0]).collect();
-    let mut out = [0u16; 128];
-    // SAFETY: tag is a terminated ISO code. The writable length is in UTF-16 units.
-    let len = unsafe {
-        GetGeoInfoEx(
-            tag.as_ptr(),
-            GEO_FRIENDLYNAME,
-            out.as_mut_ptr(),
-            out.len() as i32,
-        )
-    };
-    if len <= 1 {
-        return None;
-    }
-    String::from_utf16(&out[..len as usize - 1]).ok()
 }
 
 #[cfg(test)]
@@ -303,9 +279,9 @@ mod tests {
         };
         assert_eq!(us.code, "US");
         assert_eq!(us.flag.as_ref().unwrap().format, ImageFormat::Svg);
-        assert!(flag_svg("US").unwrap().contains("flag-icons-us"));
-        #[cfg(target_os = "macos")]
-        assert_eq!(us.name.as_ref(), "美国");
+        assert!(region_assets("US").unwrap().0.contains("flag-icons-us"));
+        assert_eq!(us.names[0].as_ref(), "美国");
+        assert!(us.names[1].starts_with("United States"));
         assert!(matches!(lookup("2001:4860:4860::8888"), Region::Country(_)));
         assert!(country("AAx").is_none() && country("uS").is_none());
         assert!(std::ptr::eq(us, country("US").unwrap()));
@@ -335,7 +311,7 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 250);
-        assert!(flag_svg("ZZ").is_none());
+        assert!(region_assets("ZZ").is_none());
     }
 
     #[test]

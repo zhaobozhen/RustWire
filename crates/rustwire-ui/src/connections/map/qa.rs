@@ -113,7 +113,7 @@ pub(crate) fn fixtures(s: &mut Desktop, w: &mut Window, cx: &mut Context<Desktop
     }
     if scene == "world-fault" {
         model.replace(Snapshot::default(), false);
-        model.fault = Some(crate::strings::connections::NOT_UPDATED);
+        model.fault = Some(crate::strings::connections::not_updated());
     }
     cx.set_reduce_motion(scene == "world-static");
     s.show_map(true, w, cx);

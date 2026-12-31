@@ -11,9 +11,8 @@ use gpui::{prelude::*, *};
 use gpui_kit_assets::IconName as I;
 use std::fmt::Display;
 
-const UNKNOWN: &str = text::MISSING;
 fn number<T: Display>(x: Option<T>) -> String {
-    x.map_or_else(|| UNKNOWN.into(), |n| n.to_string())
+    x.map_or_else(|| text::missing().into(), |n| n.to_string())
 }
 fn version(s: &str) -> &str {
     let (v, rc) = s
@@ -27,14 +26,14 @@ fn version(s: &str) -> &str {
     {
         s
     } else {
-        UNKNOWN
+        text::missing()
     }
 }
 impl Monitor {
     fn diagnostic_rows(&self) -> Vec<(&'static str, String)> {
         let s = &self.status;
         let mut rows = vec![(
-            text::DESKTOP,
+            text::desktop(),
             format!(
                 "RustWire {} · {}",
                 env!("CARGO_PKG_VERSION"),
@@ -44,104 +43,111 @@ impl Monitor {
         #[cfg(target_os = "macos")]
         if !self.available {
             let status = if self.stopped {
-                crate::strings::macos::STOPPED
+                crate::strings::macos::stopped()
             } else if !self.fault.is_empty() {
-                text::NO_ADAPTERS
+                text::no_adapters()
             } else if !self.started {
-                text::WAITING
+                text::waiting()
             } else {
-                common::ENABLED
+                common::enabled()
             };
-            rows.push((common::OBSERVATION, status.into()));
+            rows.push((common::observation(), status.into()));
             rows.push((
-                crate::strings::macos::ADAPTER_SAMPLE,
+                crate::strings::macos::adapter_sample(),
                 crate::strings::macos::valid(
                     s.interfaces.iter().filter(|nic| nic.valid).count(),
                     s.interfaces.len(),
                 ),
             ));
             rows.push((
-                common::SNAPSHOT,
+                common::snapshot(),
                 if self.stopped {
-                    crate::strings::macos::STOPPED
+                    crate::strings::macos::stopped()
                 } else if self.record.active() {
-                    crate::strings::macos::RECORDING_CADENCE
+                    crate::strings::macos::recording_cadence()
                 } else {
-                    crate::strings::macos::CONNECTIONS_ONLY
+                    crate::strings::macos::connections_only()
                 }
                 .into(),
             ));
             let last = &self.record.latest;
-            rows.push((crate::strings::macos::HISTORY, self.record.message()));
+            rows.push((crate::strings::macos::history(), self.record.message()));
             if let Some((_, end)) = last.bounds {
-                rows.push((common::LAST_COMMIT, stamp(end)));
+                rows.push((common::last_commit(), stamp(end)));
             }
             if self.record.active() || last.writes != 0 {
                 rows.push((
-                    crate::strings::macos::CURRENT_SESSION,
+                    crate::strings::macos::current_session(),
                     crate::strings::macos::session_totals(last.writes, last.interrupted),
                 ));
             }
             return rows;
         }
         if !self.available {
-            let state = match self.fault.as_str() {
-                common::NOT_INSTALLED
-                | common::SERVICE_STOPPED
-                | common::RESTRICTED
-                | common::SERVICE_INCOMPATIBLE
-                | common::PROTOCOL_INCOMPATIBLE => self.fault.as_str(),
-                _ => common::SERVICE_DISCONNECTED,
+            let state = if [
+                common::not_installed(),
+                common::service_stopped(),
+                common::restricted(),
+                common::service_incompatible(),
+                common::protocol_incompatible(),
+            ]
+            .contains(&self.fault.as_str())
+            {
+                self.fault.as_str()
+            } else {
+                common::service_disconnected()
             };
-            rows.push((common::BACKGROUND_SERVICE, state.to_string()));
+            rows.push((common::background_service(), state.to_string()));
             return rows;
         }
         rows.push((
-            common::BACKGROUND_SERVICE,
+            common::background_service(),
             format!(
                 "{} · {}",
                 version(&s.version),
                 if s.store_error {
-                    text::WRITE_ERROR.into()
+                    text::write_error().into()
                 } else {
-                    s.state.description()
+                    crate::strings::monitor::capture_state(&s.state)
                 }
             ),
         ));
-        rows.push((text::STARTED, stamp(s.service_started)));
+        rows.push((text::started(), stamp(s.service_started)));
         rows.push((
-            common::SAMPLE_PROGRESS,
+            common::sample_progress(),
             text::counts(s.generation, s.stored_rows),
         ));
         rows.push((
-            text::ATTRIBUTION,
+            text::attribution(),
             if s.process_events {
-                text::EVENTS_AND_SNAPSHOT
+                text::events_and_snapshot()
             } else {
-                text::SNAPSHOT_ONLY
+                text::snapshot_only()
             }
             .into(),
         ));
         rows.push((
-            text::DNS_CANDIDATES,
+            text::dns_candidates(),
             if s.dns_available {
-                text::AVAILABLE
+                text::available()
             } else if s.version.starts_with("0.2.") {
-                text::LEGACY_UNSUPPORTED
+                text::legacy_unsupported()
             } else {
-                text::UNAVAILABLE
+                text::unavailable()
             }
             .into(),
         ));
         rows.push((
-            common::LAST_COMMIT,
-            s.committed_at.map(stamp).unwrap_or_else(|| UNKNOWN.into()),
+            common::last_commit(),
+            s.committed_at
+                .map(stamp)
+                .unwrap_or_else(|| text::missing().into()),
         ));
         rows.push((
-            text::QUEUE,
+            text::queue(),
             text::queue_depth(number(s.pending), number(s.unsaved)),
         ));
-        rows.push((text::LOSS, text::drops(s.lost, s.dropped)));
+        rows.push((text::loss(), text::drops(s.lost, s.dropped)));
         rows
     }
     fn summary(&self) -> String {
@@ -180,9 +186,12 @@ impl Desktop {
         let rows = {
             use crate::strings::macos;
             let mut rows = rows;
-            rows.push((macos::SAMPLE_LIMIT, macos::SNAPSHOT_LIMIT.into()));
+            rows.push((macos::sample_limit(), macos::snapshot_limit().into()));
             if self.is_native() && !self.view.gaps.is_empty() {
-                rows.push((macos::SELECTION_GAPS, macos::missing(self.view.gaps.len())));
+                rows.push((
+                    macos::selection_gaps(),
+                    macos::missing(self.view.gaps.len()),
+                ));
             }
             rows
         };
@@ -198,15 +207,15 @@ impl Desktop {
             row()
                 .gap(px(8.))
                 .mt(px(4.))
-                .child(label(text::PRIVACY, p.muted))
+                .child(label(text::privacy(), p.muted))
                 .child(fill_space())
                 .child(
                     p.button("copy-health", false)
                         .child(icon(I::Copy, 14.))
-                        .child(text::COPY)
+                        .child(text::copy())
                         .on_click(cx.listener(|s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(s.monitor.summary()));
-                            s.toast(text::COPIED, cx);
+                            s.toast(text::copied(), cx);
                         })),
                 ),
         )
@@ -215,7 +224,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Monitor, UNKNOWN, version};
+    use super::{Monitor, text, version};
     use rustwire_core::{Interface, Status};
     #[test]
     fn clipboard_summary_does_not_include_unstructured_or_missing_fields() {
@@ -242,7 +251,7 @@ mod tests {
         m.fault = "error: private-window-data".into();
         assert!(!m.summary().contains("private-window-data"));
         assert_eq!(version("1.0.0-rc.12"), "1.0.0-rc.12");
-        assert_eq!(version("1.0.1\nsecret"), UNKNOWN);
-        assert_eq!(version("192.0.2.1"), UNKNOWN);
+        assert_eq!(version("1.0.1\nsecret"), text::missing());
+        assert_eq!(version("192.0.2.1"), text::missing());
     }
 }

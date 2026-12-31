@@ -105,10 +105,15 @@ impl Desktop {
         let remote = conn
             .key
             .remote
-            .map_or_else(|| common::NO_PEER.into(), |addr| addr.to_string());
+            .map_or_else(|| common::no_peer().into(), |addr| addr.to_string());
         let detail = text::socket_detail(&protocol, &remote);
         let tag = crate::endpoints::remote(conn.key.remote);
-        let tip = text::socket_tip(conn.app_name(), conn.app.pid, &detail, conn.status());
+        let tip = text::socket_tip(
+            crate::strings::metadata(conn.app_name()),
+            conn.app.pid,
+            &detail,
+            crate::strings::connections::status(conn.status()),
+        );
         let tip = if let Some(tag) = tag {
             tag.tip(&tip)
         } else {
@@ -144,7 +149,7 @@ impl Desktop {
                                     .font_weight(FontWeight::MEDIUM)
                                     .line_height(px(18.))
                                     .truncate()
-                                    .child(conn.app_name().to_owned()),
+                                    .child(crate::strings::metadata(conn.app_name()).to_owned()),
                             )
                             .when_some(tag, |row, tag| row.child(tag.badge(p, true)))
                             .when_some(latency, |row, us| {
@@ -171,7 +176,7 @@ impl Desktop {
                     )
                     .into_any_element()
             } else {
-                label(text::UNKNOWN_RATE, p.muted).into_any_element()
+                label(text::unknown_rate(), p.muted).into_any_element()
             })
             .tooltip(move |w, cx| LabelTip::new(tip.clone()).build(w, cx))
             .on_click(cx.listener(move |s, _, w, cx| {
@@ -244,7 +249,7 @@ impl Desktop {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(route.country.name.clone()),
+                    .child(route.country.name().clone()),
             )
             .child(
                 label(
@@ -267,7 +272,7 @@ impl Desktop {
                 },
             )
             .child(
-                p.glyph("pin-region", I::Pin, text::PIN, pinned)
+                p.glyph("pin-region", I::Pin, text::pin(), pinned)
                     .on_click(cx.listener(move |s, _, w, cx| {
                         let map = &mut s.connections.map;
                         map.selected = (!pinned).then_some(key);
@@ -277,7 +282,7 @@ impl Desktop {
                     })),
             )
             .child(
-                p.glyph("close-region", I::X, common::CLOSE_DETAIL, false)
+                p.glyph("close-region", I::X, common::close_detail(), false)
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.connections.map.pin(None);
                         s.focus.focus(w, cx);

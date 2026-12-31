@@ -208,7 +208,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     s.prefs.theme = theme;
                     s.apply_theme(window, cx);
                     if !no_capture(&scene) {
-                        s.accent_note="合成数据".into();
+                        s.accent_note=crate::strings::choose("合成数据","Sample data").into();
                     }
                     match scene.as_str() {
                         "cloud-presets" | "cloud-setup" | "cloud-s3" | "cloud-r2" | "cloud-google" | "cloud-aws" | "cloud-dav" | "cloud-devices" | "cloud-view" | "service-cloud" => {
@@ -221,7 +221,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             let m = &mut s.monitor;
                             m.started = true;
                             if scene == "maintenance-missing" {
-                                m.fault = crate::strings::common::NOT_INSTALLED.into();
+                                m.fault = crate::strings::common::not_installed().into();
                             } else {
                                 m.available = true;
                                 m.status.state = rustwire_core::CaptureState::Active;
@@ -297,7 +297,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                             }
                         }
                         "connections-loading" | "mac-loading" => {
-                            s.accent_note = "合成数据 · 窗口状态".into();
+                            s.accent_note = crate::strings::choose("合成数据 · 窗口状态","Sample window").into();
                             s.page = Page::Connections;
                             s.connections.loading = true;
                         }
@@ -445,11 +445,16 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                         }
                         "hosts" => s.change_page(Page::Hosts, window, cx),
                         "regions" | "region-detail" | "region-search" | "brands" | "brand-detail" | "brand-search" | "endpoints" | "endpoint-host" | "endpoint-search" => {
-                            s.accent_note = "合成数据 · 远端地址".into();
+                            s.accent_note = crate::strings::choose("合成数据 · 远端地址","Sample hosts").into();
                             s.change_page(Page::Hosts, window, cx);
                         }
                         "apps" => s.change_page(Page::Apps, window, cx),
-                        "settings" | "autostart" | "autostart-error" => s.change_page(Page::Settings, window, cx),
+                        "language-en" | "language-zh" => {
+                            s.change_page(Page::Settings,window,cx);
+                            s.set_language(scene=="language-en",window,cx);
+                            s.accent_note=crate::strings::choose("合成数据","Sample data").into();
+                        }
+                        "language-toggle" | "settings" | "autostart" | "autostart-error" => s.change_page(Page::Settings, window, cx),
                         "import-page" => {s.change_page(Page::Settings,window,cx); s.transfer = crate::state::Transfer::Import;}
                         #[cfg(target_os="macos")]
                         "mac-start" | "mac-health" | "mac-keep" | "mac-events" | "mac-stopped" | "mac-views" => {
@@ -466,7 +471,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                         }
                         "error" => {
                             s.begin_custom(window, cx);
-                            s.date_error = "起点应早于终点".into()
+                            s.date_error = crate::strings::time::reversed().into()
                         }
                         "custom" => s.begin_custom(window, cx),
                         #[cfg(target_os = "macos")]
@@ -627,6 +632,29 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     "FAIL adapter selection"
                 }).unwrap();
             }
+            #[cfg(windows)]
+            if scene=="language-toggle" {
+                // 1100x800, isolated sample. Use the actual settings buttons
+                // so a broken click handler cannot pass a formatter test.
+                let mut report=String::new();
+                for (x,english,expected) in [(880.,false,"设置"),(948.,true,"Settings")] {
+                    cx.update(|w,app|{
+                        let position=point(px(x),px(518.));
+                        left(w,app,position,position,1);
+                    }).unwrap();
+                    settle(cx,&entity).await;
+                    let ok=cx.update(|_,app|{
+                        let desktop=entity.read(app);
+                        desktop.prefs.english==english && desktop.page_name(Page::Settings)==expected &&
+                        desktop.view.rx>0 && desktop.page==Page::Settings &&
+                        &*gpui_component::locale()==if english{"en"}else{"zh-CN"}
+                    }).unwrap();
+                    report.push_str(if ok {"PASS "}else{"FAIL "});
+                    report.push_str(expected);
+                    report.push('\n');
+                }
+                std::fs::write(folder.join("tests.log"),report).unwrap();
+            }
             if scene.starts_with("endpoint") {
                 settle(cx, &entity).await;
                 if scene == "endpoint-search" {
@@ -648,7 +676,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                     if scene == "endpoint-search" {
                         return labels.len()==6 && s.view.rows.iter().map(|e| e.rx).sum::<i64>() < s.view.rx;
                     }
-                    let ok = count(Kind::Time)==1 && labels.iter().any(|h| h.endpoint.is_some() && h.subtitle().as_ref()=="无域名")
+                    let ok = count(Kind::Time)==1 && labels.iter().any(|h| h.endpoint.is_some() && h.subtitle().as_ref()==crate::strings::hosts::no_domain())
                         && labels.iter().any(|h| h.endpoint.is_some() && h.service.is_some_and(|v| v.name=="Google"))
                         && labels.iter().any(|h| h.endpoint.is_some() && h.service.is_some_and(|v| v.name=="Cloudflare"))
                         && s.view.rows.iter().map(|e| e.rx).sum::<i64>()==s.view.rx;
@@ -883,7 +911,9 @@ fn region_report(s: &mut Desktop, scene: &str, cx: &mut Context<Desktop>) -> Str
         (
             "explicit no-domain subtitle, no brand for unmapped LAN address",
             rows.iter().zip(labels).any(|(e, h)| {
-                e.name == "192.168.2.11" && h.subtitle().as_ref() == "无域名" && h.service.is_none()
+                e.name == "192.168.2.11"
+                    && h.subtitle().as_ref() == crate::strings::hosts::no_domain()
+                    && h.service.is_none()
             }),
         ),
         (
@@ -1814,7 +1844,15 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             f32::from(b.origin.y + b.size.height) + 39.
         })
         .unwrap();
-    click!(319., y, 1);
+    click!(
+        if crate::strings::english() {
+            280.
+        } else {
+            319.
+        },
+        y,
+        1
+    );
     verify!("open calendar", |s| s.custom);
     if cx.update(|_, cx| entity.read(cx).custom).unwrap() {
         click!(854., 428., 1);

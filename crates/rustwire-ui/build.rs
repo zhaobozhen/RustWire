@@ -12,6 +12,19 @@ fn flag_index() -> String {
     let mut flags: BTreeMap<String, String> =
         serde_json::from_reader(flate2::read::GzDecoder::new(&compressed[..]))
             .expect("invalid flag-icons bundle");
+    println!("cargo:rerun-if-changed=assets/regions.tsv");
+    let mut labels = BTreeMap::new();
+    for line in include_str!("assets/regions.tsv").lines() {
+        let mut fields = line.split('\t');
+        let code = fields.next().unwrap();
+        let zh = fields.next().unwrap();
+        let en = fields.next().unwrap();
+        assert!(fields.next().is_none() && !zh.is_empty() && !en.is_empty());
+        assert!(
+            labels.insert(code, (zh, en)).is_none(),
+            "duplicate region {code}"
+        );
+    }
     let mut index = String::from("match code {\n");
     for line in include_str!("src/connections/map/places.tsv").lines() {
         let code = line.split('\t').next().unwrap();
@@ -19,9 +32,13 @@ fn flag_index() -> String {
             let svg = flags
                 .remove(code)
                 .unwrap_or_else(|| panic!("missing or duplicate flag {code}"));
-            writeln!(index, "{code:?} => Some({svg:?}),").unwrap();
+            let (zh, en) = labels
+                .remove(code)
+                .unwrap_or_else(|| panic!("missing region {code}"));
+            writeln!(index, "{code:?} => Some(({svg:?},[{zh:?},{en:?}])),").unwrap();
         }
     }
+    assert!(labels.is_empty(), "extra region names: {:?}", labels.keys());
     assert!(flags.is_empty(), "unused flags: {:?}", flags.keys());
     index.push_str("_ => None }");
     index

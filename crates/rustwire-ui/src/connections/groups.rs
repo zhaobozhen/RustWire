@@ -275,7 +275,11 @@ impl Desktop {
                     } else {
                         I::ChevronRight
                     },
-                    if g.open { text::COLLAPSE } else { text::EXPAND },
+                    if g.open {
+                        text::collapse()
+                    } else {
+                        text::expand()
+                    },
                     false,
                 )
                 .w(px(24.))
@@ -296,7 +300,7 @@ impl Desktop {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(g.name.clone())
+                    .child(crate::strings::metadata(&g.name).to_owned())
                     .when(!hint.is_empty(), |s| {
                         s.tooltip(move |w, cx| LabelTip::new(hint.clone()).build(w, cx))
                     }),

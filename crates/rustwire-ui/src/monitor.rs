@@ -46,7 +46,7 @@ impl Origin {
             Self::Native { legacy: true } => crate::legacy::query(f, stop),
             Self::Native { legacy: false } => match call(Request::History(f.clone()))? {
                 Reply::History(v) => Ok(v),
-                _ => bail!(text::INVALID_HISTORY),
+                _ => bail!(text::invalid_history()),
             },
         }
     }
@@ -68,7 +68,7 @@ impl Origin {
                         Ok(v)
                     }
                 }
-                _ => bail!(text::INVALID_DETAIL),
+                _ => bail!(text::invalid_detail()),
             },
         }
     }
@@ -76,7 +76,7 @@ impl Origin {
         let check = || -> Result<()> {
             anyhow::ensure!(
                 !stop.load(std::sync::atomic::Ordering::Relaxed),
-                common::QUERY_OUTDATED
+                common::query_outdated()
             );
             Ok(())
         };
@@ -102,7 +102,7 @@ impl Origin {
             )),
             Self::Native { .. } if detailed => match call(Request::Overview)? {
                 Reply::Overview(v) => Ok((v.points, Some(v.runs))),
-                _ => bail!(text::INVALID_OVERVIEW),
+                _ => bail!(text::invalid_overview()),
             },
             Self::Native { .. } => {
                 let history = self.data(
@@ -129,7 +129,7 @@ impl Origin {
                         let matches = runs.iter().map(|s| s.2).sum::<i64>() == history.covered;
                         Ok((history.points, matches.then_some(runs)))
                     }
-                    _ => bail!(text::INVALID_COVERAGE),
+                    _ => bail!(text::invalid_coverage()),
                 }
             }
         }
@@ -161,23 +161,23 @@ impl Monitor {
     }
     pub fn state(&self) -> String {
         if self.status.store_error {
-            text::STORE_ERROR.into()
+            text::store_error().into()
         } else if self.stopped {
-            common::MONITOR_OFF.into()
+            common::monitor_off().into()
         } else if !self.fault.is_empty() {
             self.fault.clone()
         } else if cfg!(target_os = "macos") && !self.available {
             if !self.started && self.status.interfaces.is_empty() {
-                text::READING_ADAPTERS.into()
+                text::reading_adapters().into()
             } else if self.status.interfaces.is_empty() {
-                text::NO_ADAPTERS.into()
+                text::no_adapters().into()
             } else if self.status.interfaces.iter().any(|nic| nic.valid) {
-                text::SAMPLING.into()
+                text::sampling().into()
             } else {
-                text::NEXT_READING.into()
+                text::next_reading().into()
             }
         } else {
-            self.status.state.description()
+            crate::strings::monitor::capture_state(&self.status.state)
         }
     }
     pub fn ok(&self) -> bool {
@@ -190,21 +190,21 @@ impl Monitor {
 }
 fn adapter_label(nic: &rustwire_core::Interface) -> &'static str {
     match nic.name.as_str() {
-        "lo0" => text::LOOPBACK_NAME,
+        "lo0" => text::loopback_name(),
         name if name.starts_with("utun")
             || name.starts_with("ipsec")
             || name.starts_with("ppp") =>
         {
-            text::TUNNEL
+            text::tunnel()
         }
-        _ if nic.physical => text::ADAPTER,
+        _ if nic.physical => text::adapter(),
         name if name.starts_with("bridge")
             || name.starts_with("vmenet")
             || name.starts_with("vlan") =>
         {
-            text::VIRTUAL_ADAPTER
+            text::virtual_adapter()
         }
-        _ => text::OTHER_ADAPTER,
+        _ => text::other_adapter(),
     }
 }
 fn following(bounds: (i64, i64), current: (i64, i64), preset: i64) -> Option<(i64, i64)> {
@@ -229,9 +229,9 @@ fn sample(_after: u64, local: &mut AdapterMonitor) -> (Status, String) {
         Ok(interfaces) => (interfaces, String::new()),
         Err(error) => {
             let reason = if error.kind() == std::io::ErrorKind::PermissionDenied {
-                crate::strings::macos::DENIED
+                crate::strings::macos::denied()
             } else {
-                crate::strings::macos::RETRY
+                crate::strings::macos::retry()
             };
             (Vec::new(), reason.to_owned())
         }
@@ -262,17 +262,17 @@ fn sample(after: u64, local: &mut AdapterMonitor) -> (Status, String) {
             *local = AdapterMonitor::default();
             return (s, String::new());
         }
-        Ok(_) => common::PROTOCOL_INCOMPATIBLE,
+        Ok(_) => common::protocol_incompatible(),
         Err(e) => {
             if let Some(os) = e.downcast_ref::<std::io::Error>() {
                 match os.raw_os_error() {
-                    Some(1060) => common::NOT_INSTALLED,
-                    Some(5) => common::RESTRICTED,
-                    Some(1062) => common::SERVICE_STOPPED,
-                    _ => common::SERVICE_DISCONNECTED,
+                    Some(1060) => common::not_installed(),
+                    Some(5) => common::restricted(),
+                    Some(1062) => common::service_stopped(),
+                    _ => common::service_disconnected(),
                 }
             } else {
-                common::SERVICE_INCOMPATIBLE
+                common::service_incompatible()
             }
         }
     };
@@ -400,7 +400,7 @@ impl Desktop {
                 format!(
                     "RustWire  {}",
                     if err.is_empty() {
-                        status.state.description()
+                        crate::strings::monitor::capture_state(&status.state)
                     } else {
                         err.clone()
                     }
@@ -583,14 +583,14 @@ impl Desktop {
         let mut top = row()
             .gap(px(8.))
             .child(icon(I::Activity, 17.).text_color(p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::TITLE))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(text::title()))
             .child(dot(if monitor.ok() { p.teal } else { p.warning }))
             .child(div().min_w_0().truncate().child(monitor.state()))
             .child(
                 p.button("health-toggle", monitor.diagnostics)
                     .h(px(25.))
                     .text_size(px(12.))
-                    .child(common::DIAGNOSTICS)
+                    .child(common::diagnostics())
                     .child(icon(
                         if monitor.diagnostics {
                             I::ChevronUp
@@ -615,14 +615,12 @@ impl Desktop {
                     p.muted,
                 ));
             }
-            top = top.child(
-                p.button("monitor-now", true)
-                    .child(text::VIEW)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.live(w, cx);
-                        s.save(cx)
-                    })),
-            );
+            top = top.child(p.button("monitor-now", true).child(text::view()).on_click(
+                cx.listener(|s, _, w, cx| {
+                    s.live(w, cx);
+                    s.save(cx)
+                }),
+            ));
             body = body.child(top).child(label(
                 if cfg!(windows) {
                     text::windows_stats(count(state.stored_rows as i64), state.lost, state.dropped)
@@ -639,7 +637,7 @@ impl Desktop {
                     div()
                         .text_color(p.warning)
                         .text_size(px(12.))
-                        .child(text::LEGACY_WARNING),
+                        .child(text::legacy_warning()),
                 );
             }
         } else {
@@ -647,9 +645,9 @@ impl Desktop {
                 .child(top)
                 .child(div().text_color(p.muted).text_size(px(12.)).child(
                     if cfg!(target_os = "macos") {
-                        text::OFFLINE
+                        text::offline()
                     } else {
-                        text::INSTALL_HINT
+                        text::install_hint()
                     },
                 ));
         }
@@ -703,7 +701,7 @@ impl Desktop {
                     if nic.valid {
                         format!("↓ {}", rate(nic.bytes.rx as f64))
                     } else {
-                        text::UNKNOWN_DOWNLOAD.into()
+                        text::unknown_download().into()
                     },
                     p.down_text,
                 ))
@@ -711,7 +709,7 @@ impl Desktop {
                     if nic.valid {
                         format!("↑ {}", rate(nic.bytes.tx as f64))
                     } else {
-                        text::UNKNOWN_UPLOAD.into()
+                        text::unknown_upload().into()
                     },
                     p.up_text,
                 ));
@@ -743,9 +741,9 @@ impl Desktop {
                 row()
                     .gap(px(6.))
                     .child(icon(I::Clock, 13.).text_color(p.muted))
-                    .child(label(text::LAST_MINUTE, p.muted))
+                    .child(label(text::last_minute(), p.muted))
                     .child(fill_space())
-                    .child(label(text::ADAPTER_HINT, p.muted)),
+                    .child(label(text::adapter_hint(), p.muted)),
             );
             body = body.child(panel);
         }
@@ -778,9 +776,9 @@ impl Desktop {
                             if cfg!(target_os = "macos") {
                                 adapter_label(nic)
                             } else if nic.physical {
-                                text::PHYSICAL
+                                text::physical()
                             } else {
-                                text::VIRTUAL_OR_TUNNEL
+                                text::virtual_or_tunnel()
                             },
                             p.muted,
                         )
@@ -791,7 +789,7 @@ impl Desktop {
                             if nic.valid {
                                 rate(nic.bytes.rx as f64)
                             } else {
-                                common::UNKNOWN.into()
+                                common::unknown().into()
                             },
                             p.down_text,
                         )
@@ -803,7 +801,7 @@ impl Desktop {
                             if nic.valid {
                                 rate(nic.bytes.tx as f64)
                             } else {
-                                common::UNKNOWN.into()
+                                common::unknown().into()
                             },
                             p.up_text,
                         )
@@ -823,12 +821,16 @@ impl Desktop {
             .h(px(34.))
             .child(text::interfaces(status.interfaces.len()))
             .when(width > 790., |s| {
-                s.child(label(text::SWITCH_ADAPTER, p.muted).ml(px(12.)))
+                s.child(label(text::switch_adapter(), p.muted).ml(px(12.)))
             })
             .child(fill_space())
-            .child(label(text::INTERFACE_TYPE, p.muted).w(px(86.)))
-            .child(label(text::DOWNLOAD_RATE, p.muted).w(px(115.)).text_right())
-            .child(label(text::UPLOAD_RATE, p.muted).w(px(115.)).text_right());
+            .child(label(text::interface_type(), p.muted).w(px(86.)))
+            .child(
+                label(text::download_rate(), p.muted)
+                    .w(px(115.))
+                    .text_right(),
+            )
+            .child(label(text::upload_rate(), p.muted).w(px(115.)).text_right());
         body.child(
             p.panel()
                 .flex()
@@ -848,7 +850,7 @@ fn adapter_plot(p: Skin, samples: Vec<Sample>, last: i64, smooth: bool) -> Div {
         return row()
             .justify_center()
             .flex_1()
-            .child(label(text::NEXT_READING, p.muted));
+            .child(label(text::next_reading(), p.muted));
     }
     let ceiling = crate::chart::scale(&samples, true, true);
     let curve = crate::chart::Curve {

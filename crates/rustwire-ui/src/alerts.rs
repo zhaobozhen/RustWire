@@ -46,7 +46,7 @@ fn read_feed(before: i64, kind: Option<Kind>) -> anyhow::Result<Feed> {
     if let Reply::Events(feed) = call(Request::Alerts { before, kind })? {
         Ok(feed)
     } else {
-        anyhow::bail!(text::NOT_SUPPORTED)
+        anyhow::bail!(text::not_supported())
     }
 }
 fn read_since(
@@ -196,7 +196,7 @@ impl Desktop {
                 status.at,
                 Kind::Spike,
                 None,
-                text::LOCAL_TOTAL.into(),
+                text::local_total().into(),
                 None,
                 bytes,
             )
@@ -259,7 +259,7 @@ impl Desktop {
                             at,
                             Kind::Quota,
                             None,
-                            text::MONTHLY_TOTAL.into(),
+                            text::monthly_total().into(),
                             None,
                             bytes,
                         );
@@ -293,7 +293,7 @@ impl Desktop {
                             end - 1,
                             Kind::Host,
                             None,
-                            common::LOCAL.into(),
+                            common::local().into(),
                             Some(row.name),
                             row.rx as u64 + row.tx as u64,
                         )
@@ -327,7 +327,7 @@ impl Desktop {
             self.alerts.editing = false;
             self.alerts.error.clear();
             self.save(cx);
-            self.toast(text::SESSION_SAVED, cx);
+            self.toast(text::session_saved(), cx);
             return;
         }
         if self.alerts.busy {
@@ -343,9 +343,9 @@ impl Desktop {
                     s.alerts.feed.policy = p;
                     s.alerts.editing = false;
                     s.alerts.error.clear();
-                    s.toast(text::SERVICE_SAVED, cx);
+                    s.toast(text::service_saved(), cx);
                 } else {
-                    s.alerts.error = text::SAVE_FAILED.into();
+                    s.alerts.error = text::save_failed().into();
                     cx.notify()
                 }
             });
@@ -395,7 +395,7 @@ impl Desktop {
             self.search
                 .update(cx, |v, cx| v.set_value(event.title.clone(), w, cx));
             self.filter.search = event.title.clone();
-            self.toast(text::LEGACY_SEARCH_ONLY, cx);
+            self.toast(text::legacy_search_only(), cx);
         }
         self.span(fit(event.at - 30, 60, bounds), true, cx);
     }
@@ -413,21 +413,25 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text::RULES))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(text::rules()))
                     .child(label(
                         if self.modern_service() {
-                            text::ACTIVE_SERVICE
+                            text::active_service()
                         } else {
-                            text::ACTIVE_DESKTOP
+                            text::active_desktop()
                         },
                         p.muted,
                     )),
             );
         for (i, (name, description, enabled)) in [
-            (text::FIRST_CONNECTION, text::ONCE_PER_APP, settings.first),
-            (text::NEW_HOST, text::FIRST_REMOTE_IP, settings.hosts),
-            (text::SPIKE, text::SPIKE_HINT, settings.spike),
-            (text::QUOTA, text::QUOTA_HINT, settings.quota),
+            (
+                text::first_connection(),
+                text::once_per_app(),
+                settings.first,
+            ),
+            (text::new_host(), text::first_remote_ip(), settings.hosts),
+            (text::spike(), text::spike_hint(), settings.spike),
+            (text::quota(), text::quota_hint(), settings.quota),
         ]
         .into_iter()
         .enumerate()
@@ -446,9 +450,9 @@ impl Desktop {
                     .child(
                         p.button(("policy", i), enabled)
                             .child(if enabled {
-                                common::ENABLED
+                                common::enabled()
                             } else {
-                                common::DISABLED
+                                common::disabled()
                             })
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let p = &mut s.alerts.draft;
@@ -473,9 +477,9 @@ impl Desktop {
                 let mut controls = row().gap(px(3.)).child(
                     label(
                         if rate {
-                            text::THRESHOLD
+                            text::threshold()
                         } else {
-                            text::PACKAGE_SIZE
+                            text::package_size()
                         },
                         p.muted,
                     )
@@ -509,15 +513,15 @@ impl Desktop {
             .child(
                 row()
                     .gap(px(10.))
-                    .child(text::TRAY_NOTIFICATIONS)
-                    .child(label(text::PRIVACY, p.muted))
+                    .child(text::tray_notifications())
+                    .child(label(text::privacy(), p.muted))
                     .child(fill_space())
                     .child(
                         p.button("alerts-notifications", self.prefs.notifications)
                             .child(if self.prefs.notifications {
-                                common::ENABLED
+                                common::enabled()
                             } else {
-                                common::DISABLED
+                                common::disabled()
                             })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.prefs.notifications = !s.prefs.notifications;
@@ -534,12 +538,12 @@ impl Desktop {
                     .gap(px(10.))
                     .child(
                         p.primary("save-policy")
-                            .child(text::SAVE_RULES)
+                            .child(text::save_rules())
                             .on_click(cx.listener(|s, _, _, cx| s.save_policy(cx))),
                     )
                     .child(
                         p.button("cancel-policy", false)
-                            .child(common::BACK)
+                            .child(common::back())
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.alerts.editing = false;
                                 cx.notify()
@@ -570,7 +574,7 @@ impl Desktop {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(text::UNAVAILABLE),
+                                .child(text::unavailable()),
                         )
                         .child(
                             div()
@@ -578,14 +582,14 @@ impl Desktop {
                                 .text_color(p.muted)
                                 .text_center()
                                 .max_w(px(480.))
-                                .child(text::NO_SNAPSHOT_ALERTS),
+                                .child(text::no_snapshot_alerts()),
                         )
                         .child(
                             p.button("events-observation", true)
                                 .child(if stopped {
-                                    text::OPEN_SETTINGS
+                                    text::open_settings()
                                 } else {
-                                    text::OPEN_CONNECTIONS
+                                    text::open_connections()
                                 })
                                 .on_click(cx.listener(move |desktop, _, window, cx| {
                                     desktop.change_page(
@@ -629,7 +633,7 @@ impl Desktop {
         {
             tools = tools.child(
                 p.button(("event-filter", i), kind == a.filter)
-                    .child(kind.map_or(common::ALL, Kind::title))
+                    .child(kind.map_or(common::all(), text::kind))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.alerts.filter = kind;
                         s.alerts.before = 0;
@@ -643,16 +647,21 @@ impl Desktop {
             .child(fill_space())
             .when(!a.history.is_empty(), |s| {
                 s.child(
-                    p.glyph("events-prev", I::ChevronLeft, common::PREVIOUS_PAGE, false)
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.alerts.before = s.alerts.history.pop().unwrap_or(0);
-                            s.refresh_alerts(cx)
-                        })),
+                    p.glyph(
+                        "events-prev",
+                        I::ChevronLeft,
+                        common::previous_page(),
+                        false,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.alerts.before = s.alerts.history.pop().unwrap_or(0);
+                        s.refresh_alerts(cx)
+                    })),
                 )
             })
             .when(feed.more, |s| {
                 s.child(
-                    p.glyph("events-next", I::ChevronRight, common::NEXT_PAGE, false)
+                    p.glyph("events-next", I::ChevronRight, common::next_page(), false)
                         .on_click(cx.listener(|s, _, _, cx| {
                             if let Some(item) = s.alerts.feed.items.last() {
                                 s.alerts.history.push(s.alerts.before);
@@ -663,7 +672,7 @@ impl Desktop {
                 )
             })
             .child(
-                p.glyph("refresh-alerts", I::RefreshCw, common::REFRESH, false)
+                p.glyph("refresh-alerts", I::RefreshCw, common::refresh(), false)
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.alerts.history.clear();
                         s.alerts.before = 0;
@@ -683,11 +692,11 @@ impl Desktop {
             let message = if !a.error.is_empty() {
                 a.error.as_str()
             } else if a.busy {
-                common::READING
+                common::reading()
             } else if !self.monitor.ok() {
-                text::START_SERVICE
+                text::start_service()
             } else {
-                text::EMPTY
+                text::empty()
             };
             content = content.child(
                 row()
@@ -708,8 +717,10 @@ impl Desktop {
                                 Kind::Spike => (I::Activity, p.warning),
                                 Kind::Quota => (I::Gauge, p.warning),
                             };
-                            let title = if ev.title.is_empty() {
-                                text::MONTH_TO_DATE.into()
+                            let title = if ev.kind == Kind::Quota {
+                                text::monthly_total().into()
+                            } else if ev.title.is_empty() {
+                                text::month_to_date().into()
                             } else {
                                 ev.title.clone()
                             };
@@ -727,7 +738,15 @@ impl Desktop {
                                         label(time(ev.at, "%m-%d %H:%M:%S"), p.muted).w(px(103.)),
                                     )
                                     .child(icon(ico, 16.).text_color(ink))
-                                    .child(div().w(px(69.)).child(ev.kind.title()))
+                                    .child(
+                                        div()
+                                            .w(px(if crate::strings::english() {
+                                                94.
+                                            } else {
+                                                69.
+                                            }))
+                                            .child(text::kind(ev.kind)),
+                                    )
                                     .child(div().truncate().flex_1().child(title))
                                     .child(
                                         div()
@@ -765,13 +784,13 @@ impl Desktop {
             )
         }
         let msg = if !self.monitor.available {
-            text::NO_REPLAY
+            text::no_replay()
         } else if self.modern_service() {
-            text::SERVICE_FEED
+            text::service_feed()
         } else if self.monitor.legacy() {
-            text::LEGACY_UDP_ONLY
+            text::legacy_udp_only()
         } else {
-            text::LEGACY_SESSION
+            text::legacy_session()
         };
         col()
             .flex_1()
@@ -788,7 +807,7 @@ impl Desktop {
                         row()
                             .gap(px(11.))
                             .child(icon(I::Gauge, 19.).text_color(p.accent))
-                            .child(text::MONTH_USAGE)
+                            .child(text::month_usage())
                             .child(
                                 div()
                                     .text_size(px(19.))
@@ -806,7 +825,7 @@ impl Desktop {
                                 ))
                             })
                             .when(!feed.policy.quota && width > 730., |s| {
-                                s.child(label(text::QUOTA_DISABLED, p.muted))
+                                s.child(label(text::quota_disabled(), p.muted))
                             })
                             .child(fill_space())
                             .child(
@@ -814,7 +833,7 @@ impl Desktop {
                                     .bg(p.raised)
                                     .border_color(p.stroke)
                                     .child(icon(I::Settings, 15.))
-                                    .child(text::RULES)
+                                    .child(text::rules())
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.alerts.draft = s.alerts.feed.policy.clone();
                                         s.alerts.editing = true;

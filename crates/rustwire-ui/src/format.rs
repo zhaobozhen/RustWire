@@ -9,7 +9,7 @@ pub fn time(t: i64, pattern: &str) -> String {
         .timestamp_opt(t, 0)
         .single()
         .map(|v| v.format(pattern).to_string())
-        .unwrap_or_else(|| common::NO_RECORDS.into())
+        .unwrap_or_else(|| common::no_records().into())
 }
 
 // Use system regional settings for display, not for editable values,
@@ -127,7 +127,7 @@ pub fn clock_label(t: i64, duration: i64) -> String {
         } else if duration < 86400 {
             "%H:%M"
         } else if duration == 86400 {
-            text::SHORT_DATE
+            text::short_date()
         } else if duration < 86400 * 4 {
             "%m-%d %H:%M"
         } else if duration < 86400 * 365 {
@@ -197,29 +197,29 @@ fn parse(t: &str, end: bool) -> Result<i64> {
     let v = normal.as_str();
     let raw = if let Ok(d) = NaiveDate::parse_from_str(v, "%Y-%m-%d") {
         let day = if end {
-            d.succ_opt().context(text::OUT_OF_RANGE)?
+            d.succ_opt().context(text::out_of_range())?
         } else {
             d
         };
-        day.and_hms_opt(0, 0, 0).context(text::INVALID)?
+        day.and_hms_opt(0, 0, 0).context(text::invalid())?
     } else {
         NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M:%S")
             .or_else(|_| NaiveDateTime::parse_from_str(v, "%Y-%m-%d %H:%M"))
-            .context(text::INVALID_FORMAT)?
+            .context(text::invalid_format())?
     };
     let dt = Local
         .from_local_datetime(&raw)
         .single()
-        .context(text::AMBIGUOUS)?;
+        .context(text::ambiguous())?;
     Ok(dt.timestamp())
 }
 
 pub fn parse_span(start: &str, end: &str, bounds: (i64, i64)) -> Result<(i64, i64)> {
     let a = parse(start, false)?;
     let b = parse(end, true)?;
-    ensure!(a < b, text::REVERSED);
+    ensure!(a < b, text::reversed());
     let (a, b) = (a.max(bounds.0), b.min(bounds.1));
-    ensure!(a < b, text::OUTSIDE_HISTORY);
+    ensure!(a < b, text::outside_history());
     Ok((a, b))
 }
 

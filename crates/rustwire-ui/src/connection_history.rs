@@ -83,7 +83,7 @@ fn resolve(
         f.protocol = Some(c.key.protocol.into());
     }
     loop {
-        ensure!(!stop.load(Ordering::Relaxed), text::LOOKUP_CANCELLED);
+        ensure!(!stop.load(Ordering::Relaxed), text::lookup_cancelled());
         let result = origin.data(&f, stop)?;
         if let Some(entry) = result
             .rows
@@ -96,7 +96,7 @@ fn resolve(
             return Ok(None);
         }
         f.page += 1;
-        ensure!(f.page < 64, text::TOO_MANY_CANDIDATES);
+        ensure!(f.page < 64, text::too_many_candidates());
     }
 }
 
@@ -123,12 +123,12 @@ impl Desktop {
             .bounds
             .filter(|_| self.monitor.available)
         else {
-            self.toast(crate::strings::windows::SERVICE_REQUIRED, cx);
+            self.toast(crate::strings::windows::service_required(), cx);
             return;
         };
         #[cfg(target_os = "macos")]
         let Some(bounds) = self.monitor.record.latest.bounds else {
-            self.toast(crate::strings::macos::ENABLE_RECORDING, cx);
+            self.toast(crate::strings::macos::enable_recording(), cx);
             return;
         };
         let known = match c.key.source {
@@ -138,7 +138,7 @@ impl Desktop {
             SnapshotSource::WindowsIpHelper => !c.app.path.is_empty() || c.app.pid == 4,
         };
         if !known {
-            self.toast(text::MISSING_IDENTITY, cx);
+            self.toast(text::missing_identity(), cx);
             return;
         }
         #[cfg(windows)]
@@ -189,17 +189,17 @@ impl Desktop {
                     || s.monitor.status.service_started != session
                     || s.monitor.status.bounds.is_none()
                 {
-                    s.toast(text::SESSION_CHANGED, cx);
+                    s.toast(text::session_changed(), cx);
                     return;
                 }
                 let entry = match result {
                     Ok(Some(v)) => v,
                     Ok(None) => {
-                        s.toast(text::NO_RECENT_TRAFFIC, cx);
+                        s.toast(text::no_recent_traffic(), cx);
                         return;
                     }
                     Err(_) => {
-                        s.toast(text::LOOKUP_FAILED, cx);
+                        s.toast(text::lookup_failed(), cx);
                         return;
                     }
                 };

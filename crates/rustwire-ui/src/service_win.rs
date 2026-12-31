@@ -60,7 +60,7 @@ fn needs_update(installed: &str, has_event_cursor: bool, bundled: &str) -> bool 
 impl Action {
     fn label(self, monitor: &Monitor, sync_requested: bool) -> Option<&'static str> {
         match self {
-            Self::Install if !monitor.available => Some(text::REPAIR),
+            Self::Install if !monitor.available => Some(text::repair()),
             Self::Update
                 if monitor.available
                     && (needs_update(
@@ -71,13 +71,13 @@ impl Action {
                         && monitor.status.version == env!("CARGO_PKG_VERSION")
                         && monitor.status.sync_export.is_none())) =>
             {
-                Some(text::UPDATE)
+                Some(text::update())
             }
             Self::Remove
                 if monitor.available
-                    || (monitor.started && monitor.fault != common::NOT_INSTALLED) =>
+                    || (monitor.started && !common::is_not_installed(&monitor.fault)) =>
             {
-                Some(text::UNINSTALL)
+                Some(text::uninstall())
             }
             _ => None,
         }
@@ -91,8 +91,8 @@ impl Action {
     }
     fn description(self) -> &'static str {
         match self {
-            Self::Install | Self::Update => text::INSTALL_WARNING,
-            Self::Remove => text::UNINSTALL_WARNING,
+            Self::Install | Self::Update => text::install_warning(),
+            Self::Remove => text::uninstall_warning(),
         }
     }
 }
@@ -106,7 +106,7 @@ pub struct Maintenance {
 fn verify_binary(path: &Path, digest: &str) -> Result<fs::File> {
     ensure!(
         digest.len() == 64 && path.is_file() && !path.is_symlink(),
-        text::USE_BUNDLE
+        text::use_bundle()
     );
     let mut f = fs::File::options()
         .read(true)
@@ -116,13 +116,13 @@ fn verify_binary(path: &Path, digest: &str) -> Result<fs::File> {
     io::copy(&mut f, &mut hash)?;
     ensure!(
         format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest),
-        text::INVALID_SERVICE
+        text::invalid_service()
     );
     Ok(f)
 }
 
 fn launch(action: Action) -> Result<()> {
-    let expected = option_env!("RUSTWIRE_VERIFIED_SERVICE").context(text::DEV_CLI)?;
+    let expected = option_env!("RUSTWIRE_VERIFIED_SERVICE").context(text::dev_cli())?;
     let exe = std::env::current_exe()?;
     let service = exe.with_file_name("RustWire-Service.exe");
     let _guard = verify_binary(&service, expected)?;
@@ -135,7 +135,7 @@ fn launch(action: Action) -> Result<()> {
             std::ptr::null(),
             (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
         );
-        ensure!(init >= 0, text::REQUEST_FAILED);
+        ensure!(init >= 0, text::request_failed());
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
             fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -151,18 +151,18 @@ fn launch(action: Action) -> Result<()> {
         if ok == 0 {
             return Err(err.into());
         }
-        ensure!(!info.hProcess.is_null(), text::NO_PROCESS);
+        ensure!(!info.hProcess.is_null(), text::no_process());
         OwnedHandle::from_raw_handle(info.hProcess)
     };
     let mut code = 0;
     unsafe {
         ensure!(
             WaitForSingleObject(process.as_raw_handle(), 300_000) == WAIT_OBJECT_0,
-            text::STILL_RUNNING
+            text::still_running()
         );
         ensure!(
             GetExitCodeProcess(process.as_raw_handle(), &mut code) != 0 && code == 0,
-            text::OPERATION_FAILED
+            text::operation_failed()
         );
     }
     Ok(())
@@ -188,14 +188,14 @@ impl Desktop {
             // for a background MTA by the graphics executor.
             std::thread::spawn(move || launch(action))
                 .join()
-                .unwrap_or_else(|_| Err(anyhow::anyhow!(text::NOT_EXECUTED)))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!(text::not_executed())))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
                 s.service.pending = false;
                 s.service.message = match result {
-                    Ok(()) => text::COMPLETED.into(),
+                    Ok(()) => text::completed().into(),
                     Err(e) => e.to_string(),
                 };
                 cx.notify()
@@ -207,7 +207,7 @@ impl Desktop {
     pub fn service_actions(&self, p: Skin, cx: &mut Context<Self>) -> Div {
         let mut body = col().gap(px(7.));
         if self.service.pending {
-            return body.child(label(text::WAITING, p.muted));
+            return body.child(label(text::waiting(), p.muted));
         }
         if let Some(action) = self.service.confirm.filter(|action| {
             action
@@ -221,7 +221,7 @@ impl Desktop {
                         .gap(px(6.))
                         .child(
                             p.primary("allow-service")
-                                .child(text::CONTINUE_CONFIRM)
+                                .child(text::continue_confirm())
                                 .on_click(
                                     cx.listener(move |s, _, _, cx| {
                                         s.run_service_action(action, cx)
@@ -230,7 +230,7 @@ impl Desktop {
                         )
                         .child(
                             p.button("cancel-service", false)
-                                .child(common::CANCEL)
+                                .child(common::cancel())
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     s.service.confirm = None;
                                     cx.notify()
@@ -260,10 +260,10 @@ impl Desktop {
             body = body.child(
                 buttons
                     .child(fill_space())
-                    .child(label(text::ADMIN_REQUIRED, p.muted)),
+                    .child(label(text::admin_required(), p.muted)),
             );
         } else {
-            body = body.child(label(text::DEV_INSTRUCTIONS, p.muted));
+            body = body.child(label(text::dev_instructions(), p.muted));
         }
         if !self.service.message.is_empty() {
             body = body.child(
@@ -296,7 +296,7 @@ mod tests {
     fn maintenance_actions_follow_connection_and_capability_changes() {
         let mut m = Monitor {
             started: true,
-            fault: common::NOT_INSTALLED.into(),
+            fault: common::not_installed().into(),
             ..Default::default()
         };
         m.status.version = "0.2.0".into();

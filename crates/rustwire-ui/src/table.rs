@@ -120,14 +120,14 @@ impl Desktop {
             (
                 3,
                 if self.filter.hosts {
-                    text::ADDRESS_AND_DOMAIN
+                    text::address_and_domain()
                 } else {
-                    text::APP_NAME
+                    text::app_name()
                 },
             ),
-            (1, common::DOWNLOAD),
-            (2, common::UPLOAD),
-            (0, common::TOTAL),
+            (1, common::download()),
+            (2, common::upload()),
+            (0, common::total()),
         ] {
             if !layout.both && (id == 1 || id == 2) {
                 continue;
@@ -176,14 +176,14 @@ impl Desktop {
                         .pl(px(6.))
                         .w(px(layout.region))
                         .flex_shrink_0()
-                        .child(location::REGION)
+                        .child(location::region())
                         .tooltip(|w, cx| LabelTip::new(location::source()).build(w, cx)),
                 );
             }
         }
         if layout.ratio {
             head = head.child(
-                label(text::SHARE, p.muted)
+                label(text::share(), p.muted)
                     .w(px(SHARE_WIDTH))
                     .flex_shrink_0()
                     .pr(px(10.))
@@ -196,7 +196,7 @@ impl Desktop {
     fn rank_row(&self, i: usize, p: Skin, layout: Layout, cx: &mut Context<Self>) -> Stateful<Div> {
         let entry = &self.view.rows[i];
         let selected = self.selected == Some(i);
-        let title = entry.name.clone();
+        let title = crate::strings::metadata(&entry.name).to_owned();
         let host = self.host_labels.get(i).filter(|_| self.filter.hosts);
         let service = host.and_then(|v| v.service);
         let endpoint = host.and_then(|v| v.endpoint);
@@ -261,9 +261,11 @@ impl Desktop {
                             .child(title.clone());
                         if self.filter.hosts {
                             let alias =
-                                host.map_or_else(|| location::NO_DOMAIN.into(), |v| v.subtitle());
-                            let full_title = service
-                                .map_or_else(|| title.clone(), |s| format!("{}  {title}", s.name));
+                                host.map_or_else(|| location::no_domain().into(), |v| v.subtitle());
+                            let full_title = service.map_or_else(
+                                || title.clone(),
+                                |s| format!("{}  {title}", s.display_name()),
+                            );
                             col()
                                 .flex_1()
                                 .min_w_0()
@@ -281,7 +283,7 @@ impl Desktop {
                                                     .min_w_0()
                                                     .max_w(relative(0.46))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(s.name),
+                                                    .child(s.display_name()),
                                             )
                                         })
                                         .child(name)
@@ -393,7 +395,7 @@ impl Desktop {
         if self.view.more || page != 0 {
             nav = nav
                 .child(
-                    p.glyph("prev-page", I::ChevronLeft, common::PREVIOUS_PAGE, false)
+                    p.glyph("prev-page", I::ChevronLeft, common::previous_page(), false)
                         .when(page == 0, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if page > 0 {
@@ -406,7 +408,7 @@ impl Desktop {
                     p.muted,
                 ))
                 .child(
-                    p.glyph("next-page", I::ChevronRight, common::NEXT_PAGE, false)
+                    p.glyph("next-page", I::ChevronRight, common::next_page(), false)
                         .when(!self.view.more, |s| s.opacity(DISABLED_OPACITY))
                         .on_click(cx.listener(|s, _, _, cx| {
                             if s.view.more {
@@ -427,8 +429,8 @@ impl Desktop {
             .py(px(10.))
             .gap(px(10.));
         let name = row_data
-            .map(|e| e.name.as_str())
-            .unwrap_or(text::SELECTED_RANGE);
+            .map(|e| crate::strings::metadata(&e.name))
+            .unwrap_or(text::selected_range());
         let host = self
             .selected
             .and_then(|i| self.host_labels.get(i))
@@ -473,15 +475,15 @@ impl Desktop {
                         .child(name.to_owned()),
                 )
                 .child(
-                    p.glyph("copy-detail", I::Copy, common::COPY_DETAIL, false)
+                    p.glyph("copy-detail", I::Copy, common::copy_detail(), false)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                            s.toast(common::COPIED, cx);
+                            s.toast(common::copied(), cx);
                             cx.notify()
                         })),
                 )
                 .child(
-                    p.glyph("close-detail", I::X, common::CLOSE_DETAIL, false)
+                    p.glyph("close-detail", I::X, common::close_detail(), false)
                         .on_click(cx.listener(|s, _, _, cx| s.toggle_panel(cx))),
                 ),
         );
@@ -502,26 +504,28 @@ impl Desktop {
                 if let Some(s) = service {
                     if host.endpoint.is_some_and(|tag| tag.provider == s.name) {
                         if !s.info.is_empty() && s.info != s.name {
-                            panel = panel.child(label(s.info, p.muted));
+                            panel = panel.child(label(s.description(), p.muted));
                         }
                     } else {
                         panel = panel.child(
                             row()
                                 .id("host-service")
                                 .gap(px(12.))
-                                .child(label(location::SERVICE, p.muted))
+                                .child(label(location::service(), p.muted))
                                 .child(
                                     col()
                                         .min_w_0()
                                         .child(
-                                            div().font_weight(FontWeight::SEMIBOLD).child(s.name),
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(s.display_name()),
                                         )
                                         .when(!s.info.is_empty() && s.info != s.name, |line| {
-                                            line.child(label(s.info, p.muted).truncate())
+                                            line.child(label(s.description(), p.muted).truncate())
                                         }),
                                 )
                                 .tooltip(|w, cx| {
-                                    LabelTip::new(location::SERVICE_HINT).build(w, cx)
+                                    LabelTip::new(location::service_hint()).build(w, cx)
                                 }),
                         );
                     }
@@ -529,7 +533,7 @@ impl Desktop {
                 panel = panel.child(
                     row()
                         .gap(px(12.))
-                        .child(label(location::REGION, p.muted))
+                        .child(label(location::region(), p.muted))
                         .child(region_label(host.region, p)),
                 );
             }
@@ -538,9 +542,9 @@ impl Desktop {
                     p.button("drill", true)
                         .child(icon(I::ListFilter, 14.))
                         .child(if e.app.is_some() {
-                            text::APP_DRILL
+                            text::app_drill()
                         } else {
-                            text::HOST_DRILL
+                            text::host_drill()
                         })
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.drill(s.selected.and_then(|i| s.view.rows.get(i)).cloned(), w, cx)
@@ -553,25 +557,29 @@ impl Desktop {
                         .gap(px(2.))
                         .child(label(
                             if e.app.is_some() {
-                                text::APP_PATH
+                                text::app_path()
                             } else {
                                 if crate::history::imported(e).is_none() {
-                                    text::DNS_CANDIDATES
+                                    text::dns_candidates()
                                 } else {
-                                    text::BACKUP_DNS
+                                    text::backup_dns()
                                 }
                             },
                             p.muted,
                         ))
-                        .child(div().text_size(px(12.)).child(e.detail.clone())),
+                        .child(div().text_size(px(12.)).child(if e.app.is_some() {
+                            e.detail.clone()
+                        } else {
+                            crate::strings::details(&e.detail)
+                        })),
                 );
             }
         } else {
             let (a, z) = self.range();
             for (name, v) in [
-                (common::START_TIME, stamp(a)),
-                (common::END_TIME, stamp(z)),
-                (text::RECORDED, duration(self.view.covered)),
+                (common::start_time(), stamp(a)),
+                (common::end_time(), stamp(z)),
+                (text::recorded(), duration(self.view.covered)),
             ] {
                 panel = panel.child(row().justify_between().child(label(name, p.muted)).child(v))
             }
@@ -581,7 +589,7 @@ impl Desktop {
             .child(
                 row()
                     .justify_between()
-                    .child(label(common::RANGE_TOTAL, p.muted))
+                    .child(label(common::range_total(), p.muted))
                     .child(
                         div()
                             .text_size(px(16.))
@@ -594,7 +602,10 @@ impl Desktop {
                     .w_full()
                     .h(px(5.)),
             );
-        for (name, ink, v) in [(common::DOWNLOAD, p.blue, rx), (common::UPLOAD, p.teal, tx)] {
+        for (name, ink, v) in [
+            (common::download(), p.blue, rx),
+            (common::upload(), p.teal, tx),
+        ] {
             panel = panel.child(
                 row()
                     .gap(px(6.))
@@ -607,7 +618,7 @@ impl Desktop {
         if let Some(entry) = row_data {
             panel = panel.child(p.line());
             match &self.detail {
-                None => panel = panel.child(label(text::READING_DETAIL, p.muted)),
+                None => panel = panel.child(label(text::reading_detail(), p.muted)),
                 Some(Err(e)) => panel = panel.child(label(e.clone(), p.warning)),
                 Some(Ok(details)) => {
                     for (source, d) in details {
@@ -615,13 +626,13 @@ impl Desktop {
                             panel = panel.child(label(source.clone(), p.muted));
                         }
                         for (title, text) in [
-                            (text::FIRST, stamp(d.first)),
-                            (text::LAST, stamp(d.end)),
+                            (text::first(), stamp(d.first)),
+                            (text::last(), stamp(d.end)),
                             (
                                 if entry.app.is_some() {
-                                    text::HOSTS
+                                    text::hosts()
                                 } else {
-                                    text::APPS
+                                    text::apps()
                                 },
                                 text::item_count(d.peers),
                             ),
@@ -636,14 +647,14 @@ impl Desktop {
                         panel = panel.child(p.line()).child(
                             row()
                                 .justify_between()
-                                .child(label(text::PORTS, p.muted))
-                                .child(label(common::TRAFFIC, p.muted)),
+                                .child(label(text::ports(), p.muted))
+                                .child(label(common::traffic(), p.muted)),
                         );
                         for port in &d.endpoints {
                             let key = format!(
                                 "{} / #{}",
                                 port.number
-                                    .map_or_else(|| common::UNKNOWN.into(), |v| v.to_string()),
+                                    .map_or_else(|| common::unknown().into(), |v| v.to_string()),
                                 port.protocol.map_or_else(|| "?".into(), |v| v.to_string())
                             );
                             panel = panel.child(
@@ -672,16 +683,16 @@ impl Desktop {
         if space > 488. {
             toolbar = toolbar.child(div().font_weight(FontWeight::SEMIBOLD).mr(px(9.)).child(
                 if self.page == Page::History {
-                    text::USAGE
+                    text::usage()
                 } else if hosts {
-                    text::HOST_RANKING
+                    text::host_ranking()
                 } else {
-                    text::APP_RANKING
+                    text::app_ranking()
                 },
             ));
         }
         if self.page == Page::History {
-            for (id, caption) in [(false, common::APPS), (true, common::REMOTE)] {
+            for (id, caption) in [(false, common::apps()), (true, common::remote())] {
                 let active = id == hosts;
                 toolbar = toolbar.child(
                     p.button(("table-view", id as usize), active)
@@ -695,9 +706,9 @@ impl Desktop {
         let preview = self.preview.is_some();
         let summary = if preview {
             if self.nav_drag.is_some() {
-                crate::strings::chart::PREVIEW_RANKING.into()
+                crate::strings::chart::preview_ranking().into()
             } else {
-                text::QUERYING.into()
+                text::querying().into()
             }
         } else {
             text::rows(count(self.view.matches as i64))
@@ -714,14 +725,14 @@ impl Desktop {
             );
         }
         if space > 760. && !self.busy {
-            toolbar = toolbar.child(label(text::DRILL_HINT, p.muted).mr(px(7.)));
+            toolbar = toolbar.child(label(text::drill_hint(), p.muted).mr(px(7.)));
         }
         if !preview {
             toolbar = toolbar.child(self.page_buttons(p, cx));
         }
         if !preview && (space > 435. || !self.view.more && self.filter.page == 0) {
             toolbar = toolbar.child(
-                p.glyph("export-usage", I::Download, text::EXPORT, false)
+                p.glyph("export-usage", I::Download, text::export(), false)
                     .on_click(cx.listener(|s, _, w, cx| s.export_csv(w, cx))),
             );
         }
@@ -733,15 +744,15 @@ impl Desktop {
             .child(self.rank_head(p, layout, cx));
         if self.view.rows.is_empty() || !self.error.is_empty() {
             let message = if self.busy {
-                text::QUERYING
+                text::querying()
             } else if !self.error.is_empty() {
                 &self.error
             } else if !self.filter.search.is_empty() {
-                text::NO_RESULTS
+                text::no_results()
             } else if cfg!(target_os = "macos") && self.is_native() && self.view.covered == 0 {
-                text::MISSING_SAMPLES
+                text::missing_samples()
             } else {
-                text::NO_TRAFFIC
+                text::no_traffic()
             };
             main = main.child(
                 row()
