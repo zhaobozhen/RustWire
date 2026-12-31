@@ -10,8 +10,12 @@ use crate::{
 use gpui::{prelude::*, *};
 use gpui_component::{input::InputState, scroll::Scrollbar, tooltip::Tooltip};
 use gpui_kit_assets::IconName as I;
-use rustwire_collector::connections::{self, Connection, Snapshot};
+#[cfg(windows)]
+use rustwire_collector::connections;
+use rustwire_collector::connections::{Connection, Snapshot, SocketState};
+#[cfg(windows)]
 use rustwire_core::{Reply, Request};
+#[cfg(windows)]
 use std::time::Instant;
 
 #[derive(Default)]
@@ -40,10 +44,10 @@ pub struct Connections {
 
 fn matches_mode(c: &Connection, kind: usize) -> bool {
     match kind {
-        1 => c.key.protocol == 6 && c.state != 2,
+        1 => c.key.protocol == 6 && c.state != SocketState::Listen,
         2 => c.key.protocol == 17,
-        3 => c.state == 2,
-        4 => c.state == 5,
+        3 => c.state == SocketState::Listen,
+        4 => c.state == SocketState::Established,
         _ => true,
     }
 }
@@ -97,7 +101,7 @@ impl Connections {
             let x = &rows[i];
             let y = &rows[j];
             let cmp = match self.sort {
-                0 => x.app.name().cmp(y.app.name()),
+                0 => x.app_name().cmp(y.app_name()),
                 1 => x.app.pid.cmp(&y.app.pid),
                 2 => x.key.local.port().cmp(&y.key.local.port()),
                 3 => x.key.remote.cmp(&y.key.remote),
@@ -106,9 +110,9 @@ impl Connections {
                 6 => x.key.protocol.cmp(&y.key.protocol),
                 _ => y
                     .state
-                    .eq(&5)
-                    .cmp(&x.state.eq(&5))
-                    .then_with(|| x.app.name().cmp(y.app.name())),
+                    .eq(&SocketState::Established)
+                    .cmp(&x.state.eq(&SocketState::Established))
+                    .then_with(|| x.app_name().cmp(y.app_name())),
             };
             let order = if self.reverse { cmp.reverse() } else { cmp };
             order
@@ -298,8 +302,16 @@ impl Desktop {
             }))
             .child(self.process_icon(
                 &c.app,
-                if c.state == 5 { I::Globe } else { I::Network },
-                if c.state == 5 { p.teal } else { p.muted },
+                if c.state == SocketState::Established {
+                    I::Globe
+                } else {
+                    I::Network
+                },
+                if c.state == SocketState::Established {
+                    p.teal
+                } else {
+                    p.muted
+                },
                 16.,
             ))
             .child(
@@ -308,7 +320,7 @@ impl Desktop {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(c.app.name().to_owned()),
+                    .child(c.app_name().to_owned()),
             );
         for (value, w) in connection_columns(width, Some(c)) {
             let tip = value.clone();
@@ -353,7 +365,7 @@ impl Desktop {
             .unwrap_or_else(|| "无远端".into());
         let info = format!(
             "{}\nPID {}\n{} → {}\n{}",
-            c.app.name(),
+            c.app_name(),
             c.app.pid,
             local,
             peer,
@@ -377,7 +389,7 @@ impl Desktop {
                             .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(c.app.name().to_owned()),
+                            .child(c.app_name().to_owned()),
                     )
                     .child(fill_space())
                     .child(p.glyph("copy-socket", I::Copy, "复制详情", false).on_click(
@@ -421,11 +433,10 @@ impl Desktop {
             ("远端", peer),
             (
                 "进程启动",
-                if c.key.birth != 0 {
-                    stamp(((c.key.birth.saturating_sub(116444736000000000)) / 10000000) as i64)
-                } else {
-                    "无法确认".into()
-                },
+                c.key
+                    .started_at()
+                    .map(stamp)
+                    .unwrap_or_else(|| "无法确认".into()),
             ),
             (
                 "路径",
@@ -720,6 +731,7 @@ mod tests {
     #[test]
     fn stale_selection_is_not_rebound_to_a_reused_pid() {
         let key = SocketKey {
+            source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
             protocol: 6,
             pid: 22,
             birth: 100,
@@ -730,7 +742,7 @@ mod tests {
             key,
             app: Default::default(),
             bytes: None,
-            state: 5,
+            state: rustwire_collector::connections::SocketState::Established,
         };
         let mut table = Connections {
             picked: Some(row.clone()),

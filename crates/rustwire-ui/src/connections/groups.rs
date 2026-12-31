@@ -5,7 +5,6 @@ use crate::{skin::*, state::Desktop};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use gpui_kit_assets::IconName as I;
-use rustwire_collector::connections::Connection;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -53,20 +52,10 @@ pub(super) enum Item {
 pub(super) struct Group {
     key: String,
     name: String,
-    members: Vec<usize>,
+    pub(super) members: Vec<usize>,
     tcp: usize,
     established: usize,
     open: bool,
-}
-
-fn category(c: &Connection) -> (String, &str) {
-    if c.key.pid == 0 {
-        return ("pid:none".into(), "无所属进程");
-    }
-    if c.app.path.is_empty() && c.key.pid != 4 {
-        return ("unresolved".into(), "未识别进程");
-    }
-    (format!("image:{}", c.app.identity()), c.app.name())
 }
 
 impl Connections {
@@ -84,7 +73,7 @@ impl Connections {
         let manual: HashSet<_> = self.options.open.iter().map(String::as_str).collect();
         for index in filtered {
             let c = &self.table.rows[index];
-            let (identity, name) = category(c);
+            let (identity, name) = c.category();
             let group = *positions.entry(identity.clone()).or_insert_with(|| {
                 // A preference should not end up storing executable paths or endpoints.
                 let key = format!("{:x}", Sha256::digest(identity.as_bytes()));
@@ -107,7 +96,8 @@ impl Connections {
             let g = &mut self.groups[group];
             g.members.push(index);
             g.tcp += usize::from(c.key.protocol == 6);
-            g.established += usize::from(c.state == 5);
+            g.established +=
+                usize::from(c.state == rustwire_collector::connections::SocketState::Established);
         }
         self.rebuild_rows();
     }
@@ -314,6 +304,7 @@ mod tests {
     fn row(pid: u32, path: &str) -> Connection {
         Connection {
             key: SocketKey {
+                source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                 pid,
                 birth: 123,
                 protocol: 6,
@@ -325,7 +316,7 @@ mod tests {
                 created: 123,
                 path: path.into(),
             },
-            state: 5,
+            state: rustwire_collector::connections::SocketState::Established,
             bytes: None,
         }
     }

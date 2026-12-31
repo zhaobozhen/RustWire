@@ -158,6 +158,7 @@ pub fn fixture_connections() -> rustwire_collector::connections::Snapshot {
     for birth in [133900000000000001, 133900000000000002] {
         table.rows.push(Connection {
             key: SocketKey {
+                source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                 pid: 2400,
                 birth,
                 local: "192.0.2.10:51730".parse().unwrap(),
@@ -169,7 +170,7 @@ pub fn fixture_connections() -> rustwire_collector::connections::Snapshot {
                 created: birth,
                 path: r"C:\RustWire Sample\Orbit Browser.exe".into(),
             },
-            state: 5,
+            state: rustwire_collector::connections::SocketState::Established,
             bytes: None,
         });
     }

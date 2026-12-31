@@ -1,13 +1,17 @@
-//! Passive, local IP Helper tables. A UDP owner row is a bound local socket,
-//! not evidence of a connection to a particular remote system.
+#[cfg(windows)]
 use crate::lookup;
+#[cfg(windows)]
 use anyhow::{Result, bail, ensure};
 use rustwire_core::{Bytes, Process, WireRate};
+#[cfg(windows)]
+use std::net::{IpAddr, SocketAddrV6};
+#[cfg(windows)]
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
-    time::{SystemTime, UNIX_EPOCH},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
 };
+#[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::ERROR_INSUFFICIENT_BUFFER,
     NetworkManagement::IpHelper::*,
@@ -16,38 +20,135 @@ use windows_sys::Win32::{
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct SocketKey {
+    pub source: SnapshotSource,
     pub pid: u32,
     pub birth: u64,
     pub local: SocketAddr,
     pub remote: Option<SocketAddr>,
     pub protocol: u8,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SnapshotSource {
+    WindowsIpHelper,
+    MacNettop,
+}
+
+impl SocketKey {
+    pub fn started_at(&self) -> Option<i64> {
+        if self.birth == 0 {
+            return None;
+        }
+        let seconds = match self.source {
+            SnapshotSource::WindowsIpHelper => {
+                self.birth.checked_sub(116_444_736_000_000_000)? / 10_000_000
+            }
+            SnapshotSource::MacNettop => self.birth / 1_000_000,
+        };
+        i64::try_from(seconds).ok()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SocketState {
+    Udp,
+    Closed,
+    Listen,
+    SynSent,
+    SynReceived,
+    Established,
+    FinWait1,
+    FinWait2,
+    CloseWait,
+    Closing,
+    LastAck,
+    TimeWait,
+    Deleting,
+    Unknown,
+}
+
+impl SocketState {
+    #[cfg(windows)]
+    fn from_ip_helper(value: u32) -> Self {
+        match value {
+            0 => Self::Udp,
+            1 => Self::Closed,
+            2 => Self::Listen,
+            3 => Self::SynSent,
+            4 => Self::SynReceived,
+            5 => Self::Established,
+            6 => Self::FinWait1,
+            7 => Self::FinWait2,
+            8 => Self::CloseWait,
+            9 => Self::Closing,
+            10 => Self::LastAck,
+            11 => Self::TimeWait,
+            12 => Self::Deleting,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Udp => "UDP 端点",
+            Self::Closed => "已关闭",
+            Self::Listen => "监听",
+            Self::SynSent => "SYN_SENT",
+            Self::SynReceived => "SYN_RCVD",
+            Self::Established => "已建立",
+            Self::FinWait1 => "FIN_WAIT_1",
+            Self::FinWait2 => "FIN_WAIT_2",
+            Self::CloseWait => "CLOSE_WAIT",
+            Self::Closing => "CLOSING",
+            Self::LastAck => "LAST_ACK",
+            Self::TimeWait => "TIME_WAIT",
+            Self::Deleting => "删除中",
+            Self::Unknown => "未知",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Connection {
     pub key: SocketKey,
     pub app: Process,
-    pub state: u32,
+    pub state: SocketState,
     pub bytes: Option<Bytes>,
 }
+
 impl Connection {
     pub fn status(&self) -> &'static str {
-        match self.state {
-            0 => "UDP 端点",
-            1 => "已关闭",
-            2 => "监听",
-            3 => "SYN_SENT",
-            4 => "SYN_RCVD",
-            5 => "已建立",
-            6 => "FIN_WAIT_1",
-            7 => "FIN_WAIT_2",
-            8 => "CLOSE_WAIT",
-            9 => "CLOSING",
-            10 => "LAST_ACK",
-            11 => "TIME_WAIT",
-            12 => "删除中",
-            _ => "未知",
+        self.state.label()
+    }
+
+    pub fn app_name(&self) -> &str {
+        match self.key.source {
+            SnapshotSource::WindowsIpHelper => self.app.name(),
+            SnapshotSource::MacNettop => self
+                .app
+                .path
+                .rsplit('/')
+                .next()
+                .filter(|part| !part.is_empty())
+                .unwrap_or("未知应用"),
         }
     }
+
+    pub fn category(&self) -> (String, &str) {
+        if self.key.pid == 0 {
+            return ("pid:none".into(), "无所属进程");
+        }
+        if self.key.source == SnapshotSource::MacNettop {
+            if self.app.path.is_empty() || self.key.birth == 0 {
+                return ("unresolved".into(), "未识别进程");
+            }
+            return (format!("mac-image:{}", self.app.path), self.app_name());
+        }
+        if self.app.path.is_empty() && self.key.pid != 4 {
+            return ("unresolved".into(), "未识别进程");
+        }
+        (format!("image:{}", self.app.identity()), self.app_name())
+    }
+
     pub fn matches(&self, term: &str) -> bool {
         if term.is_empty() {
             return true;
@@ -72,21 +173,26 @@ impl Connection {
                 || remote.contains(q)
                 || path.contains(q)
                 || self.status().to_lowercase().contains(q)
+                || (q == "listen" && self.state == SocketState::Listen)
+                || (q == "established" && self.state == SocketState::Established)
         })
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Snapshot {
     pub rows: Vec<Connection>,
     pub missing: u32,
 }
+#[cfg(windows)]
 fn port(n: u32) -> u16 {
     u16::from_be(n as u16)
 }
+#[cfg(windows)]
 fn v4(ip: u32, n: u32) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip.to_ne_bytes())), port(n))
 }
+#[cfg(windows)]
 fn v6(ip: [u8; 16], scope: u32, n: u32) -> SocketAddr {
     SocketAddr::V6(SocketAddrV6::new(
         Ipv6Addr::from(ip),
@@ -96,7 +202,9 @@ fn v6(ip: [u8; 16], scope: u32, n: u32) -> SocketAddr {
     ))
 }
 
+#[cfg(windows)]
 type Raw = (u32, SocketAddr, Option<SocketAddr>, u32);
+#[cfg(windows)]
 fn table(ipv6: bool, tcp: bool) -> Result<Vec<Raw>> {
     let family = u32::from(if ipv6 { AF_INET6 } else { AF_INET });
     // Every OWNER_PID type here is 4-byte aligned with integer fields only.
@@ -200,6 +308,7 @@ fn table(ipv6: bool, tcp: bool) -> Result<Vec<Raw>> {
     bail!("连接表变化过快")
 }
 
+#[cfg(windows)]
 pub fn snapshot() -> Snapshot {
     let before = crate::process::UNIX_BASE
         + SystemTime::now()
@@ -227,6 +336,7 @@ pub fn snapshot() -> Snapshot {
                 })
                 .clone();
             let key = SocketKey {
+                source: SnapshotSource::WindowsIpHelper,
                 pid,
                 birth: app.created,
                 local,
@@ -236,7 +346,7 @@ pub fn snapshot() -> Snapshot {
             result.rows.push(Connection {
                 key,
                 app,
-                state,
+                state: SocketState::from_ip_helper(state),
                 bytes: None,
             });
         }
@@ -253,6 +363,7 @@ impl Snapshot {
             }
             let e = rate.endpoints;
             let key = SocketKey {
+                source: SnapshotSource::WindowsIpHelper,
                 pid: rate.pid,
                 birth: rate.created,
                 protocol: e.protocol,
@@ -295,7 +406,9 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use std::net::{TcpListener, TcpStream, UdpSocket};
+    #[cfg(windows)]
     #[test]
     fn local_socket_tables_and_identity() {
         for ip in ["127.0.0.1", "::1"] {
@@ -309,7 +422,8 @@ mod tests {
                 snap.rows
                     .iter()
                     .filter(own)
-                    .any(|c| c.key.local == listener.local_addr().unwrap() && c.state == 2)
+                    .any(|c| c.key.local == listener.local_addr().unwrap()
+                        && c.state == SocketState::Listen)
             );
             assert!(
                 snap.rows
@@ -336,6 +450,7 @@ mod tests {
             missing: 0,
             rows: vec![Connection {
                 key: SocketKey {
+                    source: SnapshotSource::WindowsIpHelper,
                     local,
                     remote: Some(remote),
                     pid: 77,
@@ -343,7 +458,7 @@ mod tests {
                     protocol: 6,
                 },
                 app: Process::default(),
-                state: 5,
+                state: SocketState::Established,
                 bytes: None,
             }],
         };

@@ -208,6 +208,7 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                 ][i as usize % 5];
                                 let row = Connection {
                                     key: SocketKey {
+                                        source: rustwire_collector::connections::SnapshotSource::WindowsIpHelper,
                                         pid: 1200 + i,
                                         birth: 133900000000000000,
                                         local: format!("192.0.2.3:{}", 49000 + i).parse().unwrap(),
@@ -221,11 +222,11 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                                         path: format!(r"C:\Program Files\Sample\{name}"),
                                     },
                                     state: if udp {
-                                        0
+                                        rustwire_collector::connections::SocketState::Udp
                                     } else if i % 5 == 0 {
-                                        2
+                                        rustwire_collector::connections::SocketState::Listen
                                     } else {
-                                        5
+                                        rustwire_collector::connections::SocketState::Established
                                     },
                                     bytes: (i % 3 == 1).then(|| rustwire_core::Bytes {
                                         rx: 42920 * i as u64,

@@ -1,15 +1,35 @@
-//! Windows-only network metadata. No packet payloads or active DNS lookups.
+//! Local network metadata. No packet payloads or active DNS lookups.
+#[cfg(windows)]
 mod adapters;
 pub mod connections;
+#[cfg(windows)]
 mod etw;
+#[cfg(windows)]
+#[path = "process_win.rs"]
 mod process;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod process;
+#[cfg(windows)]
 pub use adapters::AdapterMonitor;
+#[cfg(target_os = "macos")]
+pub use macos::{AdapterMonitor, MacObserver};
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub use process::AdapterMonitor;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::lookup_process as lookup;
+#[cfg(not(target_os = "macos"))]
 pub use process::lookup;
 
+#[cfg(windows)]
 use rustwire_core::{Bytes, CaptureState, Flow, Tick, now};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 
+#[cfg(windows)]
 pub struct Collector {
     trace: Option<etw::Trace>,
     state: CaptureState,
@@ -21,6 +41,7 @@ pub struct Collector {
     last_awake: u64,
 }
 
+#[cfg(windows)]
 pub fn awake() -> u64 {
     let mut value = 0;
     // SAFETY: The API initializes one caller-owned u64, in 100 ns units.
@@ -31,6 +52,7 @@ pub fn awake() -> u64 {
     }
 }
 
+#[cfg(windows)]
 impl Collector {
     pub fn start() -> Self {
         let mut c = Self {

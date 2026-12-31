@@ -1,5 +1,6 @@
 //! Shared, serializable domain types. No Win32, SQL or UI dependencies.
 mod events;
+pub mod observation;
 use anyhow::{Result, ensure};
 pub use events::*;
 use serde::{Deserialize, Serialize};
@@ -265,7 +266,7 @@ impl Bytes {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Process {
     pub pid: u32,
-    /// Windows FILETIME; zero means that attribution is unavailable.
+    /// Instance identifier supplied by the source. Zero means unverified.
     pub created: u64,
     pub path: String,
 }
