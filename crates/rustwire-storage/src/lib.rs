@@ -1,6 +1,8 @@
 //! Native history. The capture service is the sole writer; UI clients only
 //! receive bounded typed query results. Imported files are never attached.
 mod events;
+#[cfg(target_os = "macos")]
+pub mod observed;
 mod read;
 mod rollup;
 mod vault;

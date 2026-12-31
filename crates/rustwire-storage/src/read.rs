@@ -41,12 +41,17 @@ struct Point {
     rx: i64,
     tx: i64,
 }
-fn add(a: &mut i64, b: i64) -> Result<()> {
+pub(crate) fn add(a: &mut i64, b: i64) -> Result<()> {
     ensure!(b >= 0, "出现负流量");
     *a = a.checked_add(b).context("统计数值溢出")?;
     Ok(())
 }
-fn extend_runs(runs: &mut Vec<CoverageRun>, t: i64, step: i64, observed: i64) -> Result<()> {
+pub(crate) fn extend_runs(
+    runs: &mut Vec<CoverageRun>,
+    t: i64,
+    step: i64,
+    observed: i64,
+) -> Result<()> {
     let end = t.checked_add(step).context("采样时间超出范围")?;
     if let Some((a, z, n)) = runs.last_mut() {
         ensure!(*z <= t, "采样时间重叠");
@@ -61,7 +66,7 @@ fn extend_runs(runs: &mut Vec<CoverageRun>, t: i64, step: i64, observed: i64) ->
     Ok(())
 }
 
-fn conditions(f: &Filter, span: (i64, i64)) -> (String, Vec<Value>) {
+pub(crate) fn conditions(f: &Filter, span: (i64, i64)) -> (String, Vec<Value>) {
     let mut args = vec![Value::Integer(span.0), Value::Integer(span.1)];
     let mut cond = "t>=?1 AND t<?2".to_owned();
     for (column, val) in [
@@ -355,21 +360,7 @@ impl Reader {
                 entries.push(row)
             }
         }
-        entries.sort_unstable_by(|x, y| {
-            let order = match f.sort {
-                1 => x.rx.cmp(&y.rx),
-                2 => x.tx.cmp(&y.tx),
-                3 => x.name.cmp(&y.name),
-                _ => (i128::from(x.rx) + i128::from(x.tx))
-                    .cmp(&(i128::from(y.rx) + i128::from(y.tx))),
-            };
-            let dir = if f.ascending { order } else { order.reverse() };
-            dir.then_with(|| x.app.cmp(&y.app))
-                .then_with(|| x.host.cmp(&y.host))
-        });
-        view.matches = entries.len();
-        view.more = view.matches > (f.page + 1) * PAGE;
-        view.rows = entries.into_iter().skip(f.page * PAGE).take(PAGE).collect();
+        paginate(&mut view, f, entries);
         Ok(view)
     }
 
@@ -426,4 +417,21 @@ impl Reader {
             endpoints,
         })
     }
+}
+
+pub(crate) fn paginate(view: &mut View, f: &Filter, mut entries: Vec<Entry>) {
+    entries.sort_unstable_by(|x, y| {
+        let order = match f.sort {
+            1 => x.rx.cmp(&y.rx),
+            2 => x.tx.cmp(&y.tx),
+            3 => x.name.cmp(&y.name),
+            _ => (i128::from(x.rx) + i128::from(x.tx)).cmp(&(i128::from(y.rx) + i128::from(y.tx))),
+        };
+        let dir = if f.ascending { order } else { order.reverse() };
+        dir.then_with(|| x.app.cmp(&y.app))
+            .then_with(|| x.host.cmp(&y.host))
+    });
+    view.matches = entries.len();
+    view.more = view.matches > (f.page + 1) * PAGE;
+    view.rows = entries.into_iter().skip(f.page * PAGE).take(PAGE).collect();
 }

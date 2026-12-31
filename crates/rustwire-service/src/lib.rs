@@ -1,3 +1,7 @@
-//! Shared service engine. The desktop's normal dependency graph excludes this crate.
+//! Platform-specific acquisition and single-writer engines.
+#[cfg(windows)]
 pub mod engine;
+#[cfg(windows)]
 mod queue;
+#[cfg(target_os = "macos")]
+pub mod recording;
