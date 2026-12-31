@@ -169,7 +169,6 @@ impl Connections {
         }
     }
 
-    #[cfg(feature = "ui-qa")]
     pub(crate) fn in_process_view(&self) -> bool {
         self.mac.show
     }

@@ -1,6 +1,7 @@
 //! In-process GPUI snapshots for synthetic fixtures. Excluded from the shipping binary.
 #[cfg(target_os = "macos")]
 mod macos;
+mod motion;
 use crate::state::{Desktop, Page};
 use gpui::*;
 use std::{env, path::PathBuf, time::Duration};
@@ -487,6 +488,10 @@ pub fn run(entity: Entity<Desktop>, window: &mut Window, cx: &mut App) {
                 };
                 std::fs::write(folder.join("tests.log"), report).unwrap();
             }
+            if scene == "motion" {
+                let report = motion::exercise(cx, &entity, &folder).await;
+                std::fs::write(folder.join("tests.log"), report).unwrap();
+            }
             if scene == "service-fixture" {
                 let report = qa_service_workflow(cx, &entity).await;
                 std::fs::write(folder.join("tests.log"), report).unwrap();
@@ -607,7 +612,7 @@ async fn settle(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>) {
                 }
                 w.refresh();
                 w.draw(cx).clear(cx);
-                true
+                !entity.read(cx).motion.running
             })
             .unwrap();
         if ready {

@@ -12,6 +12,7 @@ mod library;
 mod live_icons;
 mod manage;
 mod monitor;
+mod motion;
 mod navigation;
 #[cfg(feature = "ui-qa")]
 mod qa;

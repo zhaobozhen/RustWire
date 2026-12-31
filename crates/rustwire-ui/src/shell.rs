@@ -571,18 +571,27 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.update_motion(w, cx);
+        let motion = self.motion.frame;
         let p = Skin::new(cx.theme().is_dark());
         let width = f32::from(w.viewport_size().width);
         let height = f32::from(w.viewport_size().height);
         let rail = self.prefs.layout.sidebar(self.prefs.side, width);
         let side = rail > 0.;
         let work = width - 24. - rail;
-        let mut main = col()
+        let shell = col()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .child(self.toolbar(p, work, side, cx));
+        let mut main = col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .relative()
+            .left(px(motion.page_x))
+            .opacity(motion.opacity);
         #[cfg(target_os = "macos")]
         let stopped =
             self.monitor.stopped && matches!(self.page, Page::Adapters | Page::Connections);
@@ -615,20 +624,43 @@ impl Render for Desktop {
             main = main.child(self.connections_page(p, work, cx));
         } else if self.page == Page::Adapters {
             main = main.child(self.adapters(p, work, cx));
-        } else if self.custom && self.current.is_some() {
-            main = main.child(self.calendar_page(p, work, height, cx));
         } else if self.current.is_some() {
             let room = height - 172.;
-            let graph_h = if self.page == Page::History {
-                (room * self.prefs.layout.chart_fraction()).clamp(164., (room - 138.).max(164.))
-            } else {
-                (room * 0.30).clamp(142., 232.)
-            };
+            let tall =
+                (room * self.prefs.layout.chart_fraction()).clamp(164., (room - 138.).max(164.));
+            let short = (room * 0.30).clamp(142., 232.);
+            let graph_h = short + (tall - short) * motion.graph;
             main = main
                 .child(self.metrics(p, work, cx))
                 .child(self.graph(p, work, graph_h, cx))
                 .child(self.split_bar(p, cx))
                 .child(self.ranking(p, work, cx));
+            if self.custom || motion.picker > 0. {
+                let visible = motion.picker;
+                // Fade out the old labels before revealing a second set of
+                // dates at the same position, including during a reversal.
+                let backdrop = (visible / 0.45).min(1.);
+                let foreground = ((visible - 0.35) / 0.65).clamp(0., 1.);
+                main = main.child(
+                    col()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(p.bg.opacity(backdrop))
+                        .child(
+                            col()
+                                .flex_1()
+                                .min_h_0()
+                                .mt(px((1. - visible) * 12.))
+                                .mx(px((1. - visible) * if work > 800. { 14. } else { 3. }))
+                                .opacity(foreground)
+                                .child(self.calendar_page(p, work, height, cx)),
+                        )
+                        .when(!self.custom, |sheet| {
+                            sheet.child(div().absolute().inset_0().occlude())
+                        }),
+                );
+            }
         } else {
             main = main.child(row().flex_1().justify_center().child(text::LOADING_HISTORY))
         }
@@ -731,7 +763,7 @@ impl Render for Desktop {
                     .min_h_0()
                     .px(px(12.))
                     .when(side, |s| s.child(self.sidebar(p, rail, cx)))
-                    .child(main),
+                    .child(shell.child(main)),
             )
             .child(self.status(p, width, cx).px(px(16.)))
     }

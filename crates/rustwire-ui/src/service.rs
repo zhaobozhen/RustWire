@@ -388,9 +388,10 @@ mod imp {
                     });
                 panel = panel.child(actions);
             }
-            panel.when(monitor.diagnostics, |panel| {
-                panel.child(self.diagnostic_panel(palette, cx))
-            })
+            panel.when(
+                monitor.diagnostics || self.motion.frame.diagnostics > 0.,
+                |panel| panel.child(self.diagnostic_panel(palette, cx)),
+            )
         }
 
         pub fn service_actions(&self, _palette: Skin, _cx: &mut Context<Self>) -> Div {

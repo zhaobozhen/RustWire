@@ -263,19 +263,25 @@ impl LabelTip {
 impl Render for LabelTip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let skin = Skin::new(cx.theme().is_dark());
-        div().p(px(8.)).child(
-            div()
-                .continuous(7.)
-                .max_w(px(380.))
-                .px(px(10.))
-                .py(px(5.))
-                .border_1()
-                .border_color(skin.stroke)
-                .bg(skin.raised)
-                .text_size(px(12.))
-                .text_color(skin.fg)
-                .child(self.0.clone()),
-        )
+        div()
+            .p(px(8.))
+            .child(
+                div()
+                    .continuous(7.)
+                    .max_w(px(380.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .border_1()
+                    .border_color(skin.stroke)
+                    .bg(skin.raised)
+                    .text_size(px(12.))
+                    .text_color(skin.fg)
+                    .child(self.0.clone()),
+            )
+            .relative()
+            .with_animation("hint-in", crate::motion::appear(), |tip, t| {
+                tip.opacity(t).top(px((1. - t) * 5.))
+            })
     }
 }
 

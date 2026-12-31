@@ -537,12 +537,8 @@ impl Desktop {
             return self.process_page(p, width, cx);
         }
         let horizontal = width >= 990.;
-        let work = width
-            - if m.picked.is_some() && horizontal {
-                296.
-            } else {
-                0.
-            };
+        let reveal = self.motion.frame.socket;
+        let work = width - if horizontal { 296. * reveal } else { 0. };
         let mut toolbar = row()
             .flex_shrink_0()
             .gap(px(3.))
@@ -687,8 +683,25 @@ impl Desktop {
             .flex_1()
             .when(!horizontal, |v| v.flex_col())
             .child(table);
-        if let Some(item) = &m.picked {
-            main = main.child(self.connection_panel(item, p, horizontal, cx));
+        if reveal > 0. {
+            main = main.child(
+                div()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .bg(p.header)
+                    .when(horizontal, |area| area.w(px(296. * reveal)).h_full())
+                    .when(!horizontal, |area| area.h(px(177. * reveal)).w_full())
+                    .when_some(m.picked.as_ref(), |area, item| {
+                        area.child(
+                            div()
+                                .bg(p.panel)
+                                .opacity(reveal)
+                                .when(horizontal, |inner| inner.w(px(296.)).h_full())
+                                .when(!horizontal, |inner| inner.h(px(177.)).w_full())
+                                .child(self.connection_panel(item, p, horizontal, cx)),
+                        )
+                    }),
+            );
         }
         #[cfg(windows)]
         let note = if m.table.missing > 0 {

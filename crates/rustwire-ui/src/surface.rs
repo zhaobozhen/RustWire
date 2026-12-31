@@ -153,6 +153,10 @@ pub fn track<const N: usize>(base: Hsla, parts: [(f32, Hsla); N]) -> impl IntoEl
     )
 }
 
+pub fn marker(window: &mut Window, b: Bounds<Pixels>, color: Hsla) {
+    draw(window, b, 4., color.into(), px(0.), false);
+}
+
 pub fn outline_selection(window: &mut Window, b: Bounds<Pixels>, fill: Hsla, edge: Hsla) {
     draw(window, b, 4., fill.into(), px(0.), false);
     if b.size.width > px(2.) && b.size.height > px(2.) {

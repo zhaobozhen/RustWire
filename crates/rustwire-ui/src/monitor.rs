@@ -626,9 +626,10 @@ impl Desktop {
                     },
                 ));
         }
-        body.when(monitor.diagnostics, |v| {
-            v.child(self.diagnostic_panel(p, cx))
-        })
+        body.when(
+            monitor.diagnostics || self.motion.frame.diagnostics > 0.,
+            |v| v.child(self.diagnostic_panel(p, cx)),
+        )
         .child(p.line())
         .child(self.service_actions(p, cx))
     }

@@ -75,6 +75,7 @@ pub enum NavigatorDrag {
 }
 
 pub struct Desktop {
+    pub motion: crate::motion::Motion,
     pub page: Page,
     pub service: crate::service::Maintenance,
     pub alerts: crate::alerts::Alerts,
@@ -167,6 +168,8 @@ impl Desktop {
             })
             .detach();
         }
+        cx.observe_window_activation(window, |s, _, cx| s.sync_motion_preference(cx))
+            .detach();
         cx.observe_window_appearance(window, |s, w, cx| {
             if s.prefs.theme == 0 {
                 s.apply_theme(w, cx)
@@ -185,6 +188,7 @@ impl Desktop {
 
         let mut s = Self {
             page: Page::History,
+            motion: Default::default(),
             service: Default::default(),
             alerts: Default::default(),
             management: Default::default(),
@@ -322,6 +326,7 @@ impl Desktop {
                     Ok((lib, prefs)) => {
                         if id == 1 {
                             s.prefs = prefs;
+                            s.sync_motion_preference(cx);
                             s.connections.options = s.prefs.connections.clone();
                             if s.prefs.layout.topmost && !crate::tray::topmost(w, true) {
                                 s.prefs.layout.topmost = false;

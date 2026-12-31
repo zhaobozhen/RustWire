@@ -18,6 +18,12 @@ const TABS: [(Page, &str, I); 7] = [
     (Page::Settings, common::SETTINGS, I::Settings),
 ];
 
+pub(crate) fn tab_index(page: Page) -> usize {
+    TABS.iter()
+        .position(|tab| tab.0 == page)
+        .expect("listed page")
+}
+
 fn tab_shortcut(index: usize) -> &'static str {
     if cfg!(target_os = "macos") {
         ["⌘1", "⌘2", "⌘3", "⌘4", "⌘6", "⌘5", "⌘,"][index]
@@ -73,7 +79,7 @@ impl Desktop {
         if page == Page::History && self.is_native() {
             common::TRAFFIC
         } else {
-            TABS.iter().find(|v| v.0 == page).expect("listed page").1
+            TABS[tab_index(page)].1
         }
     }
     pub fn toggle_topmost(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -184,28 +190,7 @@ impl Desktop {
                             .continuous(3.),
                     )
                 })
-                .when(active && vertical, |s| {
-                    s.bg(p.soft).text_color(p.accent).child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .continuous(3.)
-                            .h(px(16.))
-                            .w(px(3.))
-                            .bg(p.accent),
-                    )
-                })
-                .when(active && !vertical, |s| {
-                    s.child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .continuous(3.)
-                            .w(px(16.))
-                            .h(px(3.))
-                            .bg(p.accent),
-                    )
-                })
+                .when(active && vertical, |s| s.bg(p.soft).text_color(p.accent))
                 .when(disabled, |s| s.opacity(DISABLED_OPACITY))
                 .tooltip(move |w, cx| {
                     LabelTip::new(if disabled {
@@ -228,7 +213,45 @@ impl Desktop {
                 });
             nav = nav.child(button);
         }
-        nav.flex_shrink_0()
+        // Measure the real button centers. The settings item is at the bottom
+        // of the sidebar, and compact tabs have a different width.
+        let centers = std::rc::Rc::new(std::cell::Cell::new([px(0.); TABS.len()]));
+        let measured = centers.clone();
+        let current = self.motion.frame.nav;
+        let indicator = canvas(
+            |_, _, _| (),
+            move |b, _, w, _| {
+                let anchors = centers.get();
+                let index = current.floor() as usize;
+                let next = (index + 1).min(anchors.len() - 1);
+                let phase = current.fract();
+                let pos = anchors[index] + (anchors[next] - anchors[index]) * phase;
+                let len = px(16. + phase * (1. - phase) * 28.);
+                let area = if vertical {
+                    bounds(point(b.left(), pos - len * 0.5), size(px(3.), len))
+                } else {
+                    bounds(
+                        point(pos - len * 0.5, b.bottom() - px(3.)),
+                        size(len, px(3.)),
+                    )
+                };
+                crate::surface::marker(w, area, p.accent);
+            },
+        );
+        nav.relative()
+            .flex_shrink_0()
+            .on_children_prepainted(move |children, _, _| {
+                measured.set(std::array::from_fn(|index| {
+                    let offset = if vertical {
+                        1 + usize::from(index == TABS.len() - 1)
+                    } else {
+                        0
+                    };
+                    let b = children[index + offset];
+                    if vertical { b.center().y } else { b.center().x }
+                }));
+            })
+            .child(indicator.absolute().inset_0())
     }
     pub fn sidebar(&self, p: Skin, side: f32, cx: &mut Context<Self>) -> Div {
         let resize = div()

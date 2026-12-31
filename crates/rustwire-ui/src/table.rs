@@ -299,7 +299,7 @@ impl Desktop {
         nav
     }
     fn side_panel(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let row_data = self.selected.and_then(|i| self.view.rows.get(i));
+        let row_data = self.displayed_row();
         let mut panel = col()
             .id("detail")
             .overflow_y_scroll()
@@ -493,11 +493,8 @@ impl Desktop {
     }
     pub fn ranking(&self, p: Skin, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let panel_width = (width * 0.28).clamp(258., 348.);
-        let space = if self.panel {
-            width - panel_width
-        } else {
-            width
-        };
+        let open = self.motion.frame.inspector;
+        let space = width - panel_width * open;
         let layout = Layout::for_width(space);
         let hosts = self.filter.hosts;
         let mut toolbar = row().h(px(42.)).flex_shrink_0().px(px(12.)).gap(px(3.));
@@ -577,6 +574,8 @@ impl Desktop {
             main = main.child(
                 div()
                     .relative()
+                    .top(px(5. * (1. - self.motion.frame.ranking)))
+                    .opacity(0.42 + 0.58 * self.motion.frame.ranking)
                     .flex_1()
                     .min_h_0()
                     .child(list)
@@ -589,8 +588,28 @@ impl Desktop {
             .min_h_0()
             .flex_1()
             .child(main)
-            .when(self.panel, |el| {
-                el.child(self.side_panel(p, panel_width, cx))
+            .when(open > 0., |el| {
+                el.child(
+                    row()
+                        .flex_shrink_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .w(px(panel_width * open))
+                        .bg(p.header)
+                        .relative()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(panel_width))
+                                .flex_shrink_0()
+                                .opacity(open)
+                                .bg(p.panel)
+                                .child(self.side_panel(p, panel_width, cx)),
+                        )
+                        .when(!self.panel, |area| {
+                            area.child(div().absolute().inset_0().occlude())
+                        }),
+                )
             })
     }
 }

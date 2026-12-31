@@ -164,8 +164,13 @@ impl Desktop {
         cx.notify();
     }
     pub fn diagnostic_panel(&self, p: Skin, cx: &mut Context<Self>) -> ContinuousBox {
+        let progress = self.motion.frame.diagnostics;
         let mut panel = col()
-            .continuous(7.)
+            .continuous(7. + 6. * (1. - progress))
+            .opacity(progress)
+            .mx(px(8. * (1. - progress)))
+            .overflow_hidden()
+            .when(progress < 1., |panel| panel.max_h(px(410. * progress)))
             .gap(px(5.))
             .px(px(13.))
             .py(px(10.))

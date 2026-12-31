@@ -432,7 +432,17 @@ impl Desktop {
                 .child(actions);
         }
         if !matches!(self.transfer, Transfer::Idle) {
-            source = source.child(self.jobs(p, cx));
+            let id = match self.transfer {
+                Transfer::Confirm(_) => "confirm",
+                Transfer::Ready(_) => "preview",
+                Transfer::Working { .. } => "progress",
+                _ => "result",
+            };
+            source = source.child(self.jobs(p, cx).relative().with_animation(
+                id,
+                crate::motion::appear(),
+                |body, t| body.opacity(t).top(px((1. - t) * 6.)),
+            ));
         }
         let mut list = p
             .panel()
@@ -600,6 +610,35 @@ impl Desktop {
                             },
                         ))
                 })
+                .child(p.line())
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(icon(I::Activity, 18.).text_color(p.accent))
+                        .child(div().pl(px(6.)).child(text::MOTION))
+                        .when(width > 800., |line| {
+                            line.child(label(text::MOTION_HINT, p.muted).ml(px(8.)))
+                        })
+                        .child(fill_space())
+                        .children(
+                            [text::SYSTEM, text::MOTION_OFF]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, name)| {
+                                    let off = i == 1;
+                                    p.button(("motion", i), self.prefs.reduce_motion == off)
+                                        .child(name)
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            if s.prefs.reduce_motion != off {
+                                                s.prefs.reduce_motion = off;
+                                                s.sync_motion_preference(cx);
+                                                s.save(cx);
+                                                cx.notify();
+                                            }
+                                        }))
+                                }),
+                        ),
+                )
                 .child(p.line())
                 .child(
                     row()
