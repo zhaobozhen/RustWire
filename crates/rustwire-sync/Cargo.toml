@@ -8,6 +8,8 @@ publish.workspace = true
 fixtures = []
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
 base64 = "0.23.1"
 anyhow.workspace = true
 serde.workspace = true
@@ -16,14 +18,13 @@ rusqlite.workspace = true
 rustwire-core.workspace = true
 tempfile.workspace = true
 chrono.workspace = true
-sha2 = "0.10"
 flate2 = { version = "1.2", default-features = false, features = ["rust_backend"] }
 orion = "=0.18.3"
 zeroize = "1"
 opendal = {version = "=0.60.0", default-features = false, features = ["services-s3", "http-transport-reqwest-native-tls", "reqsign-rustcrypto", "executors-tokio"] }
 opendal-http-transport-reqwest = {version="=0.60.0", default-features=false, features=["native-tls"]}
 reqwest = {version="=0.13.6", default-features=false, features=["native-tls","form","query"]}
-quick-xml = "0.41"
+quick-xml = "0.43"
 tokio = {version = "1", features = ["rt", "time", "net"]}
 url = "2"
 

@@ -157,13 +157,16 @@ mod tests {
             .unwrap();
         let steps = Arc::new(AtomicUsize::new(0));
         let cost = steps.clone();
-        store.index.progress_handler(
-            1000,
-            Some(move || {
-                cost.fetch_add(1, Ordering::Relaxed);
-                false
-            }),
-        );
+        store
+            .index
+            .progress_handler(
+                1000,
+                Some(move || {
+                    cost.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
         store.compact(now).unwrap();
         let operations = steps.load(Ordering::Relaxed) * 1000;
         let totals: (i64, i64, i64) = store

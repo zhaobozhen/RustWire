@@ -523,11 +523,10 @@ fn dav_list(bytes: &[u8]) -> Result<Vec<String>> {
     let mut root = false;
     loop {
         match reader.read_event()? {
-            Event::Start(e) if e.local_name().as_ref() == b"href" => href = true,
-            Event::End(e) if e.local_name().as_ref() == b"href" => href = false,
+            Event::Start(e) if e.local_name().as_ref() == "href" => href = true,
+            Event::End(e) if e.local_name().as_ref() == "href" => href = false,
             Event::Text(t) if href => {
-                let raw = t.decode()?;
-                let path = raw.trim();
+                let path = t.trim();
                 if path.ends_with('/') && !root {
                     root = true;
                 } else {
@@ -547,4 +546,13 @@ fn dav_list(bytes: &[u8]) -> Result<Vec<String>> {
     }
     ensure!(root, "目录响应无效");
     Ok(result)
+}
+
+#[test]
+fn dav_listing_keeps_namespaced_hrefs_and_rejects_untrusted_markup() {
+    let xml = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/备份/</d:href></d:response>
+        <d:response><d:href> /备份/objects/ab-123 </d:href></d:response></d:multistatus>"#;
+    assert_eq!(dav_list(xml.as_bytes()).unwrap(), ["ab-123"]);
+    assert!(dav_list(b"<!DOCTYPE list><list><href>/</href></list>").is_err());
+    assert!(dav_list(b"<list><href>/</href><href>/bad\xff</href></list>").is_err());
 }

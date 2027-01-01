@@ -265,11 +265,11 @@ fn space(dir: &Path) -> Result<u64> {
 fn verify(root: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
     for file in files(root)? {
         check(cancel)?;
-        let db = read::open(&file)?;
+        let mut db = read::open(&file)?;
         // Maintenance can take longer than an interactive query. Let the
         // caller cancel a long quick_check from inside the SQLite VM.
         let flag = cancel.clone();
-        db.progress_handler(10000, Some(move || flag.load(Ordering::Acquire)));
+        db.progress_handler(10000, Some(move || flag.load(Ordering::Acquire)))?;
         ensure!(
             db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))? == "ok",
             "备份完整性检查失败"
@@ -283,7 +283,7 @@ fn clear_copy(root: &Path, lo: i64, hi: i64, cancel: &Arc<AtomicBool>) -> Result
     let flag = cancel.clone();
     store
         .index
-        .progress_handler(10000, Some(move || flag.load(Ordering::Relaxed)));
+        .progress_handler(10000, Some(move || flag.load(Ordering::Relaxed)))?;
     let months = store
         .index
         .prepare("SELECT ym FROM months")?

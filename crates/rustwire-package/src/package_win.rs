@@ -4,7 +4,6 @@
 mod msi;
 use anyhow::{Context, Result, ensure};
 use msi::Database;
-use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::Write,
@@ -391,13 +390,12 @@ pub fn run() -> Result<()> {
     let stage = temp.path().join("RustWire.msi");
     assemble(&dir, &stage, fixture)?;
     inspect(&stage)?;
-    let mut digest = Sha256::new();
-    std::io::copy(&mut fs::File::open(&stage)?, &mut digest)?;
+    let digest = crate::sha256_file(&stage)?;
     let mut tmp = tempfile::NamedTempFile::new_in(temp.path())?;
     std::io::copy(&mut fs::File::open(stage)?, tmp.as_file_mut())?;
     tmp.flush()?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(out).map_err(|e| e.error)?;
-    println!("sha256={:x}", digest.finalize());
+    println!("sha256={digest}");
     Ok(())
 }

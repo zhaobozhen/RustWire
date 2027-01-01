@@ -38,11 +38,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 rustwire-ipc.workspace = true
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
 # Embedded DB-IP Lite only. Never enable the optional network client.
 utopia-geo = { version = "=0.1.1", default-features = false }
 image = { version = "0.25.10", default-features = false }
-gpui-component = "=1.1.0"
-gpui-kit-assets = "=1.1.0"
+gpui-component = "=1.2.0"
+gpui-kit-assets = "=1.2.0"
 # Use individual SVG constants, not the optional whole-library search indexes.
 pictogram-core = "=0.5.0"
 pictogram-icons-simple = "=0.5.1"
@@ -51,7 +53,6 @@ chrono.workspace = true
 iana-time-zone = "0.1.65"
 anyhow.workspace = true
 serde_json.workspace=true
-sha2="0.10"
 csv="1"
 tempfile.workspace = true
 rustwire-glasswire.workspace = true

@@ -122,7 +122,7 @@ impl Store {
     fn open_at(root: &Path) -> Result<Self> {
         ensure!(!root.is_symlink(), "历史目录不可重定向");
         fs::create_dir_all(root)?;
-        let index = Connection::open(regular(root, "index.sqlite")?)?;
+        let mut index = Connection::open(regular(root, "index.sqlite")?)?;
         index.busy_handler(Some(writer::wait_for_lock))?;
         index.execute_batch(
             "PRAGMA trusted_schema=OFF;PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL;",
@@ -531,6 +531,25 @@ mod writer_tests {
     use std::time::Duration;
 
     #[test]
+    fn sqlite_unsigned_counts_are_checked_at_the_signed_boundary() {
+        let db = Connection::open_in_memory().unwrap();
+        let max = i64::MAX as u64;
+        assert_eq!(
+            db.query_row("SELECT ?", [max], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            max
+        );
+        assert!(
+            db.query_row("SELECT ?", [max + 1], |r| r.get::<_, u64>(0))
+                .is_err()
+        );
+        assert!(
+            db.query_row("SELECT -1", [], |r| r.get::<_, usize>(0))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn commit_busy_does_not_replay_a_batch_or_recreate_its_journals() {
         use std::sync::{
             Arc,
@@ -560,7 +579,8 @@ mod writer_tests {
                     writes.fetch_add(1, Ordering::Relaxed);
                     let _ = tx.send(());
                 }
-            }));
+            }))
+            .unwrap();
         // Force a real SQLITE_BUSY at COMMIT rather than spending 2 s in SQLite.
         store.index.busy_timeout(Duration::from_millis(5)).unwrap();
         let release = std::thread::spawn(move || {

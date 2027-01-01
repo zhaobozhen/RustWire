@@ -25,7 +25,7 @@ fn key(program: &Path) -> Result<String> {
         }
         digest.update(&buf[..size]);
     }
-    Ok(format!("{BINDING}{:x}", digest.finalize()))
+    Ok(format!("{BINDING}{}", hex::encode(digest.finalize())))
 }
 
 fn chosen(db: &Connection) -> Result<u64> {

@@ -10,9 +10,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 pub type Cancel = Arc<AtomicBool>;
-pub fn watch(db: &Connection, cancel: &Cancel) {
+pub fn watch(db: &mut Connection, cancel: &Cancel) -> rusqlite::Result<()> {
     let stop = cancel.clone();
-    db.progress_handler(10000, Some(move || stop.load(Ordering::Relaxed)));
+    db.progress_handler(10000, Some(move || stop.load(Ordering::Relaxed)))
 }
 mod source;
 
@@ -75,7 +75,7 @@ fn write_batch(
     cancel: &Cancel,
 ) -> Result<()> {
     let source = &snap.source;
-    watch(db, cancel);
+    watch(db, cancel)?;
     db.execute_batch(
         "PRAGMA trusted_schema=OFF;CREATE TEMP TABLE keep(timestamp INTEGER PRIMARY KEY);",
     )?;
@@ -261,7 +261,8 @@ fn open_import_lock(output: &Path) -> Result<File> {
         )?;
         let name = output.file_name().unwrap_or_default().to_string_lossy();
         let digest = Sha256::digest(format!("{}\0{name}", canonical_parent.display()).as_bytes());
-        let lock_path = std::env::temp_dir().join(format!("rustwire-import-{digest:x}.lock"));
+        let lock_path =
+            std::env::temp_dir().join(format!("rustwire-import-{}.lock", hex::encode(digest)));
         use std::os::unix::fs::OpenOptionsExt;
         let file = fs::OpenOptions::new()
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

@@ -569,7 +569,7 @@ fn concurrent_import_for_same_output_is_refused() {
             )
             .as_bytes(),
         );
-        std::env::temp_dir().join(format!("rustwire-import-{digest:x}.lock"))
+        std::env::temp_dir().join(format!("rustwire-import-{}.lock", hex::encode(digest)))
     };
     let held = fs::OpenOptions::new()
         .read(true)

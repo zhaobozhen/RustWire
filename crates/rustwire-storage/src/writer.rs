@@ -71,7 +71,7 @@ impl BatchTiming {
         // Never replay a write on IOERR, FULL, an extended code or lost state.
         let result = loop {
             let attempt = db.execute_batch("COMMIT");
-            if matches!(&attempt, Err(Error::SqliteFailure(e, _)) if e.extended_code == ffi::SQLITE_BUSY)
+            if matches!(&attempt, Err(Error::SqliteFailure(e, _)) if e.extended_code.get() == ffi::SQLITE_BUSY)
                 && !db.is_autocommit()
                 && self.backoff(started)
             {

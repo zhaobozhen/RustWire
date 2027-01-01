@@ -274,7 +274,7 @@ impl History {
 
     fn reader(&self, cancel: &Arc<AtomicBool>) -> Result<Connection> {
         ensure!(!cancel.load(Ordering::Acquire), "已取消");
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             self.path()?,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
@@ -286,7 +286,7 @@ impl History {
             Some(move || {
                 cancel.load(Ordering::Acquire) || start.elapsed() > Duration::from_secs(10)
             }),
-        );
+        )?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")?;
         verify_schema(&db)?;
         Ok(db)

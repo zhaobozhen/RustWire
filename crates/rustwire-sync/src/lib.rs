@@ -27,7 +27,7 @@ use zeroize::Zeroize;
 const MAX: usize = 16 * 1024 * 1024;
 const HEADER: &str = "rustwire-v1";
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 fn valid_id(s: &str) -> bool {
     s.len() == 64
@@ -39,16 +39,8 @@ fn random_bytes() -> Result<[u8; 32]> {
     orion::util::secure_rand_bytes(&mut bytes)?;
     Ok(bytes)
 }
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut code = String::with_capacity(64);
-    for b in bytes {
-        write!(code, "{b:02x}").unwrap();
-    }
-    code
-}
 pub fn random_id() -> Result<String> {
-    Ok(hex(&random_bytes()?))
+    Ok(hex::encode(random_bytes()?))
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -119,7 +111,7 @@ impl Profile {
         &self.device
     }
     pub fn recovery_code(&self) -> String {
-        hex(&self.key)
+        hex::encode(self.key.as_slice())
     }
     pub fn rename(&mut self, name: &str) -> Result<()> {
         ensure!(model::valid_name(name), "设备名称无效");

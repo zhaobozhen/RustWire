@@ -82,6 +82,6 @@ fn read(local: SocketAddr, remote: SocketAddr) -> Option<u32> {
         _ => return None,
     };
     // FineRtt.SumRtt is a smoothed estimate in µs, unlike Path.SumRtt.
-    (status == 0 && rw.EnableCollection && !matches!(stats.SumRtt, 0 | u32::MAX))
+    (status == 0 && rw.EnableCollection != 0 && !matches!(stats.SumRtt, 0 | u32::MAX))
         .then_some(stats.SumRtt)
 }

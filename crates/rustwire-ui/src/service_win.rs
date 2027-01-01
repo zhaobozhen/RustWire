@@ -113,9 +113,17 @@ fn verify_binary(path: &Path, digest: &str) -> Result<fs::File> {
         .share_mode(FILE_SHARE_READ)
         .open(path)?;
     let mut hash = Sha256::new();
-    io::copy(&mut f, &mut hash)?;
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        match io::Read::read(&mut f, &mut buffer) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&buffer[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
     ensure!(
-        format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest),
+        hex::encode(hash.finalize()).eq_ignore_ascii_case(digest),
         text::invalid_service()
     );
     Ok(f)
@@ -323,7 +331,11 @@ mod tests {
         let path = tmp.path().join("fixture.bin");
         fs::write(&path, b"fixture").unwrap();
         assert!(verify_binary(&path, &"0".repeat(64)).is_err());
-        let digest = format!("{:x}", Sha256::digest(b"fixture"));
+        let digest = hex::encode(Sha256::digest(b"fixture"));
+        assert_eq!(
+            digest,
+            "f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d"
+        );
         let lock = verify_binary(&path, &digest).unwrap();
         assert!(fs::File::options().write(true).open(&path).is_err());
         drop(lock);

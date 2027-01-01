@@ -93,7 +93,7 @@ fn hash_file(
         destination.write_all(&buffer[..size])?;
         total = total.checked_add(size as u64).context("文件过大")?;
     }
-    Ok((total, format!("{:x}", digest.finalize())))
+    Ok((total, hex::encode(digest.finalize())))
 }
 
 fn hashes(paths: &Paths, locks: &LockedFiles, cancel: &Cancel) -> Result<Files> {

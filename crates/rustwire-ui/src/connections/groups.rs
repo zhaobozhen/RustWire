@@ -76,7 +76,7 @@ impl Connections {
             let (identity, name) = c.category();
             let group = *positions.entry(identity.clone()).or_insert_with(|| {
                 // A preference should not end up storing executable paths or endpoints.
-                let key = format!("{:x}", Sha256::digest(identity.as_bytes()));
+                let key = hex::encode(Sha256::digest(identity.as_bytes()));
                 let open = if self.query.is_empty() {
                     manual.contains(key.as_str())
                 } else {

@@ -1,4 +1,4 @@
-use crate::{Cancel, decode::address, source::open, watch};
+use crate::{Cancel, decode::address, source::open};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params_from_iter, types::Value};
 use std::path::Path;
@@ -36,8 +36,7 @@ pub fn detail(path: &Path, f: &Filter, entry: &Entry, cancel: &Cancel) -> Result
     if let Some(address) = &entry.host {
         narrowed.host = Some(address.clone())
     }
-    let db = open(path)?;
-    watch(&db, cancel);
+    let db = open(path)?.watching(cancel)?;
     let (cond, args) = conditions(&narrowed, f.start, f.end);
     let peer = if entry.app.is_some() {
         "remote_host"
@@ -141,8 +140,7 @@ pub fn export_interval(
     stop: &Cancel,
     mut emit: impl FnMut(rustwire_core::replication::Record) -> Result<()>,
 ) -> Result<()> {
-    let db = open(path)?;
-    watch(&db, stop);
+    let db = open(path)?.watching(stop)?;
     let mut sql = db.prepare(
         "SELECT t.timestamp,t.step,t.app_id,a.name,a.path,t.remote_host,
         t.remote_port,t.protocol,t.inbound_bytes,t.outbound_bytes FROM traffic t
@@ -235,8 +233,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
         "查询已取消"
     );
     let bounds = bounds(path)?;
-    let db = open(path)?;
-    watch(&db, cancel);
+    let db = open(path)?.watching(cancel)?;
     ensure!(f.end == 0 || f.start < f.end, "时间起点必须早于终点");
     let start = edge(&db, f.start.max(bounds.0), false)?;
     let end = edge(
@@ -430,8 +427,7 @@ fn load(path: &Path, f: &Filter, cancel: &Cancel, projection: Projection) -> Res
 
 type Icon = (i64, u32, Vec<u8>);
 pub fn icons(path: &Path, ids: &[i64], stop: &Cancel) -> Result<Vec<Icon>> {
-    let db = open(path)?;
-    watch(&db, stop);
+    let db = open(path)?.watching(stop)?;
     read_icons(&db, ids.iter().copied())
 }
 
@@ -456,8 +452,7 @@ pub fn coverage(path: &Path, cancel: &Cancel) -> Result<Vec<(i64, i64)>> {
         !cancel.load(std::sync::atomic::Ordering::Relaxed),
         "查询已取消"
     );
-    let db = open(path)?;
-    watch(&db, cancel);
+    let db = open(path)?.watching(cancel)?;
     let mut stmt = db.prepare("SELECT timestamp,step FROM timeline ORDER BY timestamp")?;
     let mut rows = stmt.query([])?;
     let mut intervals: Vec<(i64, i64)> = Vec::new();

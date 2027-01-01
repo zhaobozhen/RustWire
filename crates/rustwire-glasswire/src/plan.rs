@@ -102,8 +102,7 @@ impl Plan {
                 _ => unreachable!(),
             };
             report.shards[level] += 1;
-            let db = open(&shard.path)?;
-            crate::watch(&db, cancel);
+            let db = open(&shard.path)?.watching(cancel)?;
             ensure!(
                 db.table_exists(None, "traffic_stats")?,
                 "缺少 traffic_stats 表"

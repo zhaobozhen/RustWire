@@ -9,11 +9,12 @@ name = "rustwire"
 path = "src/main.rs"
 
 [dependencies]
+sha2.workspace = true
+hex.workspace = true
 anyhow.workspace = true
 rustwire-core.workspace = true
 csv = "1"
 rusqlite.workspace = true
-sha2 = "0.10"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

@@ -1,8 +1,8 @@
 //! Native macOS `.app` and DMG packaging for local RustWire builds.
 //! Never bundles a Library, user database, log or system extension, and never
 //! signs or notarizes unless explicitly asked via an ad-hoc test flag.
+use crate::sha256_file;
 use anyhow::{Context, Result, bail, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     env,
     ffi::CString,
@@ -191,13 +191,6 @@ fn info_plist(v: &str) -> String {
 "#,
         bv = build_number(v),
     )
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut f = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut f, &mut hasher)?;
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn publish(source: &Path, destination: &Path) -> Result<()> {

@@ -70,6 +70,13 @@ impl std::ops::Deref for ReadDb {
     }
 }
 
+impl ReadDb {
+    pub(crate) fn watching(mut self, cancel: &crate::Cancel) -> Result<Self> {
+        crate::watch(&mut self.db, cancel)?;
+        Ok(self)
+    }
+}
+
 pub(crate) fn open(path: &Path) -> Result<ReadDb> {
     #[cfg(target_os = "macos")]
     let locked = crate::macos::read(path, false)?;
@@ -170,7 +177,7 @@ pub(crate) fn fingerprint(files: &Files) -> String {
         hash.update([0]);
         hash.update(digest.as_bytes());
     }
-    format!("{:x}", hash.finalize())
+    hex::encode(hash.finalize())
 }
 
 impl Source {

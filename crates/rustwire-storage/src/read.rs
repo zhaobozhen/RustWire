@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(crate) fn open(file: &Path) -> Result<Connection> {
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         file,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
@@ -21,7 +21,7 @@ pub(crate) fn open(file: &Path) -> Result<Connection> {
     conn.progress_handler(
         10000,
         Some(move || start.elapsed() > Duration::from_secs(10)),
-    );
+    )?;
     Ok(conn)
 }
 pub struct Reader {

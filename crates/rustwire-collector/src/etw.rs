@@ -360,7 +360,7 @@ impl Trace {
         // Subscribe to DNS completion metadata only, never payloads. Failure
         // leaves the IP-only view available, without any extra DNS requests.
         let filter = EVENT_FILTER_EVENT_ID {
-            FilterIn: true,
+            FilterIn: 1,
             Reserved: 0,
             Count: 1,
             Events: [3008],
