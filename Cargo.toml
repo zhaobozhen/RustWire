@@ -15,7 +15,7 @@ chrono = "0.4"
 rusqlite = { version = "0.37", features = ["bundled", "hooks", "backup"] }
 tempfile = "3"
 libc = "0.2"
-windows-sys = {version = "0.61.2", features = ["Win32_Foundation"]}
+windows-sys = {version = "0.101.0", features = ["Win32_Foundation"]}
 rustwire-core = { path = "crates/rustwire-core" }
 rustwire-glasswire = { path = "crates/rustwire-glasswire" }
 rustwire-collector = { path = "crates/rustwire-collector" }

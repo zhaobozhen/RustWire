@@ -5493,7 +5493,7 @@ dependencies = [
  "libc",
  "rustwire-core",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5526,7 +5526,7 @@ dependencies = [
  "rustwire-core",
  "serde",
  "serde_json",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5538,7 +5538,7 @@ dependencies = [
  "libc",
  "sha2 0.10.9",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5551,7 +5551,7 @@ dependencies = [
  "rustwire-ipc",
  "rustwire-storage",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5565,7 +5565,7 @@ dependencies = [
  "rustwire-core",
  "sha2 0.10.9",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -5590,7 +5590,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
 ]
 
@@ -5632,7 +5632,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "utopia-geo",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
