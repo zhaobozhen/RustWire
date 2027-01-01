@@ -16,7 +16,7 @@ rusqlite.workspace = true
 rustwire-core.workspace = true
 tempfile.workspace = true
 chrono.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 flate2 = { version = "1.2", default-features = false, features = ["rust_backend"] }
 orion = "=0.18.3"
 zeroize = "1"
