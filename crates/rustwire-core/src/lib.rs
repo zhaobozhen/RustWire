@@ -140,8 +140,33 @@ pub struct Gap {
     pub end: i64,
     pub reason: String,
 }
+/// All measurements in one row refer to the same completed batch.
+/// Lock wait includes busy-handler sleeps and explicit lock backoff, not disk I/O.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct WriteSample {
+    pub at: i64,
+    pub ticks: usize,
+    pub queue_ms: u64,
+    pub batch_ms: u64,
+    pub commit_ms: u64,
+    pub lock_wait_ms: u64,
+    pub commit_lock_ms: u64,
+    pub retries: u64,
+    pub commit_retries: u64,
+    pub remaining: usize,
+    pub saved: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WriterStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<WriteSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slowest: Option<WriteSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_slow: Option<WriteSample>,
+    #[serde(default)]
+    pub slow_batches: u64,
     pub batch_max_ms: u64,
     pub commit_max_ms: u64,
     pub maintenance_max_ms: u64,
@@ -149,11 +174,30 @@ pub struct WriterStats {
     pub pending_max: usize,
 }
 
+impl WriterStats {
+    pub fn record(&mut self, sample: WriteSample) {
+        self.batch_max_ms = self.batch_max_ms.max(sample.batch_ms);
+        self.commit_max_ms = self.commit_max_ms.max(sample.commit_ms);
+        self.busy_retries = self.busy_retries.saturating_add(sample.retries);
+        self.last = Some(sample);
+        if self
+            .slowest
+            .is_none_or(|old| sample.batch_ms > old.batch_ms)
+        {
+            self.slowest = Some(sample);
+        }
+        if sample.batch_ms >= 1000 {
+            self.last_slow = Some(sample);
+            self.slow_batches = self.slow_batches.saturating_add(1);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Status {
     /// Session high-water marks, absent on older writers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub writer: Option<WriterStats>,
+    pub writer: Option<Box<WriterStats>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_export: Option<u8>,
     pub at: i64,

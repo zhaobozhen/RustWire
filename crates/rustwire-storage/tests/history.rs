@@ -1177,3 +1177,32 @@ fn physical_tunnel_and_loopback_are_not_extra_app_bytes() {
     // between their bytes, or infer physical internet usage from their sum.
     assert_eq!((v.matches, v.rx, v.tx), (2, 120, 43));
 }
+
+#[test]
+fn late_spike_at_the_sixty_second_boundary_survives_catch_up() {
+    use rustwire_core::{Kind, Policy};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store
+        .configure(&Policy {
+            bytes_per_second: 1000,
+            ..Policy::default()
+        })
+        .unwrap();
+    let mut first = tick(T);
+    first.flows[0].bytes = Bytes { rx: 600, tx: 0 };
+    store.record(&first).unwrap();
+    for start in (1..=60).step_by(15) {
+        let mut group: Vec<_> = (start..start + 15).map(|i| tick(T + i)).collect();
+        if start == 46 {
+            group[14].flows.push(first.flows[0].clone());
+        }
+        store.batch(&group.iter().collect::<Vec<_>>()).unwrap();
+    }
+    let r = Reader::open(dir.path()).unwrap();
+    let feed = r.alerts(0, Some(Kind::Spike), T + 60).unwrap();
+    assert_eq!(feed.items.len(), 1);
+    assert_eq!((feed.items[0].at, feed.items[0].value), (T, 1200));
+    let v = r.query(&filter()).unwrap();
+    assert_eq!((v.rx, v.tx, v.covered), (1800, 180, 61));
+}

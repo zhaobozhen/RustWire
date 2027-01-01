@@ -79,3 +79,9 @@ cargo test --locked -p rustwire-service --bin rustwire-service read_installed_co
 2. 新版 --status 增加本次服务会话的 batch_max_ms（含重试）、commit_max_ms（批内提交累计）、maintenance_max_ms（自动整理）、pending_max 和 busy_retries（累计次数）。分别记录，不把独立峰值相加，也不能仅靠一次 pending 非零推断网速下降。
 3. 真实测试须单独授权，并优先使用独立测试机、隔离局域网和自有接收端。固定客户端、网卡、卸载配置、端点与负载，交替测试关闭和开启候选服务，至少五组配对，分别测空闲、持续吞吐、小包和多连接。同步记录整机 CPU、服务私有内存、吞吐、P99 RTT、抖动、丢包、重传及写入水位。先记录无服务时的自然波动；吞吐下降达到 1%、局域网 P99 增量达到 0.2 ms 或丢包重传异常时调查，噪声过大不能宣称通过。
 4. 对比同一进程存活与退出后的身份、关闭前最后一批和重启后的稳定历史。VPN、代理、隧道及多网卡分开核对进程和接口方向，不相加，不猜测跨层重复关系。先前的 NT 路径和映射地址不会自动改写。
+
+## 区分锁等待、提交长尾与排队
+
+- 以安装账号重复查询配套服务的 --status。支持时查看 write=last、write=slowest、write=last_slow（最近一次至少 1000 ms 的批次）和 slow_batches。历史服务缺字段不等于零。以同一行的 at、ticks、saved 对齐，不把不同时间的独立峰值相除；尚未返回的提交不会刷新已完成批次。
+- queue_ms 是最早样本等待写入的时间，remaining 是本批完成时后方积压；不把二者解释为丢失。lock_wait_ms 含忙处理等待和退避，commit_lock_ms 是其中落在 COMMIT 内的部分。busy_retries=0 不能排除短锁等待；commit_ms 减去 commit_lock_ms 也不等于物理盘刷盘耗时。
+- 仅用临时合成库检查读锁释放后不重复执行写入、SQLite 页数上限导致的整批回滚、跨月对账及迟到告警。不要通过关闭同步、禁用写缓存刷新、填满卷、断电或停止真实服务来复现问题。

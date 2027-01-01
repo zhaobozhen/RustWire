@@ -6,6 +6,7 @@ pub mod observed;
 mod read;
 mod rollup;
 mod vault;
+mod writer;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike};
 pub use read::Reader;
@@ -15,9 +16,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    time::Duration,
 };
 pub use vault::{Activation, backups, checkpoint_upgrade};
+pub use writer::BatchTiming;
 
 const INDEX:&str="
 CREATE TABLE IF NOT EXISTS apps(
@@ -62,12 +63,6 @@ CREATE TABLE IF NOT EXISTS shard.adapters(
 ) STRICT, WITHOUT ROWID;
 PRAGMA shard.user_version=1;
 ";
-
-#[derive(Default, Clone, Copy)]
-pub struct BatchTiming {
-    pub retries: u64,
-    pub commit: Duration,
-}
 
 pub struct Store {
     timing: BatchTiming,
@@ -128,7 +123,7 @@ impl Store {
         ensure!(!root.is_symlink(), "历史目录不可重定向");
         fs::create_dir_all(root)?;
         let index = Connection::open(regular(root, "index.sqlite")?)?;
-        index.busy_timeout(Duration::from_secs(2))?;
+        index.busy_handler(Some(writer::wait_for_lock))?;
         index.execute_batch(
             "PRAGMA trusted_schema=OFF;PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL;",
         )?;
@@ -220,35 +215,41 @@ impl Store {
     /// full-sync rollback journals keep the attached months and index atomic,
     /// including delayed ETW events and inactive seconds at midnight.
     pub fn batch(&mut self, ticks: &[&Tick]) -> Result<()> {
-        // A read transaction can block COMMIT in DELETE-journal mode.
-        // Replay only a known lock conflict after a complete rollback, never
-        // an ambiguous disk error. Bound retries as well as SQLite's wait.
         let started = std::time::Instant::now();
+        let initial_wait = writer::waited();
         self.timing = BatchTiming::default();
-        for retry in 0..=5 {
-            match self.batch_once(ticks) {
-                Err(ref err)
-                    if retry < 5
-                        && started.elapsed() < Duration::from_secs(10)
-                        && self.index.is_autocommit()
-                        && matches!(
-                            err.downcast_ref::<rusqlite::Error>()
-                                .and_then(|e| e.sqlite_error_code()),
-                            Some(
-                                rusqlite::ErrorCode::DatabaseBusy
-                                    | rusqlite::ErrorCode::DatabaseLocked
-                            )
-                        ) =>
-                {
-                    self.timing.retries += 1;
-                    std::thread::sleep(Duration::from_millis(25 << retry));
-                }
-                other => return other,
+        let result = loop {
+            let mut entered_commit = false;
+            let result = self.batch_once(ticks, started, &mut entered_commit);
+            let retryable = result
+                .as_ref()
+                .err()
+                .and_then(|e| e.downcast_ref::<rusqlite::Error>())
+                .and_then(|e| e.sqlite_error_code())
+                .is_some_and(|code| {
+                    matches!(
+                        code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    )
+                });
+            if !entered_commit
+                && retryable
+                && self.index.is_autocommit()
+                && self.timing.backoff(started)
+            {
+                continue;
             }
-        }
-        unreachable!("final attempt always returns")
+            break result;
+        };
+        self.timing.lock_wait = writer::waited().saturating_sub(initial_wait);
+        result
     }
-    fn batch_once(&mut self, ticks: &[&Tick]) -> Result<()> {
+    fn batch_once(
+        &mut self,
+        ticks: &[&Tick],
+        started: std::time::Instant,
+        entered_commit: &mut bool,
+    ) -> Result<()> {
         if ticks.is_empty() {
             return Ok(());
         }
@@ -272,25 +273,43 @@ impl Store {
         let before = (self.previous, self.rows);
         self.index.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> Result<()> {
+            // Only durable at COMMIT: publish batch-level counters once,
+            // while preserving chronological per-second coverage and alerts.
+            let mut days = BTreeMap::new();
             for t in ticks {
-                self.record_inner(t)?;
+                self.record_inner(t, &mut days)?;
             }
-            let start = std::time::Instant::now();
-            let commit = self.index.execute_batch("COMMIT");
-            self.timing.commit += start.elapsed();
-            commit?;
+            if !days.is_empty() {
+                let mut day = self.index.prepare_cached(
+                    "INSERT INTO days VALUES(?,?,?) ON CONFLICT DO UPDATE SET
+                     rx=rx+excluded.rx,tx=tx+excluded.tx",
+                )?;
+                for (at, b) in days {
+                    day.execute(params![at, b.rx, b.tx])?;
+                }
+            }
+            self.index
+                .prepare_cached("UPDATE service SET last=?, rows=? WHERE id=1")?
+                .execute(params![self.previous, self.rows])?;
+            *entered_commit = true;
+            self.timing.commit(&self.index, started)?;
             Ok(())
         })();
         if result.is_err() {
-            let _ = self.index.execute_batch("ROLLBACK");
+            let rolled_back =
+                self.index.is_autocommit() || self.index.execute_batch("ROLLBACK").is_ok();
             (self.previous, self.rows) = before;
             self.cache.clear();
             self.seen_hosts.clear();
+            ensure!(
+                rolled_back && self.index.is_autocommit(),
+                "事务回滚失败，拒绝重放"
+            );
             let _ = self.detach();
         }
         result
     }
-    fn record_inner(&mut self, tick: &Tick) -> Result<()> {
+    fn record_inner(&mut self, tick: &Tick, days: &mut BTreeMap<i64, Bytes>) -> Result<()> {
         let now = tick.at;
         let current = month(now)?;
         let ok = tick.state == CaptureState::Active;
@@ -355,7 +374,7 @@ impl Store {
         // A local port or a process instance distinguishes live sockets, not
         // historical rows. Fold only after resolving the persisted app id.
         let mut identities = HashMap::new();
-        let mut days = BTreeMap::<i64, Bytes>::new();
+
         let mut added = 0u64;
         for (ym, flows) in parts {
             let i = self
@@ -396,15 +415,17 @@ impl Store {
                     "INSERT INTO {name}.adapters VALUES(?,1,?,?,?)
                     ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx"
                 ))?;
+                let mut interface = tx.prepare_cached(
+                    "INSERT INTO interfaces VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET
+                     name=excluded.name,physical=excluded.physical,last_seen=excluded.last_seen",
+                )?;
                 for a in tick
                     .interfaces
                     .iter()
                     .filter(|a| a.valid && a.bytes.total() > 0)
                 {
                     let key = a.luid.to_string();
-                    tx.execute("INSERT INTO interfaces VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET
-                          name=excluded.name,physical=excluded.physical,last_seen=excluded.last_seen",
-                          params![key,a.name,a.physical,now])?;
+                    interface.execute(params![key, a.name, a.physical, now])?;
                     adapters.execute(params![now, key, a.bytes.rx, a.bytes.tx])?;
                 }
             }
@@ -482,18 +503,8 @@ impl Store {
                 params![ym,lo,hi],
             )?;
         }
-        if !days.is_empty() {
-            let mut day=tx.prepare_cached("INSERT INTO days VALUES(?,?,?) ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx")?;
-            for (at, b) in days {
-                day.execute(params![at, b.rx, b.tx])?;
-            }
-        }
         tracker.finish(tx, now)?;
         let count = self.rows.checked_add(added).context("采样数溢出")?;
-        tx.execute(
-            "UPDATE service SET last=?, rows=? WHERE id=1",
-            params![now, count],
-        )?;
         self.previous = now;
         self.rows = count;
         Ok(())
@@ -517,6 +528,119 @@ fn range(db: &Connection) -> Result<Option<(i64, i64)>> {
 #[cfg(test)]
 mod writer_tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn commit_busy_does_not_replay_a_batch_or_recreate_its_journals() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let at = 1_704_067_200;
+        let tick = |at| Tick {
+            at,
+            state: CaptureState::Active,
+            ..Tick::default()
+        };
+        store.record(&tick(at)).unwrap();
+        let reader = Connection::open(dir.path().join("index.sqlite")).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM service")
+            .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let writes = calls.clone();
+        let (tx, rx) = mpsc::channel();
+        store
+            .index
+            .update_hook(Some(move |_, _: &str, table: &str, _| {
+                if table == "service" {
+                    writes.fetch_add(1, Ordering::Relaxed);
+                    let _ = tx.send(());
+                }
+            }));
+        // Force a real SQLITE_BUSY at COMMIT rather than spending 2 s in SQLite.
+        store.index.busy_timeout(Duration::from_millis(5)).unwrap();
+        let release = std::thread::spawn(move || {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(110));
+            reader.execute_batch("ROLLBACK").unwrap();
+        });
+        let result = store.batch(&[&tick(at + 1), &tick(at + 2)]);
+        release.join().unwrap();
+        result.unwrap();
+        let timing = store.batch_timing();
+        assert!(timing.commit_retries > 0);
+        assert_eq!(timing.retries, timing.commit_retries);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(
+            timing.commit_lock_wait > Duration::ZERO && timing.commit_lock_wait <= timing.commit
+        );
+        assert_eq!(
+            Reader::open(dir.path()).unwrap().coverage().unwrap(),
+            [(at, at + 3)]
+        );
+    }
+
+    #[test]
+    fn full_during_final_metadata_update_reverts_both_databases_without_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let at = 1_704_067_200;
+        let tick = |at| Tick {
+            at,
+            state: CaptureState::Active,
+            ..Tick::default()
+        };
+        store.record(&tick(at)).unwrap();
+        for name in ["main", "shard"] {
+            let mode: String = store
+                .index
+                .query_row(&format!("PRAGMA {name}.journal_mode"), [], |r| r.get(0))
+                .unwrap();
+            let sync: i64 = store
+                .index
+                .query_row(&format!("PRAGMA {name}.synchronous"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((mode.as_str(), sync), ("delete", 2));
+        }
+        // A private SQLite page ceiling, never exhaust the host disk.
+        store
+            .index
+            .execute_batch(
+                "CREATE TABLE ballast(payload BLOB);
+          CREATE TEMP TRIGGER force_full AFTER UPDATE ON main.service BEGIN
+            INSERT INTO ballast VALUES(zeroblob(1048576)); END;",
+            )
+            .unwrap();
+        let pages: i64 = store
+            .index
+            .query_row("PRAGMA main.page_count", [], |r| r.get(0))
+            .unwrap();
+        store
+            .index
+            .execute_batch(&format!("PRAGMA main.max_page_count={pages}"))
+            .unwrap();
+        let err = store.batch(&[&tick(at + 1), &tick(at + 2)]).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DiskFull)
+        );
+        assert_eq!(store.batch_timing().retries, 0);
+        assert!(store.index.is_autocommit());
+        assert_eq!(store.previous, at);
+        drop(store);
+        let r = Reader::open(dir.path()).unwrap();
+        assert_eq!(r.bounds().unwrap(), Some((at, at + 1)));
+        assert_eq!(r.coverage().unwrap(), [(at, at + 1)]);
+        let mut reopened = Store::open(dir.path()).unwrap();
+        reopened.record(&tick(at + 1)).unwrap();
+        assert_eq!(r.coverage().unwrap(), [(at, at + 2)]);
+    }
 
     #[test]
     fn transient_writer_and_reader_locks_do_not_lose_or_duplicate_ticks() {

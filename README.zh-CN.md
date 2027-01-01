@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-[![开发版本](https://img.shields.io/badge/dev-0.3.1-286ed9)](Cargo.toml)
+[![开发版本](https://img.shields.io/badge/dev-0.3.2-286ed9)](Cargo.toml)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4)](docs/QUICKSTART.txt)
 [![macOS Apple 芯片](https://img.shields.io/badge/macOS-Apple%20silicon-444b55)](docs/MAC_QUICKSTART.txt)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-b45332)](docs/DEVELOPMENT.md)

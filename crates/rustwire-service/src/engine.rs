@@ -394,6 +394,7 @@ impl Writer {
         };
         first.tick.unsaved_from = self.failed_from;
         let start = first.tick.at;
+        let queue_ms = first.enqueued.elapsed().as_millis() as u64;
         let at = batch.last().unwrap().tick.at;
         let ticks = batch.iter().map(|entry| &entry.tick).collect::<Vec<_>>();
         shared
@@ -405,16 +406,21 @@ impl Writer {
         let saved = self.store.batch(&ticks).is_ok();
         let elapsed = start_batch.elapsed().as_millis() as u64;
         let timing = self.store.batch_timing();
-        if let Some(stats) = &mut shared
-            .status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .writer
-        {
-            stats.batch_max_ms = stats.batch_max_ms.max(elapsed);
-            stats.commit_max_ms = stats.commit_max_ms.max(timing.commit.as_millis() as u64);
-            stats.busy_retries = stats.busy_retries.saturating_add(timing.retries);
-        }
+        let remaining = batch[0].behind(batch.len());
+        let tail = ticks.iter().any(|tick| tick.partial_end);
+        let sample = rustwire_core::WriteSample {
+            at,
+            ticks: batch.len(),
+            queue_ms,
+            batch_ms: elapsed,
+            commit_ms: timing.commit.as_millis() as u64,
+            lock_wait_ms: timing.lock_wait.as_millis() as u64,
+            commit_lock_ms: timing.commit_lock_wait.as_millis() as u64,
+            retries: timing.retries,
+            commit_retries: timing.commit_retries,
+            remaining,
+            saved,
+        };
         {
             let mut state = shared.revisions.lock().unwrap_or_else(|p| p.into_inner());
             for tick in &ticks {
@@ -431,34 +437,29 @@ impl Writer {
             }
             state.busy = false;
         }
-        if saved {
-            self.failed_from = None;
+        {
             let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-            status.committed_at = Some(at);
-        } else {
-            self.failed_from.get_or_insert(start);
-            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-            status.unsaved = Some(
-                status
-                    .unsaved
-                    .unwrap_or_default()
-                    .saturating_add(batch.len() as u64),
-            );
+            if let Some(stats) = &mut status.writer {
+                stats.record(sample);
+            }
+            if saved {
+                self.failed_from = None;
+                status.committed_at = Some(at);
+            } else {
+                self.failed_from.get_or_insert(start);
+                status.unsaved = Some(
+                    status
+                        .unsaved
+                        .unwrap_or_default()
+                        .saturating_add(batch.len() as u64),
+                );
+            }
         }
         drop(batch);
         let mut maintenance = true;
-        // Catch up first. Running a large rollup during an existing backlog
-        // can turn a transient fsync stall into queue loss.
-        if saved
-            && Instant::now() >= self.next_roll
-            && shared
-                .status
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pending
-                .unwrap_or_default()
-                == 0
-        {
+        // The last observer sample can be stale after a slow COMMIT. Defer
+        // optional rollup if more writes arrived or this is the final tail.
+        if saved && remaining == 0 && !tail && Instant::now() >= self.next_roll {
             shared
                 .revisions
                 .lock()
@@ -603,6 +604,50 @@ mod tests {
     }
 
     #[test]
+    fn maintenance_uses_the_queue_at_commit_not_last_tick_and_tracks_one_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = Shared::new(tmp.path().to_owned());
+        let mut writer = Writer::new(Store::open(tmp.path()).unwrap());
+        let (mut send, recv) = crate::queue::channel();
+        let at = 1_704_067_200;
+        for offset in 0..3 {
+            let t = Tick {
+                at: at + offset,
+                state: CaptureState::Active,
+                ..Tick::default()
+            };
+            assert!(matches!(send.push(t), crate::queue::Submitted::Accepted));
+        }
+        // No observe call: cached pending=0, but the third sample is queued.
+        let due = writer.next_roll;
+        writer.flush(&shared, recv.try_iter().take(2).collect());
+        assert_eq!(writer.next_roll, due);
+        let Reply::Status(s) = shared.reply(Request::Status) else {
+            panic!()
+        };
+        let stats = s.writer.unwrap();
+        let last = stats.last.unwrap();
+        assert_eq!(
+            (last.at, last.ticks, last.remaining, last.saved),
+            (at + 1, 2, 1, true)
+        );
+        assert_eq!(stats.slowest.unwrap().at, at + 1);
+        assert!(last.commit_ms <= last.batch_ms && last.commit_lock_ms <= last.commit_ms);
+        // A cancelled maintenance job must not permanently suppress rollups.
+        shared.cancel.store(true, Ordering::Release);
+        writer.flush(&shared, recv.try_iter().collect());
+        assert!(writer.next_roll > due);
+        let Reply::Status(s) = shared.reply(Request::Status) else {
+            panic!()
+        };
+        assert_eq!(s.committed_at, Some(at + 2));
+        let stats = s.writer.unwrap();
+        assert_eq!(stats.last.unwrap().remaining, 0);
+        assert_eq!(stats.slowest.unwrap().batch_ms, stats.batch_max_ms);
+        assert_eq!(send.pending(), 0);
+    }
+
+    #[test]
     fn failed_write_is_counted_and_marked_without_losing_the_recovery_second() {
         let tmp = tempfile::tempdir().unwrap();
         let shared = Shared::new(tmp.path().to_owned());
@@ -640,6 +685,12 @@ mod tests {
         assert!(
             matches!(shared.reply(Request::Status),Reply::Status(s) if s.store_error&&s.unsaved==Some(2)&&s.dropped==0&&s.lost==0)
         );
+        let Reply::Status(status) = shared.reply(Request::Status) else {
+            panic!()
+        };
+        let failed = status.writer.unwrap().last.unwrap();
+        assert!(!failed.saved);
+        assert_eq!((failed.ticks, failed.at), (2, t + 2));
         send.push(sample(t + 3));
         writer.flush(&shared, recv.try_iter().collect());
         assert!(

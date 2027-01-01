@@ -100,6 +100,15 @@ Never point screenshot runs at real libraries. Do not run live recording, servic
 - Only the dedicated writer commits history. Each tick folds identical history keys in chronological order; the rows counter still counts accepted input flows. The rollback journal and FULL synchronization remain enabled. The writer defers hourly compaction during backlog. A normal stop closes the owned trace and waits for callbacks before submitting the tail. This is not a guarantee against abrupt power loss.
 - New services report optional session high-water marks in --status: batch_max_ms includes retries, commit_max_ms covers COMMIT attempts within one batch, maintenance_max_ms measures automatic compaction, pending_max counts outstanding samples at collection, and busy_retries is cumulative. Maxima need not come from the same batch. These fields contain no endpoints or paths.
 
+### Investigating a slow Windows writer
+
+Run the matched service executable with `--status` from the desktop installation directory. This query is local and does not start another trace. Older services may return only high-water marks. Current builds also report the latest completed batch (`write=last`), longest batch (`write=slowest`) and most recent batch taking at least one second (`write=last_slow`, if any). These are independent records; compare fields within one line. Repeated polls can report the same batch.
+
+- `at` is the last tick's UTC second. `queue_ms` measures the oldest tick's residence before this write. `ticks` is the batch size, `remaining` the outstanding samples behind it at completion. No writer waits to fill a batch.
+- `batch_ms` covers the storage call, including retries; `commit_ms` is its COMMIT phase. `lock_wait_ms` includes measured writer busy-handler sleep and lock backoff across all phases. `commit_lock_ms` is the overlap with COMMIT. Never add these values together. The remainder includes filesystem work, scheduling and SQLite processing, not exclusively disk latency.
+- `retries` counts explicit retries including `commit_retries`. A short reader can cause a nonzero wait without any retry. Only plain SQLITE_BUSY with the transaction still open permits retrying COMMIT in place. A failed or ambiguous I/O is never automatically replayed. Journal mode, FULL synchronization, single-writer ownership and the 16-tick batch ceiling are unchanged.
+- `slow_batches` counts completed storage calls taking at least 1000 ms, including failed calls. Check `saved`, loss counters and queue recovery independently. A stall still in progress is not a completed sample. Check storage counters over matching times, not a drive health label alone.
+
 ### Performance checks
 
 ```sh

@@ -20,9 +20,19 @@ pub struct Inlet {
     lost: u64,
 }
 pub struct Queued {
+    pub enqueued: std::time::Instant,
     pub tick: Tick,
     bytes: usize,
     budget: Arc<Budget>,
+}
+impl Queued {
+    /// The budget includes in-flight items until their Queued handles drop.
+    pub fn behind(&self, in_flight: usize) -> usize {
+        self.budget
+            .count
+            .load(Ordering::Acquire)
+            .saturating_sub(in_flight)
+    }
 }
 impl Drop for Queued {
     fn drop(&mut self) {
@@ -91,6 +101,7 @@ impl Inlet {
         }
         self.budget.count.fetch_add(1, Ordering::AcqRel);
         match self.tx.try_send(Queued {
+            enqueued: std::time::Instant::now(),
             tick,
             bytes,
             budget: self.budget.clone(),

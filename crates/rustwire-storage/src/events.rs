@@ -4,6 +4,7 @@ use rusqlite::{Connection, params};
 use rustwire_core::{Alert, Feed, Kind, Policy, blob_ip, local_month};
 use std::collections::HashMap;
 
+const EXPIRE_BURST: &str = "DELETE FROM burst WHERE t<?";
 pub(crate) const SCHEMA:&str="
 CREATE TABLE IF NOT EXISTS policy(
  id INTEGER PRIMARY KEY, first INTEGER, hosts INTEGER, spike INTEGER, quota INTEGER,
@@ -161,20 +162,33 @@ impl<'a> Tracker<'a> {
                 emit(db, now, Kind::Quota, None, None, used)?
             }
         }
-        for ((id, at), bytes) in self.rate {
-            // Accumulate delayed pieces of the same second across ETW batches.
-            db.execute("INSERT INTO burst VALUES(?,?,?) ON CONFLICT(app,t) DO UPDATE SET bytes=bytes+excluded.bytes",params![id,at,bytes])?;
-            let total: u64 = db.query_row(
-                "SELECT bytes FROM burst WHERE app=? AND t=?",
-                params![id, at],
-                |r| r.get(0),
+        if !self.rate.is_empty() {
+            // Reuse the statements for every app, including during catch-up.
+            // Keep collecting late fragments into the original event second.
+            let mut add = db.prepare_cached(
+                "INSERT INTO burst VALUES(?,?,?) ON CONFLICT(t,app)
+                 DO UPDATE SET bytes=bytes+excluded.bytes",
             )?;
-            if total>=self.rules.bytes_per_second && db.execute("INSERT INTO cooldown VALUES(?,?) ON CONFLICT(app) DO UPDATE SET at=excluded.at WHERE excluded.at>=at+600",params![id,at])?==1{
-                emit(db,at,Kind::Spike,Some(id),None,total)?;
+            let mut read = db.prepare_cached("SELECT bytes FROM burst WHERE t=? AND app=?")?;
+            for ((id, at), bytes) in self.rate {
+                add.execute(params![id, at, bytes])?;
+                let total: u64 = read.query_row(params![at, id], |r| r.get(0))?;
+                if total >= self.rules.bytes_per_second
+                    && db
+                        .prepare_cached(
+                            "INSERT INTO cooldown VALUES(?,?) ON CONFLICT(app)
+                     DO UPDATE SET at=excluded.at WHERE excluded.at>=at+600",
+                        )?
+                        .execute(params![id, at])?
+                        == 1
+                {
+                    emit(db, at, Kind::Spike, Some(id), None, total)?;
+                }
             }
         }
-        db.execute("DELETE FROM burst WHERE t<?", [now - 60])?;
-        db.execute("DELETE FROM first_window WHERE at<?", [now - 60])?;
+        db.prepare_cached(EXPIRE_BURST)?.execute([now - 60])?;
+        db.prepare_cached("DELETE FROM first_window WHERE at<?")?
+            .execute([now - 60])?;
         Ok(())
     }
 }
@@ -263,8 +277,14 @@ impl Store {
 
     pub(crate) fn setup_events(&mut self) -> Result<()> {
         self.index.execute_batch(SCHEMA)?;
-        // A session-only scratch table is intentionally not backed up.
-        self.index.execute_batch("CREATE TEMP TABLE IF NOT EXISTS burst(app INTEGER,t INTEGER,bytes INTEGER,PRIMARY KEY(app,t)) WITHOUT ROWID")?;
+        // Time first: expiry seeks only the old prefix rather than scanning
+        // all live app-seconds under the write lock. This is TEMP, never an
+        // on-disk migration or part of a snapshot.
+        self.index.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS burst(
+            app INTEGER,t INTEGER,bytes INTEGER,PRIMARY KEY(t,app)
+        ) WITHOUT ROWID",
+        )?;
         self.index.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS first_window(
             app INTEGER,ip BLOB,at INTEGER,alert INTEGER,PRIMARY KEY(app,ip)
@@ -325,5 +345,33 @@ impl Reader {
             policy: policy(&self.db)?,
             more,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn expiry_does_not_walk_the_unexpired_app_window() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path()).unwrap();
+        let db = &store.index;
+        db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000),
+            seconds(t) AS (VALUES(0) UNION ALL SELECT t+1 FROM seconds WHERE t<60)
+            INSERT INTO burst SELECT i,t,1 FROM ids CROSS JOIN seconds;",
+        )
+        .unwrap();
+        let mut expire = db.prepare(EXPIRE_BURST).unwrap();
+        assert_eq!(expire.execute([1]).unwrap(), 1000);
+        assert_eq!(
+            expire.get_status(rusqlite::StatementStatus::FullscanStep),
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT sum(bytes) FROM burst", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            60_000
+        );
     }
 }

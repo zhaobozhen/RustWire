@@ -38,6 +38,31 @@ fn diagnosis() -> Result<()> {
                 w.busy_retries,
                 w.pending_max
             );
+            if w.last.is_some() {
+                println!("slow_batches={}", w.slow_batches);
+            }
+            for (label, sample) in [
+                ("last", w.last),
+                ("slowest", w.slowest),
+                ("last_slow", w.last_slow),
+            ] {
+                if let Some(v) = sample {
+                    println!(
+                        "write={label} at={} ticks={} queue_ms={} batch_ms={} commit_ms={} lock_wait_ms={} commit_lock_ms={} retries={} commit_retries={} remaining={} saved={}",
+                        v.at,
+                        v.ticks,
+                        v.queue_ms,
+                        v.batch_ms,
+                        v.commit_ms,
+                        v.lock_wait_ms,
+                        v.commit_lock_ms,
+                        v.retries,
+                        v.commit_retries,
+                        v.remaining,
+                        v.saved
+                    );
+                }
+            }
         }
     } else {
         bail!("服务返回错误消息")
