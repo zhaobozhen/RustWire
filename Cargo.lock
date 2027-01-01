@@ -5579,7 +5579,7 @@ dependencies = [
  "opendal",
  "opendal-http-transport-reqwest",
  "orion",
- "quick-xml 0.41.0",
+ "quick-xml 0.43.0",
  "reqwest 0.13.6",
  "rusqlite",
  "rustwire-core",
