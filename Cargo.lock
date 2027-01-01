@@ -5620,6 +5620,7 @@ dependencies = [
  "pictogram-icons-lobe",
  "pictogram-icons-simple",
  "raw-window-handle",
+ "roxmltree",
  "rusqlite",
  "rustwire-collector",
  "rustwire-core",

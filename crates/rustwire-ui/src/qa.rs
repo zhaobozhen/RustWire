@@ -1350,7 +1350,7 @@ async fn workflow(cx: &mut AsyncWindowContext, entity: &Entity<Desktop>, scene: 
             let icons = cx
                 .update(|_, cx| entity.read(cx).live_icons.count())
                 .unwrap();
-            writeln!(trace, "in-memory native window icons={icons}").unwrap();
+            writeln!(trace, "in-memory native app icons={icons}").unwrap();
         }
         let before = cx
             .update(|_, cx| entity.read(cx).monitor.status.generation)

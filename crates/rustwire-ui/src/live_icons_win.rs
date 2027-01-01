@@ -1,6 +1,7 @@
-//! In-memory app marks from already running desktop windows. No disk lookup,
-//! LoadLibrary, shell extensions, window text, network request or WM_GETICON.
-//! A history filename is only a match key; it is never opened.
+//! Prefer verified window icons. For local recordings and sockets only,
+//! look up local file and package resources on a background worker.
+#[path = "live_icons_win/files.rs"]
+mod files;
 use crate::{
     skin::icon,
     state::{Desktop, Page},
@@ -11,7 +12,10 @@ use rustwire_core::{Entry, Process};
 use std::{
     collections::{HashMap, HashSet},
     ptr::null_mut,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -21,7 +25,8 @@ use windows_sys::Win32::{
 };
 
 const SIDE: i32 = 32;
-const MAX_ICONS: usize = 96;
+const CAPACITY: usize = 512;
+const BATCH: usize = 48;
 const MAX_WINDOWS: usize = 384;
 
 struct Dib {
@@ -159,7 +164,10 @@ fn owner(hwnd: HWND) -> u32 {
     pid
 }
 
-fn scan(mut wanted: HashSet<String>) -> HashMap<String, Vec<u8>> {
+fn scan(
+    mut wanted: HashMap<String, String>,
+    stop: &AtomicBool,
+) -> HashMap<String, Option<Vec<u8>>> {
     let mut windows = Vec::<HWND>::with_capacity(MAX_WINDOWS);
     // SAFETY: synchronous enumeration on the current desktop only.
     unsafe {
@@ -170,11 +178,11 @@ fn scan(mut wanted: HashSet<String>) -> HashMap<String, Vec<u8>> {
     }
     let mut icons = HashMap::new();
     let Some(mut surface) = Dib::create() else {
-        return icons;
+        return wanted.into_keys().map(|key| (key, None)).collect();
     };
     let mut processes = HashMap::new();
     for hwnd in windows {
-        if icons.len() >= MAX_ICONS || wanted.is_empty() {
+        if wanted.is_empty() || stop.load(Ordering::Relaxed) {
             break;
         }
         let pid = owner(hwnd);
@@ -188,7 +196,7 @@ fn scan(mut wanted: HashSet<String>) -> HashMap<String, Vec<u8>> {
             continue;
         };
         let key = process.identity();
-        if !wanted.contains(&key) || process.path.is_empty() || process.created == 0 {
+        if !wanted.contains_key(&key) || process.path.is_empty() || process.created == 0 {
             continue;
         }
         // SAFETY: GetClassLongPtrW yields a borrowed handle, not a pointer
@@ -202,104 +210,176 @@ fn scan(mut wanted: HashSet<String>) -> HashMap<String, Vec<u8>> {
                     && rustwire_collector::lookup(pid).is_some_and(|p| p.created == process.created)
                 {
                     wanted.remove(&key);
-                    icons.insert(key, pixels);
+                    icons.insert(key, Some(pixels));
                 }
                 break;
             }
         }
     }
+    for (key, path) in wanted {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        icons.insert(key, files::lookup(&mut surface, &path));
+    }
     icons
+}
+
+struct Cached {
+    picture: Option<Arc<RenderImage>>,
+    checked: Instant,
+    used: Instant,
 }
 
 #[derive(Default)]
 pub struct LiveIcons {
-    pictures: HashMap<String, Arc<RenderImage>>,
-    checked: Option<Instant>,
-    pub loading: bool,
+    cache: HashMap<String, Cached>,
+    loading: Option<Arc<AtomicBool>>,
 }
+
+fn identity(path: &str) -> String {
+    path.replace('/', "\\").to_lowercase()
+}
+
 impl LiveIcons {
+    pub fn cancel(&self) {
+        if let Some(stop) = &self.loading {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     #[cfg(feature = "ui-qa")]
     pub fn count(&self) -> usize {
-        self.pictures.len()
+        self.cache
+            .values()
+            .filter(|item| item.picture.is_some())
+            .count()
     }
+
+    fn get(&self, path: &str) -> Option<&Arc<RenderImage>> {
+        self.cache.get(&identity(path))?.picture.as_ref()
+    }
+
+    fn batch<'a>(&mut self, paths: impl Iterator<Item = &'a str>) -> HashMap<String, String> {
+        let mut seen = HashSet::new();
+        let mut wanted = HashMap::new();
+        let now = Instant::now();
+        for path in paths.filter(|p| !p.is_empty()) {
+            let key = identity(path);
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let fresh = self.cache.get_mut(&key).is_some_and(|item| {
+                item.used = now;
+                let seconds = if item.picture.is_some() { 300 } else { 30 };
+                now.duration_since(item.checked) < Duration::from_secs(seconds)
+            });
+            if !fresh && wanted.len() < BATCH {
+                wanted.insert(key, path.replace('/', "\\"));
+            }
+            if seen.len() == CAPACITY {
+                break;
+            }
+        }
+        wanted
+    }
+}
+
+fn local_app(row: &Entry) -> Option<&str> {
+    row.app?;
+    crate::history::imported(row)
+        .is_none()
+        .then_some(&row.detail)
 }
 
 impl Desktop {
     pub fn refresh_live_icons(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Connections
-            && self.connections.in_map()
-            && self.connections.map.visible_members().next().is_none()
-        {
+        if self.live_icons.loading.is_some() {
             return;
         }
-        if self.live_icons.loading
-            || self
-                .live_icons
-                .checked
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
-        {
-            return;
-        }
-        if cfg!(feature = "ui-qa")
-            && std::env::var_os("RUSTWIRE_QA_DIR").is_some()
+        #[cfg(feature = "ui-qa")]
+        if std::env::var_os("RUSTWIRE_QA_DIR").is_some()
             && !std::env::var("RUSTWIRE_QA_VIEW").is_ok_and(|v| v.starts_with("live"))
         {
             return;
         }
-        let mut wanted = HashSet::new();
-        if self.is_native() && !self.filter.hosts && matches!(self.page, Page::History | Page::Apps)
-        {
-            wanted.extend(
-                self.view
-                    .rows
-                    .iter()
-                    .filter(|r| {
-                        r.app.is_some()
-                            && crate::history::imported(r).is_none()
-                            && !r.detail.is_empty()
-                    })
-                    .map(|r| r.detail.replace('/', "\\").to_lowercase()),
-            );
-        }
-        if self.page == Page::Connections && self.connections.in_map() {
-            wanted.extend(
+        let wanted = if self.page == Page::Connections && self.connections.in_map() {
+            self.live_icons.batch(
                 self.connections
                     .map
                     .visible_members()
-                    .filter(|r| !r.app.path.is_empty())
-                    .map(|r| r.app.identity()),
-            );
+                    .filter(|row| row.app.created != 0)
+                    .map(|row| row.app.path.as_str()),
+            )
         } else if self.page == Page::Connections {
-            wanted.extend(
+            self.live_icons.batch(
                 self.connections
-                    .table
-                    .rows
+                    .picked
                     .iter()
-                    .filter(|r| !r.app.path.is_empty())
-                    .map(|r| r.app.identity())
-                    .take(8192),
-            );
-        }
+                    .chain(self.connections.table.rows.iter().take(8192))
+                    .filter(|row| row.app.created != 0)
+                    .map(|row| row.app.path.as_str()),
+            )
+        } else if !self.busy
+            && self.is_native()
+            && matches!(self.page, Page::History | Page::Apps | Page::Hosts)
+        {
+            self.live_icons.batch(
+                self.scope
+                    .iter()
+                    .chain(self.probe.rows.iter().map(|(row, _)| row))
+                    .chain(&self.view.rows)
+                    .filter_map(local_app),
+            )
+        } else {
+            return;
+        };
         if wanted.is_empty() {
             return;
         }
-        self.live_icons.loading = true;
-        self.live_icons.checked = Some(Instant::now());
-        let job = cx.background_spawn(async move { scan(wanted) });
+        let stop = Arc::new(AtomicBool::new(false));
+        self.live_icons.loading = Some(stop.clone());
+        let job = cx.background_spawn(async move { scan(wanted, &stop) });
         cx.spawn(async move |this, cx| {
             let pictures = job.await;
             let _ = this.update(cx, |s, cx| {
-                s.live_icons.loading = false;
-                for (_, pic) in s.live_icons.pictures.drain() {
-                    cx.drop_image(pic, None);
+                if s.live_icons
+                    .loading
+                    .take()
+                    .is_some_and(|stop| stop.load(Ordering::Relaxed))
+                {
+                    s.refresh_live_icons(cx);
+                    return;
                 }
+                let cache = &mut s.live_icons.cache;
+                let now = Instant::now();
                 for (key, bgra) in pictures {
-                    if let Some(im) = image::RgbaImage::from_raw(SIDE as u32, SIDE as u32, bgra) {
-                        s.live_icons
-                            .pictures
-                            .insert(key, Arc::new(RenderImage::new([image::Frame::new(im)])));
+                    let picture = bgra
+                        .and_then(|data| image::RgbaImage::from_raw(SIDE as u32, SIDE as u32, data))
+                        .map(|im| Arc::new(RenderImage::new([image::Frame::new(im)])));
+                    let item = Cached {
+                        picture,
+                        checked: now,
+                        used: now,
+                    };
+                    if let Some(old) = cache.insert(key, item).and_then(|item| item.picture) {
+                        cx.drop_image(old, None);
                     }
                 }
+                while cache.len() > CAPACITY {
+                    let Some(key) = cache
+                        .iter()
+                        .min_by_key(|(_, item)| item.used)
+                        .map(|(key, _)| key.clone())
+                    else {
+                        break;
+                    };
+                    if let Some(old) = cache.remove(&key).and_then(|item| item.picture) {
+                        cx.drop_image(old, None);
+                    }
+                }
+                // Re-evaluate the current selection, never queue a stale page.
+                s.refresh_live_icons(cx);
                 cx.notify();
             });
         })
@@ -309,10 +389,10 @@ impl Desktop {
         let id = row.app?;
         if let Some(key) = crate::history::imported(row) {
             self.icons.get(&(key.to_owned(), id))
+        } else if self.is_native() {
+            self.live_icons.get(&row.detail)
         } else {
-            self.live_icons
-                .pictures
-                .get(&row.detail.replace('/', "\\").to_lowercase())
+            None
         }
     }
     pub fn process_icon(
@@ -322,8 +402,9 @@ impl Desktop {
         ink: Hsla,
         side: f32,
     ) -> AnyElement {
-        if !app.path.is_empty()
-            && let Some(pic) = self.live_icons.pictures.get(&app.identity())
+        if app.created != 0
+            && !app.path.is_empty()
+            && let Some(pic) = self.live_icons.get(&app.path)
         {
             img(pic.clone())
                 .size(px(side))
@@ -337,8 +418,130 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::Dib;
+    use super::{BATCH, Cached, Dib, LiveIcons, files::executable, identity, local_app, scan};
+    use rustwire_core::Entry;
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
+
+    #[test]
+    fn only_unambiguous_local_executables_are_candidates() {
+        assert!(executable(r"C:\Program Files\工具\X.EXE"));
+        for path in [
+            "",
+            "helper.exe",
+            r"C:helper.exe",
+            r"\\host\share\app.exe",
+            r"\\?\C:\app.exe",
+            r"\\.\C:\app.exe",
+            r"C:\..\app.exe",
+            r"C:\folder.\app.exe",
+            r"C:\folder \app.exe",
+            r"C:\\app.exe",
+            r"C:\app:stream.exe",
+            r"C:\%TEMP%\app.exe",
+            "C:\\bad\0.exe",
+            r"C:\icon.dll",
+            r"C:\app.exe.lnk",
+        ] {
+            assert!(!executable(path));
+        }
+    }
+
+    #[test]
+    fn imported_rows_never_request_native_icons_even_with_matching_paths() {
+        let mut row = Entry {
+            app: Some(-1),
+            detail: r"C:\test\app.exe".into(),
+            ..Default::default()
+        };
+        assert_eq!(local_app(&row), Some(row.detail.as_str()));
+        row.contributions.push(rustwire_core::Contribution {
+            batch: Some("fixture".into()),
+            app: row.app,
+            host: None,
+            rx: 0,
+            tx: 0,
+        });
+        assert_eq!(local_app(&row), None);
+        row.contributions.clear();
+        row.app = None;
+        assert_eq!(local_app(&row), None);
+    }
+
+    #[test]
+    fn cache_misses_do_not_throttle_other_paths_or_the_next_batch() {
+        let mut icons = LiveIcons::default();
+        let now = Instant::now();
+        let key = identity(r"C:\a\Tool.exe");
+        icons.cache.insert(
+            key.clone(),
+            Cached {
+                picture: None,
+                checked: now,
+                used: now,
+            },
+        );
+        let paths = ["c:/A/tool.exe", r"C:\b\Tool.exe", "c:/b/tool.EXE"];
+        let wanted = icons.batch(paths.into_iter());
+        assert_eq!(wanted.len(), 1);
+        assert_eq!(wanted[&identity(paths[1])], paths[1]);
+        icons.cache.get_mut(&key).unwrap().checked -= Duration::from_secs(31);
+        assert_eq!(icons.batch(paths.into_iter()).len(), 2);
+
+        let paths: Vec<_> = (0..rustwire_core::PAGE)
+            .map(|i| format!(r"C:\test\{i}.exe"))
+            .collect();
+        let mut loaded = 0;
+        loop {
+            let wanted = icons.batch(paths.iter().map(String::as_str));
+            if wanted.is_empty() {
+                break;
+            }
+            assert!(wanted.len() <= BATCH);
+            for key in wanted.into_keys() {
+                assert!(
+                    icons
+                        .cache
+                        .insert(
+                            key,
+                            Cached {
+                                picture: None,
+                                checked: now,
+                                used: now
+                            }
+                        )
+                        .is_none()
+                );
+                loaded += 1;
+            }
+        }
+        assert_eq!(loaded, paths.len());
+    }
+
+    #[test]
+    fn exe_without_a_window_has_its_embedded_icon() {
+        // The UI test binary carries RustWire's icon. Never run the copy.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("离线 Helper.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+        let broken = dir.path().join("broken.exe");
+        std::fs::write(&broken, b"not a PE file").unwrap();
+        let missing = dir.path().join("removed.exe");
+        let paths = [&path, &broken, &missing].map(|path| path.to_str().unwrap());
+        let wanted = LiveIcons::default().batch(paths.into_iter());
+        assert!(scan(wanted.clone(), &AtomicBool::new(true)).is_empty());
+        let pictures = scan(wanted, &AtomicBool::new(false));
+        assert!(pictures[&identity(paths[1])].is_none());
+        assert!(pictures[&identity(paths[2])].is_none());
+        let key = identity(paths[0]);
+        let pixels = pictures[&key].as_ref().expect("missing embedded icon");
+        assert_eq!(pixels.len(), 32 * 32 * 4);
+        assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 0));
+    }
+
     #[test]
     fn bitmap_is_reusable_and_owns_a_copy_not_the_windows_icon() {
         // SAFETY: built-in shared icon; only copies may be destroyed.

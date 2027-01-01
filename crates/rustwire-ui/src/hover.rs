@@ -123,7 +123,6 @@ impl Desktop {
                 let _ = this.update(cx, |s, cx| {
                     if !guard.load(Ordering::Relaxed) {
                         s.probe.rows = rows;
-                        #[cfg(target_os = "macos")]
                         s.refresh_live_icons(cx);
                         cx.notify();
                     }

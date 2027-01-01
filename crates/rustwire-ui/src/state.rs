@@ -156,6 +156,8 @@ pub struct Desktop {
 
 impl Drop for Desktop {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        self.live_icons.cancel();
         self.query_stop.store(true, Ordering::Relaxed);
         self.overview_stop.store(true, Ordering::Relaxed);
         self.detail_stop.store(true, Ordering::Relaxed);
@@ -715,6 +717,10 @@ impl Desktop {
         self.schedule_query(cx, false, Some(prior), false);
     }
     fn begin_query(&mut self) -> Cancel {
+        #[cfg(windows)]
+        if self.page != Page::Connections {
+            self.live_icons.cancel();
+        }
         self.query_stop.store(true, Ordering::Relaxed);
         self.query_stop = Cancel::default();
         self.detail_stop.store(true, Ordering::Relaxed);
@@ -958,6 +964,8 @@ impl Desktop {
             self.dismiss_actions();
         }
         if page != self.page {
+            #[cfg(windows)]
+            self.live_icons.cancel();
             self.finish_navigation(cx);
             self.probe.clear();
             self.hover = None;
@@ -979,7 +987,6 @@ impl Desktop {
         if page == Page::Apps || page == Page::Hosts {
             self.dimension(page == Page::Hosts, w, cx);
         }
-        #[cfg(target_os = "macos")]
         if matches!(page, Page::Apps | Page::Hosts | Page::History) {
             self.refresh_live_icons(cx);
         }
