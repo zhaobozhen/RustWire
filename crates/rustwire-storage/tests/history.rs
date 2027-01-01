@@ -1028,3 +1028,152 @@ fn symlinked_snapshot_directory_is_rejected() {
     symlink(outside.path(), dir.path().join("set-99")).unwrap();
     assert!(Store::open(&dir.path().join("set-99")).is_err());
 }
+
+#[test]
+fn fold_only_matching_rows_and_keep_original_counts_and_directions() {
+    use rustwire_core::Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Store::open(tmp.path()).unwrap();
+    let mut t = tick(T);
+    let mut mapped = t.flows[0].clone();
+    mapped.endpoints.remote = "[::ffff:203.0.113.2]:443".parse().unwrap();
+    mapped.endpoints.local = "[::ffff:192.0.2.5]:6000".parse().unwrap();
+    mapped.app.path = "c:/example/BROWSER.exe".into();
+    t.flows.push(mapped);
+    let mut udp = t.flows[0].clone();
+    udp.endpoints.protocol = 17;
+    t.flows.push(udp);
+    let mut port = t.flows[0].clone();
+    port.endpoints.remote.set_port(8443);
+    t.flows.push(port);
+    s.record(&t).unwrap();
+    let r = Reader::open(tmp.path()).unwrap();
+    let v = r
+        .query(&Filter {
+            hosts: true,
+            ..filter()
+        })
+        .unwrap();
+    assert_eq!((s.count(), v.matches, v.rx, v.tx), (4, 1, 40, 12));
+    let v = r
+        .query(&Filter {
+            protocol: Some(6),
+            port: Some(443),
+            ..filter()
+        })
+        .unwrap();
+    assert_eq!((v.matches, v.rx, v.tx), (1, 20, 6));
+    assert_eq!(r.alerts(0, Some(Kind::Host), T).unwrap().items.len(), 1);
+    assert_eq!(r.alerts(0, Some(Kind::App), T).unwrap().items.len(), 1);
+}
+
+#[test]
+fn first_use_is_event_order_even_across_batches_and_rollback() {
+    use rustwire_core::Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Store::open(tmp.path()).unwrap();
+    let mut t = tick(T + 10);
+    t.flows.extend(tick(T + 8).flows);
+    s.record(&t).unwrap();
+    let r = Reader::open(tmp.path()).unwrap();
+    let check = |at| {
+        for kind in [Kind::App, Kind::Host] {
+            let feed = r.alerts(0, Some(kind), T + 15).unwrap();
+            assert_eq!(feed.items.len(), 1);
+            assert_eq!(feed.items[0].at, at);
+        }
+    };
+    check(T + 8);
+    let mut late = tick(T + 11);
+    late.flows = tick(T + 3).flows;
+    let mut invalid = tick(T + 12);
+    invalid.flows[0].bytes.rx = u64::MAX;
+    assert!(s.batch(&[&late, &invalid]).is_err());
+    check(T + 8);
+    s.record(&late).unwrap();
+    check(T + 3);
+    assert_eq!(r.query(&filter()).unwrap().rx, 30);
+}
+
+#[test]
+fn delayed_quota_notifies_previous_month_once_without_charging_current_month() {
+    use chrono::{Local, TimeZone};
+    use rustwire_core::{Kind, Policy};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Store::open(tmp.path()).unwrap();
+    let at = Local
+        .with_ymd_and_hms(2024, 2, 1, 0, 0, 0)
+        .earliest()
+        .unwrap()
+        .timestamp();
+    s.configure(&Policy {
+        quota: true,
+        monthly_bytes: 1_000_000,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut old = tick(at - 1);
+    old.flows[0].bytes = Bytes { rx: 900_000, tx: 0 };
+    s.record(&old).unwrap();
+    old.flows[0].bytes.rx = 200_000;
+    for offset in 0..2 {
+        let mut next = tick(at + offset);
+        next.flows.extend(old.flows.clone());
+        s.record(&next).unwrap();
+    }
+    let r = Reader::open(tmp.path()).unwrap();
+    let feed = r.alerts(0, Some(Kind::Quota), at).unwrap();
+    assert_eq!(feed.month_bytes, 26);
+    assert_eq!(feed.items.len(), 1);
+    assert_eq!((feed.items[0].at, feed.items[0].value), (at - 1, 1_100_000));
+    assert_eq!(r.alerts(0, None, at - 1).unwrap().month_bytes, 1_300_000);
+}
+
+#[test]
+fn gap_with_bytes_is_not_a_fully_observed_second_even_after_rollup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Store::open(tmp.path()).unwrap();
+    let mut ticks: Vec<_> = (0..30).map(|i| tick(T + i)).collect();
+    ticks[9].lost = 1;
+    s.batch(&ticks.iter().collect::<Vec<_>>()).unwrap();
+    let r = Reader::open(tmp.path()).unwrap();
+    assert_eq!(r.coverage().unwrap(), [(T, T + 9), (T + 10, T + 30)]);
+    assert_eq!(
+        r.overview().unwrap().runs,
+        [(T, T + 9, 9), (T + 10, T + 30, 20)]
+    );
+    let v = r.query(&filter()).unwrap();
+    assert_eq!((v.rx, v.tx, v.covered, v.gaps.len()), (300, 90, 30, 1));
+    s.compact(T + 2 * 86400).unwrap();
+    assert!(r.coverage().unwrap().is_empty());
+    let v = r.query(&filter()).unwrap();
+    assert_eq!((v.rx, v.tx, v.max_step, v.gaps.len()), (300, 90, 30, 1));
+}
+
+#[test]
+fn physical_tunnel_and_loopback_are_not_extra_app_bytes() {
+    use rustwire_core::Interface;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Store::open(tmp.path()).unwrap();
+    let mut t = tick(T);
+    t.loopback = Bytes { rx: 2000, tx: 2000 };
+    for (i, physical) in [(1, true), (2, false)] {
+        t.interfaces.push(Interface {
+            luid: i,
+            physical,
+            valid: true,
+            bytes: Bytes { rx: 110, tx: 40 },
+            ..Default::default()
+        });
+    }
+    let mut tunnel = t.flows[0].clone();
+    tunnel.app.path = r"C:\Test\Tunnel.exe".into();
+    tunnel.endpoints.remote = "198.51.100.2:1000".parse().unwrap();
+    tunnel.bytes = Bytes { rx: 110, tx: 40 };
+    t.flows.push(tunnel);
+    s.record(&t).unwrap();
+    let v = Reader::open(tmp.path()).unwrap().query(&filter()).unwrap();
+    // Two independent socket owners. Do not invent a causal relationship
+    // between their bytes, or infer physical internet usage from their sum.
+    assert_eq!((v.matches, v.rx, v.tx), (2, 120, 43));
+}

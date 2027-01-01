@@ -51,6 +51,56 @@ pub fn lookup(pid: u32) -> Option<Process> {
     }
 }
 
+// Resolve only unambiguous local volume roots, once per process-event batch.
+// Never probe a path, follow a link, or reinterpret an existing history row.
+fn drive_roots() -> Vec<(String, char)> {
+    use windows_sys::Win32::Storage::FileSystem::{GetLogicalDrives, QueryDosDeviceW};
+    // SAFETY: no input pointers. A failed enumeration leaves paths untouched.
+    let drives = unsafe { GetLogicalDrives() };
+    let mut roots = Vec::new();
+    for i in 0..26 {
+        if drives & (1 << i) == 0 {
+            continue;
+        }
+        let letter = b'A' + i;
+        let name = [u16::from(letter), 58, 0];
+        let mut buf = [0u16; 512];
+        // SAFETY: name is terminated. Only the first (current) mapping is relevant.
+        let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+        if n == 0 {
+            continue;
+        }
+        let units = buf[..n as usize]
+            .split(|c| *c == 0)
+            .next()
+            .unwrap_or_default();
+        if let Ok(root) = String::from_utf16(units)
+            && root
+                .strip_prefix(r"\Device\HarddiskVolume")
+                .is_some_and(|v| v.parse::<u32>().is_ok())
+        {
+            roots.push((root, char::from(letter)));
+        }
+    }
+    roots
+}
+
+fn drive_path(path: &str, roots: &[(String, char)]) -> Option<String> {
+    let mut matches = roots.iter().filter_map(|(root, drive)| {
+        if !path.get(..root.len())?.eq_ignore_ascii_case(root) {
+            return None;
+        }
+        let suffix = &path[root.len()..];
+        (suffix.starts_with('\\') && !suffix.starts_with(r"\\") && !suffix.contains(':'))
+            .then_some((drive, suffix))
+    });
+    let (drive, suffix) = matches.next()?;
+    matches
+        .next()
+        .is_none()
+        .then(|| format!("{drive}:{suffix}"))
+}
+
 #[derive(Debug)]
 pub(super) struct Lifetime {
     pub process: Process,
@@ -64,7 +114,14 @@ pub(super) struct Cache {
 impl Cache {
     pub fn update(&mut self, list: Vec<Lifetime>) {
         self.current.clear();
-        for next in list {
+        let mut roots = None;
+        for mut next in list {
+            if next.process.path.starts_with(r"\Device\HarddiskVolume")
+                && let Some(path) =
+                    drive_path(&next.process.path, roots.get_or_insert_with(drive_roots))
+            {
+                next.process.path = path;
+            }
             let set = self.observed.entry(next.process.pid).or_default();
             if let Some(item) = set
                 .iter_mut()
@@ -118,6 +175,21 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_unique_local_volume_roots_fold_into_win32_paths() {
+        let mut drives = vec![(r"\Device\HarddiskVolume1".to_owned(), 'C')];
+        let path = r"\Device\HarddiskVolume1\Demo\app.exe";
+        assert_eq!(drive_path(path, &drives).unwrap(), r"C:\Demo\app.exe");
+        for other in [
+            r"\Device\HarddiskVolume10\Demo\app.exe",
+            r"\Device\Mup\share\app.exe",
+            r"D:\Demo\app.exe",
+        ] {
+            assert!(drive_path(other, &drives).is_none());
+        }
+        drives.push((drives[0].0.clone(), 'D'));
+        assert!(drive_path(path, &drives).is_none());
+    }
     #[test]
     fn recycled_pid_and_dead_process() {
         let mut cache = Cache::default();

@@ -82,6 +82,11 @@ pub(crate) fn conditions(f: &Filter, span: (i64, i64)) -> (String, Vec<Value>) {
     (cond, args)
 }
 
+fn intersects_gap(gaps: &[(i64, i64)], a: i64, z: i64) -> bool {
+    gaps.get(gaps.partition_point(|&(_, end)| end <= a))
+        .is_some_and(|&(start, _)| start < z)
+}
+
 impl Reader {
     /// Local only. The desktop removes paths before constructing any network
     /// object. Read one bounded page without blocking the collection queue.
@@ -269,10 +274,32 @@ impl Reader {
             .map(|r| shard_path(&self.root, r?))
             .collect()
     }
+    // A partial second still owns its bytes. It must not imply a complete
+    // interval to clients that cannot represent a separate quality flag.
+    fn gaps(&self) -> Result<Vec<(i64, i64)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT start,end FROM gaps ORDER BY start")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let mut spans = Vec::<(i64, i64)>::new();
+        for row in rows {
+            let (a, z) = row?;
+            if let Some(last) = spans.last_mut()
+                && last.1 >= a
+            {
+                last.1 = last.1.max(z);
+            } else {
+                ensure!(spans.len() < 80000, "间断数量过多，无法返回概览");
+                spans.push((a, z));
+            }
+        }
+        Ok(spans)
+    }
     /// Compatibility for clients which can only represent precise ranges.
     /// Do not imply the entire bucket was observed when seconds < step.
     pub fn coverage(&self) -> Result<Vec<(i64, i64)>> {
         let mut data: Vec<(i64, i64)> = Vec::new();
+        let gaps = self.gaps()?;
         for path in self.parts(0, i64::MAX)? {
             let db = open(&path)?;
             let mut s =
@@ -280,6 +307,9 @@ impl Reader {
             let mut rows = s.query([])?;
             while let Some(row) = rows.next()? {
                 let (a, step): (i64, i64) = (row.get(0)?, row.get(1)?);
+                if intersects_gap(&gaps, a, a + step) {
+                    continue;
+                }
                 if let Some(last) = data.last_mut()
                     && last.1 == a
                 {
@@ -355,6 +385,11 @@ impl Reader {
             ..Default::default()
         };
         let (a, z) = span;
+        let quality = if runs.is_some() {
+            self.gaps()?
+        } else {
+            Vec::new()
+        };
         if runs.is_none() {
             let mut gaps=self.db.prepare("SELECT start,end,reason FROM gaps WHERE end>?1 AND start<?2 ORDER BY start DESC LIMIT 1000")?;
             view.gaps = gaps
@@ -441,7 +476,9 @@ impl Reader {
                         volume = volumes.next().transpose()?;
                     }
                 }
-                if let Some(runs) = runs.as_deref_mut() {
+                if let Some(runs) = runs.as_deref_mut()
+                    && (point.observed < point.step || !intersects_gap(&quality, t, t + point.step))
+                {
                     extend_runs(runs, t, point.step, point.observed)?;
                 }
                 let col = &mut view.points[((t - a) * f.width as i64 / (z - a)) as usize];

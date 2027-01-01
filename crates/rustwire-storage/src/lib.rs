@@ -10,9 +10,9 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike};
 pub use read::Reader;
 use rusqlite::{Connection, OptionalExtension, params};
-use rustwire_core::{CaptureState, Tick, ip_blob};
+use rustwire_core::{Bytes, CaptureState, Tick, ip_blob};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -63,14 +63,22 @@ CREATE TABLE IF NOT EXISTS shard.adapters(
 PRAGMA shard.user_version=1;
 ";
 
+#[derive(Default, Clone, Copy)]
+pub struct BatchTiming {
+    pub retries: u64,
+    pub commit: Duration,
+}
+
 pub struct Store {
+    timing: BatchTiming,
     base: PathBuf,
     root: PathBuf,
     index: Connection,
     attached: Vec<i32>,
     previous: i64,
     rows: u64,
-    cache: std::collections::HashMap<String, i64>,
+    cache: HashMap<String, i64>,
+    seen_hosts: events::SeenHosts,
 }
 fn month(t: i64) -> Result<i32> {
     let d = DateTime::from_timestamp(t, 0).context("时间超出支持范围")?;
@@ -132,6 +140,7 @@ impl Store {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
         let mut store = Self {
+            timing: BatchTiming::default(),
             base: root.to_owned(),
             root: root.to_owned(),
             index,
@@ -139,9 +148,13 @@ impl Store {
             rows,
             attached: Vec::new(),
             cache: Default::default(),
+            seen_hosts: Default::default(),
         };
         store.setup_events()?;
         Ok(store)
+    }
+    pub fn batch_timing(&self) -> BatchTiming {
+        self.timing
     }
     pub fn count(&self) -> u64 {
         self.rows
@@ -190,7 +203,7 @@ impl Store {
                 "月份库模式不兼容"
             );
             self.index.execute_batch(&format!(
-                "PRAGMA {name}.journal_mode=DELETE;PRAGMA {name}.synchronous=FULL;"
+                "PRAGMA {name}.journal_mode=DELETE;PRAGMA {name}.synchronous=FULL;PRAGMA {name}.cache_size=-8192;"
             ))?;
             if version == 0 {
                 self.index
@@ -211,6 +224,7 @@ impl Store {
         // Replay only a known lock conflict after a complete rollback, never
         // an ambiguous disk error. Bound retries as well as SQLite's wait.
         let started = std::time::Instant::now();
+        self.timing = BatchTiming::default();
         for retry in 0..=5 {
             match self.batch_once(ticks) {
                 Err(ref err)
@@ -226,6 +240,7 @@ impl Store {
                             )
                         ) =>
                 {
+                    self.timing.retries += 1;
                     std::thread::sleep(Duration::from_millis(25 << retry));
                 }
                 other => return other,
@@ -260,13 +275,17 @@ impl Store {
             for t in ticks {
                 self.record_inner(t)?;
             }
-            self.index.execute_batch("COMMIT")?;
+            let start = std::time::Instant::now();
+            let commit = self.index.execute_batch("COMMIT");
+            self.timing.commit += start.elapsed();
+            commit?;
             Ok(())
         })();
         if result.is_err() {
             let _ = self.index.execute_batch("ROLLBACK");
             (self.previous, self.rows) = before;
             self.cache.clear();
+            self.seen_hosts.clear();
             let _ = self.detach();
         }
         result
@@ -313,6 +332,8 @@ impl Store {
             Some("存储写入失败".into())
         } else if tick.dropped > 0 && !missing {
             Some("队列溢出".into())
+        } else if tick.partial_end {
+            Some("暂停或服务中断".into())
         } else if tick.stalled || now < self.previous {
             Some("睡眠或时间变化".into())
         } else {
@@ -330,7 +351,11 @@ impl Store {
         if self.cache.len() > 8192 {
             self.cache.clear()
         }
-        let mut tracker = events::Tracker::new(tx)?;
+        let mut tracker = events::Tracker::new(tx, &mut self.seen_hosts)?;
+        // A local port or a process instance distinguishes live sockets, not
+        // historical rows. Fold only after resolving the persisted app id.
+        let mut identities = HashMap::new();
+        let mut days = BTreeMap::<i64, Bytes>::new();
         let mut added = 0u64;
         for (ym, flows) in parts {
             let i = self
@@ -359,7 +384,6 @@ impl Store {
                 .prepare_cached(&format!(
                 "INSERT INTO {name}.flow(t,step,app,host,port,proto,rx,tx) VALUES(?,1,?,?,?,?,?,?)
                 ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx"))?;
-            let mut day=tx.prepare_cached("INSERT INTO days VALUES(?,?,?) ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx")?;
             let mut lo = i64::MAX;
             let mut hi = 0;
             if ym == current {
@@ -384,49 +408,69 @@ impl Store {
                     adapters.execute(params![now, key, a.bytes.rx, a.bytes.tx])?;
                 }
             }
+            let mut grouped = Vec::with_capacity(flows.len());
             for flow in flows {
                 let proc = &flow.app;
-                let identity = proc.identity();
-                let id = if let Some(id) = self.cache.get(&identity) {
+                let system = proc.path.is_empty() && proc.pid == 4;
+                let key = (proc.path.as_str(), system);
+                let id = if let Some(id) = identities.get(&key) {
                     *id
                 } else {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO apps(identity,name,path) VALUES(?,?,?)",
-                        params![identity, proc.name(), proc.path],
-                    )?;
-                    let id =
-                        tx.query_row("SELECT id FROM apps WHERE identity=?", [&identity], |r| {
-                            r.get(0)
-                        })?;
-                    self.cache.insert(identity, id);
+                    let identity = proc.identity();
+                    let id = if let Some(id) = self.cache.get(&identity) {
+                        *id
+                    } else {
+                        tx.prepare_cached(
+                            "INSERT OR IGNORE INTO apps(identity,name,path) VALUES(?,?,?)",
+                        )?
+                        .execute(params![
+                            identity,
+                            proc.name(),
+                            proc.path
+                        ])?;
+                        let id = tx
+                            .prepare_cached("SELECT id FROM apps WHERE identity=?")?
+                            .query_row([&identity], |r| r.get(0))?;
+                        self.cache.insert(identity, id);
+                        id
+                    };
+                    identities.insert(key, id);
                     id
                 };
                 let remote = flow.endpoints.remote;
-                let b = flow.bytes;
-                tracker.volume(flow.at, b.total())?;
-                tracker.observe(
-                    tx,
-                    flow.at,
-                    id,
-                    &ip_blob(remote.ip()),
-                    b.total(),
-                    !proc.path.is_empty() || proc.pid == 4,
-                )?;
-                let at = flow.at;
-                coverage.execute([at])?;
-                append.execute(params![
-                    at,
-                    id,
-                    ip_blob(remote.ip()),
-                    remote.port(),
-                    flow.endpoints.protocol,
-                    b.rx,
-                    b.tx
-                ])?;
-                day.execute(params![at / 86400 * 86400, b.rx, b.tx])?;
+                grouped.push((
+                    (
+                        flow.at,
+                        id,
+                        remote.ip().to_canonical(),
+                        remote.port(),
+                        flow.endpoints.protocol,
+                    ),
+                    flow.bytes,
+                    !proc.path.is_empty() || system,
+                ));
                 added += 1;
+            }
+            // Match primary-key order and process first-use events chronologically.
+            grouped.sort_unstable_by_key(|r| r.0);
+            let mut covered_at = None;
+            for group in grouped.chunk_by(|a, b| a.0 == b.0) {
+                let ((at, id, ip, port, proto), _, known) = group[0];
+                let mut bytes = Bytes::default();
+                for (_, b, _) in group {
+                    bytes.add(*b)?;
+                }
+                let address = ip_blob(ip);
+                tracker.volume(at, bytes.total())?;
+                tracker.observe(tx, at, id, ip, bytes.total(), known)?;
+                if covered_at != Some(at) && (at != now || issue.is_some()) {
+                    covered_at = Some(at);
+                    coverage.execute([at])?;
+                }
+                append.execute(params![at, id, address, port, proto, bytes.rx, bytes.tx])?;
+                days.entry(at / 86400 * 86400).or_default().add(bytes)?;
                 lo = lo.min(at);
-                hi = hi.max(at + 1)
+                hi = hi.max(at + 1);
             }
             tx.execute("INSERT OR IGNORE INTO migrated VALUES(?)", [ym])?;
             // A clock rollback into an empty old interval invalidates the
@@ -437,6 +481,12 @@ impl Store {
                     rolled=CASE WHEN excluded.start<rolled-86400 THEN 0 ELSE rolled END",
                 params![ym,lo,hi],
             )?;
+        }
+        if !days.is_empty() {
+            let mut day=tx.prepare_cached("INSERT INTO days VALUES(?,?,?) ON CONFLICT DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx")?;
+            for (at, b) in days {
+                day.execute(params![at, b.rx, b.tx])?;
+            }
         }
         tracker.finish(tx, now)?;
         let count = self.rows.checked_add(added).context("采样数溢出")?;

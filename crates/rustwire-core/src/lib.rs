@@ -141,7 +141,19 @@ pub struct Gap {
     pub reason: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WriterStats {
+    pub batch_max_ms: u64,
+    pub commit_max_ms: u64,
+    pub maintenance_max_ms: u64,
+    pub busy_retries: u64,
+    pub pending_max: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Status {
+    /// Session high-water marks, absent on older writers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<WriterStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_export: Option<u8>,
     pub at: i64,
@@ -150,6 +162,9 @@ pub struct Status {
     pub process_events: bool,
     pub interfaces: Vec<Interface>,
     pub totals: Bytes,
+    /// None: pre-window service. False: no reliable live second yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rates_valid: Option<bool>,
     pub loopback: Bytes,
     pub lost: u64,
     pub dropped: u64,
@@ -432,6 +447,12 @@ pub struct Tick {
     #[serde(skip)]
     pub unsaved_from: Option<i64>,
     pub stalled: bool,
+    /// Final, potentially incomplete second of an explicitly stopped trace.
+    #[serde(skip)]
+    pub partial_end: bool,
+    /// Elapsed awake time for rate display only, not a storage multiplier.
+    #[serde(skip)]
+    pub adapter_interval_ms: Option<u64>,
     pub process_events: bool,
     pub loopback: Bytes,
 }

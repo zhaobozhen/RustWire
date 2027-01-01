@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-[![开发版本](https://img.shields.io/badge/dev-0.3.0-286ed9)](Cargo.toml)
+[![开发版本](https://img.shields.io/badge/dev-0.3.1-286ed9)](Cargo.toml)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4)](docs/QUICKSTART.txt)
 [![macOS Apple 芯片](https://img.shields.io/badge/macOS-Apple%20silicon-444b55)](docs/MAC_QUICKSTART.txt)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-b45332)](docs/DEVELOPMENT.md)
@@ -63,6 +63,8 @@
 </td>
 </tr>
 </table>
+
+**Windows 速率**：应用和连接速率按事件发生的秒统计，显示略有延迟。横线表示速率暂不可用，不代表零流量。迟到事件仍可更新历史。应用合计按套接字所属进程统计，VPN 或代理自身也可能产生流量，因此不等于去重后的外网用量。网卡单独计数。
 
 **GlassWire 导入**：拖入包含 `glasswire.db` 和 `stats/` 的静态备份。只补充本机历史开始前的完整时段，不回填后续空档。
 

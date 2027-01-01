@@ -59,13 +59,17 @@ impl Revisions {
         self.last_roll = Some(at);
     }
 }
+mod rates;
+use rates::Window;
+
 pub struct Shared {
     revisions: Mutex<Revisions>,
     pages: Mutex<std::collections::VecDeque<(Instant, rustwire_core::View)>>,
     next: Mutex<Option<Command>>,
     cancel: Arc<AtomicBool>,
     status: Mutex<Status>,
-    rates: Mutex<Vec<rustwire_core::WireRate>>,
+    window: Mutex<Window>,
+    rates: Mutex<Option<Vec<rustwire_core::WireRate>>>,
     wake: Condvar,
     root: PathBuf,
 }
@@ -86,6 +90,7 @@ impl Shared {
                 last_roll: None,
             }),
             pages: Default::default(),
+            window: Default::default(),
             rates: Default::default(),
             next: Default::default(),
             cancel: Default::default(),
@@ -97,6 +102,8 @@ impl Shared {
                 recent_event: Some(0),
                 detailed_overview: true,
                 pending: Some(0),
+                rates_valid: Some(false),
+                writer: Some(Default::default()),
                 ..Default::default()
             }),
             wake: Condvar::new(),
@@ -146,7 +153,9 @@ impl Shared {
             Request::Rates { after, revision } => {
                 let s = self.status.lock().unwrap_or_else(|e| e.into_inner());
                 anyhow::ensure!(revision == 0 || s.generation == revision, "连接快照已过期");
+                anyhow::ensure!(s.rates_valid != Some(false), "速率暂不可用");
                 let all = self.rates.lock().unwrap_or_else(|e| e.into_inner());
+                let all = all.as_ref().context("连接速率明细超出容量")?;
                 anyhow::ensure!(after <= all.len(), "分页越界");
                 let end = (after + 512).min(all.len());
                 Ok(Reply::Rates {
@@ -319,27 +328,35 @@ impl Shared {
         }
     }
     fn observe(&self, tick: &Tick, pending: usize) {
+        let sample = self
+            .window
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .advance(tick);
+        let valid = sample.is_some();
+        let frame = sample.unwrap_or_default();
         let mut s = self.status.lock().unwrap_or_else(|p| p.into_inner());
         s.generation = s.generation.wrapping_add(1);
         s.at = tick.at;
         s.state = tick.state.clone();
         s.process_events = tick.process_events;
         s.dns_available = tick.dns_available;
-        *self.rates.lock().unwrap_or_else(|e| e.into_inner()) = tick
-            .flows
-            .iter()
-            .map(|f| rustwire_core::WireRate {
-                pid: f.app.pid,
-                created: f.app.created,
-                endpoints: f.endpoints,
-                bytes: f.bytes,
-            })
-            .collect();
+        *self.rates.lock().unwrap_or_else(|e| e.into_inner()) = frame.rows;
+        s.rates_valid = Some(valid);
         s.interfaces = tick.interfaces.clone();
-        s.totals = tick.total().unwrap_or_default();
+        if let Some(dt) = tick.adapter_interval_ms {
+            rustwire_collector::AdapterMonitor::display_rates(
+                &mut s.interfaces,
+                Some(Duration::from_millis(dt)),
+            );
+        }
+        s.totals = frame.total;
         s.loopback = tick.loopback;
         s.lost = s.lost.saturating_add(tick.lost);
         s.pending = Some(pending);
+        if let Some(stats) = &mut s.writer {
+            stats.pending_max = stats.pending_max.max(pending);
+        }
         self.wake.notify_all();
     }
     fn saved(&self, store: &Store, result: bool) {
@@ -384,7 +401,20 @@ impl Writer {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .busy = true;
+        let start_batch = Instant::now();
         let saved = self.store.batch(&ticks).is_ok();
+        let elapsed = start_batch.elapsed().as_millis() as u64;
+        let timing = self.store.batch_timing();
+        if let Some(stats) = &mut shared
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .writer
+        {
+            stats.batch_max_ms = stats.batch_max_ms.max(elapsed);
+            stats.commit_max_ms = stats.commit_max_ms.max(timing.commit.as_millis() as u64);
+            stats.busy_retries = stats.busy_retries.saturating_add(timing.retries);
+        }
         {
             let mut state = shared.revisions.lock().unwrap_or_else(|p| p.into_inner());
             for tick in &ticks {
@@ -417,13 +447,34 @@ impl Writer {
         }
         drop(batch);
         let mut maintenance = true;
-        if saved && Instant::now() >= self.next_roll {
+        // Catch up first. Running a large rollup during an existing backlog
+        // can turn a transient fsync stall into queue loss.
+        if saved
+            && Instant::now() >= self.next_roll
+            && shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending
+                .unwrap_or_default()
+                == 0
+        {
             shared
                 .revisions
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .busy = true;
+            let start_roll = Instant::now();
             maintenance = self.store.compact(at).is_ok();
+            let elapsed = start_roll.elapsed().as_millis() as u64;
+            if let Some(stats) = &mut shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .writer
+            {
+                stats.maintenance_max_ms = stats.maintenance_max_ms.max(elapsed);
+            }
             {
                 let mut state = shared.revisions.lock().unwrap_or_else(|p| p.into_inner());
                 if maintenance {
@@ -464,6 +515,7 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
                     .collect();
                 writer.flush(&shared, batch);
             }
+            writer.failed_from.is_none()
         })?;
     ready();
     let mut due = Instant::now() + Duration::from_secs(1);
@@ -485,9 +537,9 @@ pub fn run(shared: Arc<Shared>, stop: &AtomicBool, ready: impl FnOnce()) -> Resu
         }
     }
     cancel.store(true, Ordering::Release);
-    drop(collector);
-    drop(send);
-    worker.join().ok().context("后台写入线程停止")?;
+    let submitted = send.finish(collector.finish());
+    let committed = worker.join().ok().context("后台写入线程停止")?;
+    anyhow::ensure!(submitted && committed, "停止前最后一批记录未保存");
     Ok(())
 }
 
@@ -611,6 +663,73 @@ mod tests {
     }
 
     #[test]
+    fn interface_jitter_does_not_change_durable_bytes() {
+        let shared = Shared::new(PathBuf::new());
+        let t = Tick {
+            at: 10,
+            adapter_interval_ms: Some(1500),
+            state: CaptureState::Active,
+            interfaces: vec![rustwire_core::Interface {
+                valid: true,
+                bytes: Bytes { rx: 150, tx: 30 },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        shared.observe(&t, 3);
+        let Reply::Status(s) = shared.reply(Request::Status) else {
+            panic!()
+        };
+        assert_eq!(s.interfaces[0].bytes, Bytes { rx: 100, tx: 20 });
+        assert_eq!(s.writer.unwrap().pending_max, 3);
+        assert_eq!(t.interfaces[0].bytes, Bytes { rx: 150, tx: 30 });
+        assert_eq!(s.rates_valid, Some(false));
+    }
+    #[test]
+    fn stopped_trace_tail_is_persisted_after_the_queue_only_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared = Shared::new(tmp.path().to_owned());
+        let mut writer = Writer::new(Store::open(tmp.path()).unwrap());
+        let (mut send, recv) = crate::queue::channel();
+        let at = 1_704_067_200;
+        let mut t = Tick {
+            at,
+            state: CaptureState::Active,
+            flows: vec![Flow {
+                at,
+                bytes: Bytes { rx: 50, tx: 0 },
+                app: Process::default(),
+                endpoints: Endpoints {
+                    protocol: 6,
+                    local: "192.0.2.2:5000".parse().unwrap(),
+                    remote: "203.0.113.2:80".parse().unwrap(),
+                },
+            }],
+            ..Tick::default()
+        };
+        assert!(matches!(
+            send.push(t.clone()),
+            crate::queue::Submitted::Accepted
+        ));
+        t.partial_end = true;
+        t.flows[0].bytes.rx = 20;
+        let end = thread::spawn(move || send.finish(Some(t)));
+        for item in recv {
+            writer.flush(&shared, vec![item]);
+        }
+        assert!(end.join().unwrap());
+        let r = Reader::open(tmp.path()).unwrap();
+        let v = r
+            .query(&Filter {
+                width: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!((v.rx, v.covered, v.gaps.len()), (70, 1, 1));
+        assert!(r.coverage().unwrap().is_empty());
+    }
+
+    #[test]
     fn timed_out_config_is_not_applied_on_resume() {
         let tmp = tempfile::tempdir().unwrap();
         let shared = Shared::new(tmp.path().to_owned());
@@ -687,7 +806,16 @@ mod tests {
             ..Default::default()
         };
         store.record(&tick).unwrap();
-        shared.observe(&tick, 0);
+        // Drive the event-time window until the stored second is ready.
+        let mut delivery = tick.clone();
+        let mut window = shared.window.lock().unwrap();
+        window.advance(&delivery);
+        delivery.flows.clear();
+        delivery.at += 1;
+        window.advance(&delivery);
+        drop(window);
+        delivery.at += 1;
+        shared.observe(&delivery, 0);
         shared.saved(&store, true);
         let Reply::SyncIndex(index) = shared.reply(Request::SyncIndex) else {
             panic!("missing export capability")

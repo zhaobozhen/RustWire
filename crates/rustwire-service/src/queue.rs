@@ -63,6 +63,17 @@ impl Inlet {
     pub fn pending(&self) -> usize {
         self.budget.count.load(Ordering::Acquire)
     }
+    /// Only after the ETW producer has stopped. Let the single writer drain
+    /// earlier samples before spending the same byte budget on the final one.
+    pub fn finish(mut self, tail: Option<Tick>) -> bool {
+        let Some(tick) = tail else {
+            return self.lost == 0;
+        };
+        while self.pending() != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        matches!(self.push(tick), Submitted::Accepted)
+    }
     pub fn push(&mut self, mut tick: Tick) -> Submitted {
         let bytes = footprint(&tick);
         tick.dropped = self.lost;

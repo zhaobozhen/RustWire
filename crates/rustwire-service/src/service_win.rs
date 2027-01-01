@@ -29,6 +29,16 @@ fn diagnosis() -> Result<()> {
             s.committed_at
                 .map_or_else(|| "unknown".into(), |v| v.to_string())
         );
+        if let Some(w) = s.writer {
+            println!(
+                "batch_max_ms={} commit_max_ms={} maintenance_max_ms={} busy_retries={} pending_max={}",
+                w.batch_max_ms,
+                w.commit_max_ms,
+                w.maintenance_max_ms,
+                w.busy_retries,
+                w.pending_max
+            );
+        }
     } else {
         bail!("服务返回错误消息")
     }

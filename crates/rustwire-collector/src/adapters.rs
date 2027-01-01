@@ -5,7 +5,7 @@ use windows_sys::Win32::NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp};
 #[derive(Default)]
 pub struct AdapterMonitor(HashMap<u64, Bytes>, Option<std::time::Instant>);
 
-// Only the desktop fallback displays instantaneous rates. The collector
+// Both desktop fallback and service status display rates. The collector
 // persists integer deltas and must not normalize them to a synthetic second.
 fn per_second(bytes: Bytes, dt: std::time::Duration) -> Option<Bytes> {
     if !(500..=2000).contains(&dt.as_millis()) {
@@ -43,12 +43,15 @@ impl AdapterMonitor {
             .replace(now)
             .map(|last| now.saturating_duration_since(last));
         let mut rows = self.sample()?;
-        for row in &mut rows {
+        Self::display_rates(&mut rows, elapsed);
+        Ok(rows)
+    }
+    pub fn display_rates(rows: &mut [Interface], elapsed: Option<std::time::Duration>) {
+        for row in rows {
             let speed = elapsed.and_then(|dt| per_second(row.bytes, dt));
             row.valid &= speed.is_some();
             row.bytes = speed.unwrap_or_default();
         }
-        Ok(rows)
     }
     pub fn sample(&mut self) -> io::Result<Vec<Interface>> {
         let mut ptr = null_mut();

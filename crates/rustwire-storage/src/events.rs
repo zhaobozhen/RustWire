@@ -39,15 +39,28 @@ fn policy(db: &Connection) -> Result<Policy> {
     )?)
 }
 
-pub(crate) struct Tracker {
+// Never persisted or shared across writers. Clear on transaction rollback.
+pub(crate) type SeenHosts = HashMap<(i64, std::net::IpAddr), i64>;
+
+pub(crate) struct Tracker<'a> {
+    seen: &'a mut SeenHosts,
     rules: Policy,
+    previous_app: Option<(i64, i64)>,
+    // Flows are ordered by event time and span at most 62 seconds.
+    // Only the first local month could precede the delivery month.
+    first_month_last_event: Option<(i64, i64)>,
+    last_second: Option<(i64, i64)>,
     totals: HashMap<(i64, i64), u64>,
-    rate: HashMap<(i64, i64), u64>,
+    rate: std::collections::BTreeMap<(i64, i64), u64>,
 }
-impl Tracker {
-    pub fn new(db: &Connection) -> Result<Self> {
+impl<'a> Tracker<'a> {
+    pub fn new(db: &Connection, seen: &'a mut SeenHosts) -> Result<Self> {
         Ok(Self {
             rules: policy(db)?,
+            previous_app: None,
+            seen,
+            first_month_last_event: None,
+            last_second: None,
             totals: Default::default(),
             rate: Default::default(),
         })
@@ -57,19 +70,31 @@ impl Tracker {
         db: &Connection,
         at: i64,
         id: i64,
-        address: &[u8],
+        address: std::net::IpAddr,
         amount: u64,
         known: bool,
     ) -> Result<()> {
         if !known || amount == 0 {
             return Ok(());
         }
-        let mut seen = db.prepare_cached("INSERT OR IGNORE INTO seen(app,ip) VALUES(?,?)")?;
-        if seen.execute(params![id, &[] as &[u8]])? > 0 && self.rules.first {
-            emit(db, at, Kind::App, Some(id), None, amount)?;
+        if self.previous_app != Some((at, id)) {
+            first_use(db, at, id, &[], amount, self.rules.first)?;
+            self.previous_app = Some((at, id));
         }
-        if seen.execute(params![id, address])? > 0 && self.rules.hosts {
-            emit(db, at, Kind::Host, Some(id), Some(address), amount)?;
+        let key = (id, address);
+        if self.seen.get(&key).is_none_or(|&first| first > at) {
+            first_use(
+                db,
+                at,
+                id,
+                &rustwire_core::ip_blob(address),
+                amount,
+                self.rules.hosts,
+            )?;
+            if self.seen.len() >= 65536 {
+                self.seen.clear();
+            }
+            self.seen.insert(key, at);
         }
         if self.rules.spike {
             let n = self.rate.entry((id, at)).or_default();
@@ -78,7 +103,18 @@ impl Tracker {
         Ok(())
     }
     pub fn volume(&mut self, at: i64, amount: u64) -> Result<()> {
-        let key = (at / 60 * 60, local_month(at)?);
+        let month = match self.last_second {
+            Some((t, m)) if at == t => m,
+            _ => {
+                let m = local_month(at)?;
+                self.last_second = Some((at, m));
+                m
+            }
+        };
+        if self.first_month_last_event.is_none_or(|(m, _)| m == month) {
+            self.first_month_last_event = Some((month, at));
+        }
+        let key = (at / 60 * 60, month);
         let n = self.totals.entry(key).or_default();
         *n = n.checked_add(amount).context("用量溢出")?;
         Ok(())
@@ -90,7 +126,7 @@ impl Tracker {
         for ((t, m), bytes) in self.totals {
             minute.execute(params![t, bytes])?;
             if m == month {
-                current = current.checked_add(bytes).context("配额统计溢出")?
+                current = current.checked_add(bytes).context("配额统计溢出")?;
             }
         }
         if db.execute(
@@ -105,6 +141,18 @@ impl Tracker {
             )?;
         }
         if self.rules.quota {
+            // A late December event delivered in January can cross the old
+            // threshold. Record it in its own month, never in the new bill.
+            if let Some((m, t)) = self.first_month_last_event
+                && m < month
+            {
+                let used = monthly(db, m)?;
+                if used >= self.rules.monthly_bytes
+                    && db.execute("INSERT OR IGNORE INTO notified VALUES(?)", [m])? == 1
+                {
+                    emit(db, t, Kind::Quota, None, None, used)?;
+                }
+            }
             let used: u64 =
                 db.query_row("SELECT total FROM billing WHERE id=1", [], |r| r.get(0))?;
             if used >= self.rules.monthly_bytes
@@ -126,8 +174,50 @@ impl Tracker {
             }
         }
         db.execute("DELETE FROM burst WHERE t<?", [now - 60])?;
+        db.execute("DELETE FROM first_window WHERE at<?", [now - 60])?;
         Ok(())
     }
+}
+// Remember only first-use alerts emitted in this writer's late-arrival
+// window. TEMP participates in rollback and doesn't change the on-disk schema.
+fn first_use(
+    db: &Connection,
+    at: i64,
+    id: i64,
+    address: &[u8],
+    amount: u64,
+    enabled: bool,
+) -> Result<()> {
+    let new = db
+        .prepare_cached("INSERT OR IGNORE INTO seen(app,ip) VALUES(?,?)")?
+        .execute(params![id, address])?
+        != 0;
+    if new && enabled {
+        let (kind, host) = if address.is_empty() {
+            (Kind::App, None)
+        } else {
+            (Kind::Host, Some(address))
+        };
+        emit(db, at, kind, Some(id), host, amount)?;
+        let alert = db.last_insert_rowid();
+        db.prepare_cached("INSERT OR REPLACE INTO first_window VALUES(?,?,?,?)")?
+            .execute(params![id, address, at, alert])?;
+    } else if !new {
+        let mut earlier =
+            db.prepare_cached("SELECT alert FROM first_window WHERE app=? AND ip=? AND at>?")?;
+        if let Some(row) = earlier.query(params![id, address, at])?.next()? {
+            let alert: i64 = row.get(0)?;
+            db.execute(
+                "UPDATE alerts SET at=?,amount=? WHERE id=?",
+                params![at, amount, alert],
+            )?;
+            db.execute(
+                "UPDATE first_window SET at=? WHERE app=? AND ip=?",
+                params![at, id, address],
+            )?;
+        }
+    }
+    Ok(())
 }
 fn emit(
     db: &Connection,
@@ -175,6 +265,12 @@ impl Store {
         self.index.execute_batch(SCHEMA)?;
         // A session-only scratch table is intentionally not backed up.
         self.index.execute_batch("CREATE TEMP TABLE IF NOT EXISTS burst(app INTEGER,t INTEGER,bytes INTEGER,PRIMARY KEY(app,t)) WITHOUT ROWID")?;
+        self.index.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS first_window(
+            app INTEGER,ip BLOB,at INTEGER,alert INTEGER,PRIMARY KEY(app,ip)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS temp.first_window_time ON first_window(at);",
+        )?;
         let list = self
             .index
             .prepare("SELECT ym FROM months WHERE ym NOT IN (SELECT ym FROM migrated)")?

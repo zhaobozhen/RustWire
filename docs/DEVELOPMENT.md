@@ -92,6 +92,14 @@ Use a fresh report directory per run. Check assertions, not only the exit code. 
 
 Never point screenshot runs at real libraries. Do not run live recording, service lifecycle, reboot or sleep scenarios without separate authorization. See [Windows acceptance](ACCEPTANCE.md) for the difference between a successful launch, capture and durable writes.
 
+### Windows recording semantics
+
+- The service consumes ETW metadata off the network path. It does not send test packets or DNS queries. An unambiguous local device path can be mapped to a drive when a process lifetime is observed. Do not merge older identities using today's drive mappings. Mapped IPv4 addresses use IPv4 keys for new history, not for rewriting existing records.
+- The live app and socket window at UTC second T reports [T−2, T−1). Startup, loss and discontinuities invalidate it until it warms up. A missing rates_valid field means an older service. Late events within the 60-second backfill window still update durable totals, first-use alerts in this writer session and previous-month quota checks. Adapter rates use measured intervals; stored deltas remain exact.
+- The bounded callback map may use spare capacity beyond 65,536 keys, up to 98,304, without growing again. Live socket detail has its own 65,536-row ceiling. Missing detail never truncates recorded history. Loss and partially observed seconds must be checked separately from byte totals. History retains partial bytes; the precise coverage API excludes buckets intersecting gaps.
+- Only the dedicated writer commits history. Each tick folds identical history keys in chronological order; the rows counter still counts accepted input flows. The rollback journal and FULL synchronization remain enabled. The writer defers hourly compaction during backlog. A normal stop closes the owned trace and waits for callbacks before submitting the tail. This is not a guarantee against abrupt power loss.
+- New services report optional session high-water marks in --status: batch_max_ms includes retries, commit_max_ms covers COMMIT attempts within one batch, maintenance_max_ms measures automatic compaction, pending_max counts outstanding samples at collection, and busy_retries is cumulative. Maxima need not come from the same batch. These fields contain no endpoints or paths.
+
 ### Performance checks
 
 ```sh

@@ -8,7 +8,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![Development version](https://img.shields.io/badge/dev-0.3.0-286ed9)](Cargo.toml)
+[![Development version](https://img.shields.io/badge/dev-0.3.1-286ed9)](Cargo.toml)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078d4)](docs/QUICKSTART.txt)
 [![macOS Apple silicon](https://img.shields.io/badge/macOS-Apple%20silicon-444b55)](docs/MAC_QUICKSTART.txt)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-b45332)](docs/DEVELOPMENT.md)
@@ -63,6 +63,8 @@ Select a spike to rank apps and hosts, even after a process exits. Export the fi
 </td>
 </tr>
 </table>
+
+**Windows rates:** App and socket rates show one event second with a short delay. A dash means the rate is unavailable, not zero. Late events can still update history. App totals count socket owners, not unique internet bytes: a VPN or proxy can generate its own traffic. Adapter counters are separate.
 
 **GlassWire import:** Drop a static backup containing `glasswire.db` and `stats/`. Only complete intervals before local history are added. Later gaps stay visible.
 

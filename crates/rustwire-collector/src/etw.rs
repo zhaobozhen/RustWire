@@ -17,7 +17,10 @@ use windows_sys::{
 const DNS: GUID = GUID::from_u128(0x1c95126e_7eea_49a9_a3fe_a378b03ddb4d);
 const NETWORK: GUID = GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153a88);
 const PROCESS: GUID = GUID::from_u128(0x22fb2cd6_0e7b_422b_a0c7_2fad1fd0e716);
-const MAX_KEYS: usize = 65536;
+// For a burst, use only the spare buckets already allocated for the
+// ordinary 64K budget. Neither reserve nor grow the table beyond that point.
+const BASE_KEYS: usize = 65_536;
+const MAX_KEYS: usize = 98_304;
 
 fn same(a: GUID, b: GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
@@ -224,22 +227,25 @@ unsafe extern "system" fn record(raw: *mut EVENT_RECORD) {
     if !same(header.ProviderId, NETWORK) || !matches!(id, 10 | 11 | 26 | 27 | 42 | 43 | 58 | 59) {
         return;
     }
-    let mut data = buffer.lock().unwrap_or_else(|e| e.into_inner());
-    if rec.UserData.is_null() || header.EventDescriptor.Version != 0 {
-        data.lost += 1;
-        return;
-    }
-    let buf = unsafe {
-        std::slice::from_raw_parts(rec.UserData.cast::<u8>(), rec.UserDataLength as usize)
+    let decoded = if rec.UserData.is_null() || header.EventDescriptor.Version != 0 {
+        None
+    } else {
+        // SAFETY: UserData is owned by ETW throughout this callback.
+        let buf = unsafe {
+            std::slice::from_raw_parts(rec.UserData.cast::<u8>(), rec.UserDataLength as usize)
+        };
+        decode(id, buf)
     };
-    let Some((pid, endpoints, bytes)) = decode(id, buf) else {
-        data.lost += 1;
+    let Some((pid, endpoints, bytes)) = decoded else {
+        buffer.lock().unwrap_or_else(|e| e.into_inner()).lost += 1;
         return;
     };
     if bytes.total() == 0 {
         return;
     }
-    if endpoints.loopback() {
+    let local_only = endpoints.loopback();
+    let mut data = buffer.lock().unwrap_or_else(|e| e.into_inner());
+    if local_only {
         if data.loopback.add(bytes).is_err() {
             data.lost += 1
         }
@@ -253,11 +259,17 @@ unsafe extern "system" fn record(raw: *mut EVENT_RECORD) {
         endpoints,
         generation,
     };
-    if data.traffic.len() >= MAX_KEYS && !data.traffic.contains_key(&k) {
-        data.lost += 1;
-        return;
-    }
-    let value = data.traffic.entry(k).or_insert((when, Bytes::default()));
+    let value = if data.traffic.len() >= BASE_KEYS
+        && (data.traffic.len() >= MAX_KEYS || data.traffic.len() == data.traffic.capacity())
+    {
+        let Some(existing) = data.traffic.get_mut(&k) else {
+            data.lost += 1;
+            return;
+        };
+        existing
+    } else {
+        data.traffic.entry(k).or_insert((when, Bytes::default()))
+    };
     if value.1.add(bytes).is_err() {
         data.lost += 1
     }
@@ -296,7 +308,8 @@ fn error(code: u32) -> CaptureState {
     }
 }
 pub(super) struct Trace {
-    control: CONTROLTRACE_HANDLE,
+    control: Option<CONTROLTRACE_HANDLE>,
+    spare: Pending,
     consumer: Option<PROCESSTRACE_HANDLE>,
     thread: Option<JoinHandle<u32>>,
     buffer: Shared,
@@ -318,7 +331,8 @@ impl Trace {
         }
         let buffer = Shared::default();
         let mut trace = Self {
-            control,
+            control: Some(control),
+            spare: Pending::default(),
             consumer: None,
             thread: None,
             buffer: buffer.clone(),
@@ -403,51 +417,101 @@ impl Trace {
         self.thread.as_ref().is_none_or(|v| v.is_finished())
     }
     pub fn drain(&mut self) -> Pending {
-        let mut p = std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut prop = Properties::new();
-        if unsafe {
-            ControlTraceW(
-                self.control,
-                null(),
-                &mut prop.props,
-                EVENT_TRACE_CONTROL_QUERY,
-            )
-        } == 0
-        {
-            let lost = u64::from(prop.props.EventsLost) + u64::from(prop.props.RealTimeBuffersLost);
-            p.lost += lost.saturating_sub(self.lost);
-            self.lost = lost;
-        } else {
-            p.lost += 1
+        // Swap in a previously drained map. Never allocate or clear it while
+        // holding the callback lock.
+        let mut p = std::mem::take(&mut self.spare);
+        std::mem::swap(
+            &mut p,
+            &mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()),
+        );
+        if let Some(control) = self.control {
+            p.lost += self.statistics(control, EVENT_TRACE_CONTROL_QUERY);
         }
         p
+    }
+    pub fn recycle(&mut self, traffic: HashMap<Key, (u64, Bytes)>) {
+        debug_assert!(traffic.is_empty());
+        // Reuse common sizes without pinning the allocation of a rare flood.
+        if traffic.capacity() <= 16384 {
+            self.spare.traffic = traffic;
+        }
+    }
+    fn statistics(&mut self, control: CONTROLTRACE_HANDLE, op: u32) -> u64 {
+        let mut prop = Properties::new();
+        // SAFETY: only the handle created by our StartTraceW. Never stop by name.
+        if unsafe { ControlTraceW(control, null_mut(), &mut prop.props, op) } != 0 {
+            return 1;
+        }
+        let lost = u64::from(prop.props.EventsLost) + u64::from(prop.props.RealTimeBuffersLost);
+        let delta = lost.saturating_sub(self.lost);
+        self.lost = lost;
+        delta
+    }
+    pub fn stop(&mut self) {
+        let Some(control) = self.control.take() else {
+            return;
+        };
+        let mut lost = self.statistics(control, EVENT_TRACE_CONTROL_STOP);
+        if let Some(consumer) = self.consumer.take() {
+            // SAFETY: close exactly once; ProcessTrace drains buffered callbacks.
+            unsafe {
+                CloseTrace(consumer);
+            }
+        }
+        if let Some(t) = self.thread.take()
+            && !matches!(t.join(), Ok(0))
+        {
+            lost += 1;
+        }
+        self.buffer.lock().unwrap_or_else(|e| e.into_inner()).lost += lost;
     }
 }
 impl Drop for Trace {
     fn drop(&mut self) {
-        let mut prop = Properties::new();
-        // The control handle exists only after our own successful StartTraceW.
-        // Never send STOP by name or attach to an existing session.
-        unsafe {
-            ControlTraceW(
-                self.control,
-                null_mut(),
-                &mut prop.props,
-                EVENT_TRACE_CONTROL_STOP,
-            );
-            if let Some(consumer) = self.consumer.take() {
-                CloseTrace(consumer);
-            }
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.stop();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn burst_uses_only_spare_capacity_and_preserves_existing_keys() {
+        let pending = Mutex::new(Pending::default());
+        let mut rec = EVENT_RECORD::default();
+        let mut buf = [0; 20];
+        buf[4] = 1;
+        buf[8..12].copy_from_slice(&[203, 0, 113, 1]);
+        buf[12..16].copy_from_slice(&[192, 0, 2, 1]);
+        rec.UserContext = (&raw const pending).cast_mut().cast();
+        rec.EventHeader.ProviderId = NETWORK;
+        rec.EventHeader.EventDescriptor.Id = 10;
+        rec.UserDataLength = 20;
+        let mut send = |i: usize| {
+            buf[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            rec.UserData = buf.as_mut_ptr().cast();
+            // SAFETY: synthetic event, storage and context live through the call.
+            unsafe {
+                record(&raw mut rec);
+            }
+        };
+        for i in 0..BASE_KEYS {
+            send(i);
+        }
+        let capacity = pending.lock().unwrap().traffic.capacity();
+        for i in BASE_KEYS..MAX_KEYS + 1 {
+            send(i);
+        }
+        send(0);
+        let p = pending.lock().unwrap();
+        assert_eq!(p.traffic.capacity(), capacity);
+        assert_eq!(p.traffic.len(), capacity.min(MAX_KEYS));
+        assert_eq!(
+            p.traffic.values().map(|(_, b)| b.tx).sum::<u64>() + p.lost,
+            (MAX_KEYS + 2) as u64
+        );
+        assert_eq!(p.traffic.values().filter(|(_, b)| b.tx == 2).count(), 1);
+    }
     #[test]
     fn dns_only_parses_resolved_addresses() {
         let hosts = aliases(

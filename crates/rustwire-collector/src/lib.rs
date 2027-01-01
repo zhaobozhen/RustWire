@@ -87,16 +87,30 @@ impl Collector {
         let time = now();
         let awake_ms = awake();
         let elapsed = time - self.last_time;
+        let interval = awake_ms.saturating_sub(self.last_awake);
         let stalled =
             !(0..=2).contains(&elapsed) || awake_ms.saturating_sub(self.last_awake) > 2500;
         self.last_time = time;
         self.last_awake = awake_ms;
         let interfaces = self.adapters.sample().unwrap_or_default();
-        if let Some(trace) = self.trace.as_ref()
-            && trace.finished()
-        {
+        if self.trace.as_ref().is_some_and(etw::Trace::finished) {
+            let mut tick = Tick {
+                at: time,
+                state: CaptureState::Active,
+                interfaces,
+                stalled,
+                ..Tick::default()
+            };
+            tick.adapter_interval_ms = Some(interval);
+            self.drain_into(&mut tick, true);
             self.trace = None;
             self.state = CaptureState::Disconnected;
+            // Report discontinuity even if ProcessTrace returned success.
+            tick.lost = tick.lost.max(1);
+            if tick.flows.is_empty() {
+                tick.state = self.state.clone();
+            }
+            return tick;
         }
         if self.trace.is_none() && Instant::now() >= self.retry {
             self.connect()
@@ -108,8 +122,30 @@ impl Collector {
             stalled,
             ..Tick::default()
         };
+        tick.adapter_interval_ms = Some(interval);
+        self.drain_into(&mut tick, false);
+        tick
+    }
+    /// Stop our own session first. No reconnect, adapter resampling, or
+    /// synthetic idle second during teardown.
+    pub fn finish(mut self) -> Option<Tick> {
+        self.trace.as_ref()?;
+        let mut tick = Tick {
+            at: now(),
+            state: self.state.clone(),
+            ..Default::default()
+        };
+        self.drain_into(&mut tick, true);
+        tick.partial_end = true;
+        (tick.lost != 0 || !tick.flows.is_empty() || !tick.aliases.is_empty()).then_some(tick)
+    }
+    fn drain_into(&mut self, tick: &mut Tick, stop: bool) {
+        let time = tick.at;
         if let Some(trace) = self.trace.as_mut() {
-            let pending = trace.drain();
+            if stop {
+                trace.stop();
+            }
+            let mut pending = trace.drain();
             tick.lost = pending.lost;
             tick.process_events = trace.process_events;
             tick.dns_available = trace.dns_available;
@@ -118,50 +154,48 @@ impl Collector {
                 self.names.pop_front();
             }
             self.processes.update(pending.processes);
-            let mut resolved = std::collections::HashMap::new();
             tick.loopback = pending.loopback;
             tick.flows.reserve(pending.traffic.len());
-            for (key, (when, bytes)) in pending.traffic {
-                let process = resolved
-                    .entry((key.pid, when))
-                    .or_insert_with(|| self.processes.resolve(key.pid, when));
+            for (key, (when, bytes)) in pending.traffic.drain() {
                 if key.at > time + 1 || key.at < time - 60 {
                     tick.lost += 1;
                     continue;
                 }
                 tick.flows.push(Flow {
-                    app: process.clone(),
+                    app: self.processes.resolve(key.pid, when),
                     at: key.at,
                     endpoints: key.endpoints,
                     bytes,
                 });
             }
+            trace.recycle(pending.traffic);
             self.processes.expire(time);
             // Discard uncorrelated queries. Even correlated records are IP-level
             // candidates rather than proof that a particular app used the name.
-            let active = tick
-                .flows
-                .iter()
-                .map(|f| f.endpoints.remote.ip().to_canonical())
-                .collect::<std::collections::HashSet<_>>();
-            self.names.retain(|entry| {
-                if entry.seen < time - 300 || entry.seen > time + 1 {
-                    return false;
-                }
-                if active.contains(&entry.ip) {
-                    tick.aliases.push(entry.clone());
-                    false
-                } else {
-                    true
-                }
-            });
+            if !self.names.is_empty() {
+                let active = tick
+                    .flows
+                    .iter()
+                    .map(|f| f.endpoints.remote.ip().to_canonical())
+                    .collect::<std::collections::HashSet<_>>();
+                self.names.retain(|entry| {
+                    if entry.seen < time - 300 || entry.seen > time + 1 {
+                        return false;
+                    }
+                    if active.contains(&entry.ip) {
+                        tick.aliases.push(entry.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
         }
-        if stalled {
+        if tick.stalled {
             for adapter in &mut tick.interfaces {
                 adapter.valid = false;
                 adapter.bytes = Bytes::default()
             }
         }
-        tick
     }
 }

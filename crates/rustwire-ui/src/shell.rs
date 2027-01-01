@@ -248,7 +248,7 @@ impl Desktop {
             self.monitor.record.latest.committed.as_ref()?.rates(*kind)
         });
         #[cfg(windows)]
-        let rates = Some([
+        let rates = (self.monitor.status.rates_valid != Some(false)).then_some([
             self.monitor.status.totals.rx as f64,
             self.monitor.status.totals.tx as f64,
         ]);

@@ -390,7 +390,12 @@ impl Desktop {
             || status.state != self.monitor.status.state
             || status.store_error != self.monitor.status.store_error;
         if let Some(tray) = &self.monitor.tray {
-            let text = if connected && status.state == CaptureState::Active {
+            let text = if connected
+                && status.state == CaptureState::Active
+                && status.rates_valid == Some(false)
+            {
+                "RustWire  ↓ —   ↑ —".into()
+            } else if connected && status.state == CaptureState::Active {
                 format!(
                     "RustWire  ↓ {}   ↑ {}",
                     rate(status.totals.rx as f64),
